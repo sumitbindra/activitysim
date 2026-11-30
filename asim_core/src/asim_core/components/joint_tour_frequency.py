@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from ..component import Component, MissingInputError, StepContext
-from ..spec.legacy import find_config_file, load_choice_model, load_global_constants, load_top_settings, read_settings, read_yaml
+from ..spec.legacy import find_config_file, load_choice_model, load_global_constants, load_top_settings, read_settings
 from ..store import Table
 from . import annotate
 from .simple_choice import ChoiceOutput, ChooserView, Choosers, simple_choice_component

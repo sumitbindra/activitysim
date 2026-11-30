@@ -96,7 +96,7 @@ class _TimedRandom:
 class TimedEngine(Engine):
     """``engine``'s implementations, each timed into ``times``."""
 
-    def __init__(self, engine: Engine, times: SeamTimes):  # noqa: super().__init__ not wanted
+    def __init__(self, engine: Engine, times: SeamTimes):  # Engine.__init__ not called: the implementations are copied
         self.__dict__["_impl"] = engine._impl
         self.__dict__["times"] = times
 

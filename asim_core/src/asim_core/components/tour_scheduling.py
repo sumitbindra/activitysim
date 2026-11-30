@@ -72,12 +72,10 @@ from ..spec.translate import build_function, compile_function
 from .roles import TOUR_ROLES, check_roles, context_roles
 from ..spec.legacy import (
     find_config_file,
-    load_assignment_spec,
     load_global_constants,
     load_interaction_model,
     load_top_settings,
     read_settings,
-    read_yaml,
 )
 from ..timetable import FORMULA_FUNCTIONS, I_MIDDLE, TimeTable, read_tdd_alternatives
 from .annotate import load_preprocessor

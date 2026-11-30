@@ -45,7 +45,7 @@ import pandas as pd
 from ..component import Component, StepContext
 from ..inputs.reader import InputTable, input_tables_from_settings, read_frame, table_columns, to_pandas
 from ..random import hash32
-from ..spec.legacy import find_config_file, load_assignment_spec, load_global_constants, load_top_settings, read_settings, read_yaml
+from ..spec.legacy import find_config_file, load_assignment_spec, load_global_constants, load_top_settings, read_settings
 from ..store import Table
 from . import annotate
 from .annotate import Annotation

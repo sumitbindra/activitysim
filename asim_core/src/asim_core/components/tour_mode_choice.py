@@ -68,7 +68,6 @@ from ..spec.legacy import (
     load_global_constants,
     load_top_settings,
     read_settings,
-    read_yaml,
 )
 from ..spec.model_file import (
     ModelFile,

@@ -31,7 +31,6 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / "asim_core" / "src"))
 sys.path.insert(0, str(HERE))
 
-import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from asim_core.asim1 import Asim1State  # noqa: E402

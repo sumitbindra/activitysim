@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 from ..component import SKIMS, Component, MissingInputError, Needs, StepContext
-from ..spec.legacy import find_config_file, read_settings, read_yaml
+from ..spec.legacy import read_settings
 from .runtime import plain
 from .simple_choice import ChooserView
 from .tour_mode_choice import TourModeChoiceModel

@@ -29,7 +29,7 @@ import pandas as pd
 
 from ..component import Component, MissingInputError, StepContext
 from ..omx import OmxWriter, write_omx
-from ..spec.legacy import find_config_file, load_global_constants, load_top_settings, read_settings, read_yaml
+from ..spec.legacy import load_global_constants, load_top_settings, read_settings
 from ..spec.translate import INDEX
 from ..skims import time_periods_from_settings
 from .annotate import _update, load_preprocessor
