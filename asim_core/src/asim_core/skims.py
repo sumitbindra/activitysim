@@ -449,7 +449,7 @@ def omx_files_from_settings(configs_dirs: Sequence[str | Path], data_dirs: Seque
     1.x finds them: each name (or glob pattern) in the first data folder that
     has it.
     """
-    from .spec.legacy import find_config_file, read_settings, read_yaml
+    from .spec.legacy import read_settings
 
     los = read_settings(configs_dirs, "network_los.yaml")
     names = los.get(f"{tag}_skims")
@@ -491,7 +491,7 @@ def prepare_skims_from_settings(
     Skims for a run, using network_los.yaml as 1.x does. ``read_skim_cache``
     overrides the setting when given.
     """
-    from .spec.legacy import find_config_file, read_settings, read_yaml
+    from .spec.legacy import read_settings
 
     los = read_settings(configs_dirs, "network_los.yaml")
     paths = omx_files_from_settings(configs_dirs, data_dirs, tag)
@@ -507,7 +507,7 @@ def prepare_skims_from_settings(
 
 def skim_period_labels(configs_dirs: Sequence[str | Path]) -> list[str] | None:
     """The time period labels of network_los.yaml (``skim_time_periods``), each once."""
-    from .spec.legacy import find_config_file, read_settings, read_yaml
+    from .spec.legacy import read_settings
 
     try:
         los = read_settings(configs_dirs, "network_los.yaml")
@@ -592,7 +592,7 @@ class TimePeriods:
 
 
 def time_periods_from_settings(configs_dirs: Sequence[str | Path]) -> TimePeriods:
-    from .spec.legacy import find_config_file, read_settings, read_yaml
+    from .spec.legacy import read_settings
 
     los = read_settings(configs_dirs, "network_los.yaml")
     tp = los.get("skim_time_periods")

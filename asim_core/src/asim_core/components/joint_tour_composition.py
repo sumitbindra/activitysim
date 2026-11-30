@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from ..component import Component
-from ..spec.legacy import find_config_file, load_choice_model, load_global_constants, load_top_settings, read_settings, read_yaml
+from ..spec.legacy import load_choice_model, load_global_constants, load_top_settings, read_settings
 from . import annotate
 from .simple_choice import ChoiceOutput, ChooserView, Choosers, Preprocessor, simple_choice_component
 

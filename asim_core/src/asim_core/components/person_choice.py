@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from ..spec.legacy import find_config_file, load_choice_model, load_global_constants, load_top_settings, read_settings, read_yaml
+from ..spec.legacy import load_choice_model, load_global_constants, load_top_settings, read_settings
 from .annotate import load_preprocessor
 from .simple_choice import PERSONS_MERGED
 

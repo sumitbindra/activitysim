@@ -47,8 +47,7 @@ import pandas as pd  # noqa: E402
 from asim_core.asim1 import Asim1State  # noqa: E402
 from asim_core.compare import compare_column, value_shares, write_comparisons  # noqa: E402
 from asim_core.inputs import check_inputs  # noqa: E402
-from asim_core.model import OUTPUT_STEPS, READS_INPUTS, STEPS, build_steps  # noqa: E402,F401
-from asim_core.spec.translate import FormulaError  # noqa: E402,F401
+from asim_core.model import OUTPUT_STEPS, build_steps  # noqa: E402
 from asim_core.profiler import Profiler  # noqa: E402
 from asim_core.runner import Runner  # noqa: E402
 from asim_core.seams import Engine  # noqa: E402
@@ -62,8 +61,6 @@ ENGINE = [Engine()]
 # the example's data folders (--data), inside the example folder (SANDAG's one-zone setup: data_1)
 DATA_DIRS = ["data"]
 
-# every step asim_core can run, the output steps, and the steps reading the input files: asim_core.model
-PORTED = STEPS
 NOT_BUILT: dict[str, str] = {}  # component -> why it could not be built for this example
 
 

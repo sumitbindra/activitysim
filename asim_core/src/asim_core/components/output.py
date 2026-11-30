@@ -30,7 +30,7 @@ import pandas as pd
 
 from ..component import SKIMS, Component, StepContext
 from ..skims import time_periods_from_settings
-from ..spec.legacy import find_config_file, load_top_settings, read_settings, read_yaml
+from ..spec.legacy import load_top_settings, read_settings
 
 STEP = "write_tables"
 CHECKPOINTS = "checkpoints"

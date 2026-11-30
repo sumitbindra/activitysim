@@ -31,7 +31,7 @@ import pandas as pd
 
 from ..component import SKIMS, Component, MissingInputError, StepContext
 from ..skims import time_periods_from_settings
-from ..spec.legacy import find_config_file, load_global_constants, load_top_settings, read_settings, read_yaml
+from ..spec.legacy import find_config_file, load_global_constants, load_top_settings, read_settings
 from ..spec.translate import INDEX
 from .annotate import _update, load_preprocessor
 from .runtime import TableLookup

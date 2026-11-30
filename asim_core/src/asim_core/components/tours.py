@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ..spec.legacy import find_config_file, read_settings, read_yaml
+from ..spec.legacy import find_config_file, read_settings
 
 TOUR_CATEGORIES = ["mandatory", "joint", "non_mandatory", "atwork"]
 

@@ -47,7 +47,7 @@ import pandas as pd
 from ..component import Component, MissingInputError, StepContext
 from ..logit import FormulaValues
 from ..spec.definition import ChoiceModelDefinition, Term
-from ..spec.legacy import find_config_file, load_choice_model, load_top_settings, read_settings, read_yaml
+from ..spec.legacy import find_config_file, load_choice_model, load_top_settings, read_settings
 from ..spec.translate import INDEX
 from . import annotate
 from .runtime import TableLookup

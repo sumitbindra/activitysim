@@ -467,7 +467,7 @@ class _Translator:
                 return self.table_column(node, node.value.id, node.attr)
             # a column of some rows of a table: _JOINT_TOURS.tour_type
             if isinstance(node.value, ast.Name) and node.value.id in self.views and node.value.id in self.assigned:
-                table = self.view_column(node, self.views[node.value.id], node.attr)
+                self.view_column(node, self.views[node.value.id], node.attr)  # checks it, records it as read
                 self.names.add(node.value.id)
                 return f"v[{node.value.id!r}].col({node.attr!r})"
             self.fail(node, "unsupported attribute")

@@ -9,6 +9,7 @@ attempt. Both paths are checked to happen.
 
 from __future__ import annotations
 
+import importlib
 import itertools
 from types import SimpleNamespace
 
@@ -16,10 +17,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from asim_core.components import trip_scheduling as _  # noqa: F401  (registers the seams)
 from asim_core.random import StepRandom
 from asim_core.seams import Engine
-import importlib
 
 ts = importlib.import_module("asim_core.components.trip_scheduling")
 BASE = 5

@@ -23,7 +23,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from ..spec.definition import InteractionModelDefinition, InteractionTerm, LanguageScope
-from ..spec.legacy import find_config_file, load_global_constants, load_top_settings, read_settings, read_yaml
+from ..spec.legacy import find_config_file, load_global_constants, load_top_settings, read_settings
 from ..spec.model_file import (
     ModelFile,
     locate,

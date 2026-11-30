@@ -55,7 +55,6 @@ from ..spec.legacy import (
     load_interaction_model,
     load_top_settings,
     read_settings,
-    read_yaml,
 )
 from ..spec.translate import INDEX
 from ..store import Table
