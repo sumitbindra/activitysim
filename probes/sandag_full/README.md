@@ -186,6 +186,31 @@ in `work/flipped` (delete it when done). On Windows, "from disk" means
 after reading 1.5 times the computer's memory of other skims first; on
 Linux, the files are dropped from the system's cache.
 
+**On the 32 GB Windows laptop**, with SANDAG's real skims: midday, 209
+skims, 409,570 random trips for 100,000 households, 2 December 2026. The
+flipped file (20.5 GB) was built in 1.9 min, and every way gave the same
+values. "From disk" means after reading 48 GB of other skims first.
+
+| Way | From disk | From memory | Memory available (lowest) | Process (highest; own) |
+|---|---|---|---|---|
+| the default | 157.6 s | 4.31 s | 8.3 GB | 16.7 GB; 1.4 GB |
+| each skim read whole | 17.0 s | 7.43 s | 24.0 GB | 0.2 GB; 1.5 GB |
+| flipped file | 48.2 s | **0.62 s** | 22.7 GB | 2.2 GB; 1.7 GB |
+| flipped file, file order | **17.4 s** | 0.67 s | 22.6 GB | 2.2 GB; 2.1 GB |
+
+- **From disk, the flipped file in file order tied reading whole skims.**
+  Both were about 9 times faster than the default.
+- **From memory, it was 7 times faster than the default and 12 times
+  faster than reading whole skims.**
+- **Only about 2.2 GB of the 20.5 GB file was read** for the period's
+  trips. The five periods would come to about 5 to 10 GB, which can stay in
+  the laptop's memory for later steps. The default's skims (about 100 GB
+  for the five periods) can't, and reading whole skims copies 20 GB a
+  period every time.
+- **Linux behaved differently**: on the made-up file below, the flipped
+  file was the slowest from disk. A Linux run with real skims is still to
+  do.
+
 Tried here on a made-up skim file at SANDAG's zone size (4,947 zones, 100
 of the 209 skims, random values, 430,174 random midday trips on a 17 GB
 Linux machine), with the same values every way:

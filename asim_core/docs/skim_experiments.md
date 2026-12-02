@@ -375,8 +375,16 @@ instead of 148 places. The values are only moved, so results can't change.
 From memory, the flipped files read about twice as fast as the default;
 from disk, `whole` is faster at MTC's size. The flipped files take 6.4 GB
 for the five periods and are built in 64 s. Not in asim_core: a step would
-have to gather all its skims for a set of zone pairs at once. Details and
-what it suggests for SANDAG: `probes/skim_layout/README.md`.
+have to gather all its skims for a set of zone pairs at once. Details:
+`probes/skim_layout/README.md`.
+
+**SANDAG at full scale**, on a 32 GB Windows laptop (`probes/sandag_full`):
+midday's 209 skims, 409,570 trips. From disk: the default 157.6 s, `whole`
+17.0 s, the flipped file in file order 17.4 s. From memory: 4.31, 7.43 and
+0.67 s. The flipped file reads only 2.2 GB of its 20.5 GB for these trips,
+little enough to stay in memory for later steps. On Linux, with a made-up
+file of that size, it was slowest from disk; real skims on Linux still to
+try.
 
 ## Reproducing
 

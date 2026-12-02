@@ -41,9 +41,11 @@ GB for the five periods, built in 64 s. Every way gave the same values.
   files' reads are short and scattered: about one 4 KB piece per trip.
 - **Sorting the reads into file order** didn't help here.
 
-What this suggests for SANDAG's full scale (4,947 zones, 209 skims a
-period; not measured): reading whole skims grows with the skims (about 100
-GB for trip mode choice), and the flipped files' reads grow with the trips
-(about 4 GB at most for 100,000 households). A flipped file's pieces a
-step needs could also stay in a 32 GB laptop's memory between steps; the
-skims' 100 GB can't.
+**SANDAG at full scale** (4,947 zones, 209 skims a period), midday trips of
+100,000 households on a 32 GB Windows laptop (`probes/sandag_full`,
+`flip_test.py`): the default 157.6 s from disk and 4.31 s from memory;
+whole skims 17.0 and 7.43 s; the flipped file in file order 17.4 and
+0.67 s, reading only 2.2 GB of its 20.5 GB. On a made-up file of the same
+size on Linux, the flipped file was the slowest from disk: Linux reads
+128 KB around each piece, and with random trips that covered the whole
+file.
