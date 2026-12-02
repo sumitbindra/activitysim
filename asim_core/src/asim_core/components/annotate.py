@@ -43,9 +43,15 @@ class Annotation:
 
 
 def legacy_annotations(configs_dirs: Sequence[str | Path], settings: Mapping, top: Mapping,
-                       step: str) -> list[Annotation]:
-    """The ``annotate_<table>`` settings of a 1.x model settings file, in 1.x's order."""
+                       step: str, skim_accessors: Sequence[str] = (),
+                       model_constants: bool = False) -> list[Annotation]:
+    """The ``annotate_<table>`` settings of a 1.x model settings file, in 1.x's order.
+    ``skim_accessors``: skim wrappers the step gives them besides ``skim_dict`` (trip mode
+    choice: odt_skims ...); ``model_constants``: the model's CONSTANTS too (1.x's trip mode
+    choice passes them)."""
     constants = dict(load_global_constants([Path(d) for d in configs_dirs]))
+    if model_constants:
+        constants.update(settings.get("CONSTANTS") or {})
     out = []
     for table in ORDER:
         a = settings.get(f"annotate_{table}")
@@ -54,7 +60,8 @@ def legacy_annotations(configs_dirs: Sequence[str | Path], settings: Mapping, to
         spec_file = str(a["SPEC"])
         spec_file = spec_file if spec_file.endswith(".csv") else spec_file + ".csv"
         tables = list(a.get("TABLES") or [])
-        spec = load_assignment_spec(configs_dirs, spec_file, constants, skim_accessors=[SKIM_ACCESSOR],
+        spec = load_assignment_spec(configs_dirs, spec_file, constants,
+                                    skim_accessors=[SKIM_ACCESSOR, *skim_accessors],
                                     name=f"{step}_annotate_{table}", tables=tables, settings=top,
                                     df_names=[a.get("DF", table)])
         out.append(Annotation(table, spec, tables))
@@ -124,8 +131,10 @@ def bind(annotations: Sequence[Annotation], available: Mapping[str, set[str]],
     return out, needs, provides
 
 
-def run(ctx: StepContext, bound: Sequence[BoundAnnotation], made: dict[str, dict[str, np.ndarray]]) -> None:
-    """Evaluate the annotations in order, adding their results to ``made`` (table -> column -> values)."""
+def run(ctx: StepContext, bound: Sequence[BoundAnnotation], made: dict[str, dict[str, np.ndarray]],
+        skims=None) -> None:
+    """Evaluate the annotations in order, adding their results to ``made`` (table -> column -> values).
+    ``skims``: the skim lookups the step gives them (default: skim_dict lookups by zone ID)."""
     for ba in bound:
         a = ba.annotation
         ids = ctx.ids(a.table)
@@ -152,7 +161,8 @@ def run(ctx: StepContext, bound: Sequence[BoundAnnotation], made: dict[str, dict
             else:
                 draws = np.asarray(ctx.random.normal(a.table, ids, ba.bound.n_random)).reshape(len(ids), -1)
         with np.errstate(all="ignore"):  # 1.x logs numpy warnings and carries on
-            v = ba.bound.function(c, ZoneSkims(ctx), len(ids), TableLookup(ctx, made), draws, {})
+            v = ba.bound.function(c, skims if skims is not None else ZoneSkims(ctx), len(ids),
+                                  TableLookup(ctx, made), draws, {})
         for target in ba.bound.targets:
             old = own.get(target)
             if old is None and target in ba.replaced:

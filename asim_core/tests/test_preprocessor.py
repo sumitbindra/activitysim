@@ -268,3 +268,18 @@ def test_df_get_needs_the_columns():
     s = AssignmentSpec(name="pre", assignments=[Assignment(target="x", formula="df.get('a', 0)")])
     assert "c['a']" in s.bind({"a"}).source
     assert "v['x'] = _full(0, n)" in s.bind(set()).source
+
+
+def test_apply_lambda_and_fillna_text_match_python_eval():
+    """df.x.fillna('').apply(lambda ...) (SANDAG's escort participants count), as pandas."""
+    rows = [("n", "df.parts.fillna('').apply(lambda x: len(x.split('_')) if len(x)>0 else 0)"),
+            ("t", "df.parts.fillna('none')")]
+    s = AssignmentSpec(name="r", assignments=[Assignment(target=t, formula=f) for t, f in rows])
+    parts = np.array(["1_2", np.nan, "3", "", None, "4_5_6"], dtype=object)
+    v = s.bind({"parts"}).function({"parts": parts}, None, len(parts))
+    df = pd.DataFrame({"parts": parts})
+    for target, formula in rows:
+        ref = eval(formula, {}, {"df": df})
+        assert np.asarray(v[target]).tolist() == ref.tolist(), target
+    with pytest.raises(ValueError, match="not supported in a lambda"):
+        AssignmentSpec(name="r", assignments=[Assignment(target="x", formula="df.a.apply(lambda x: open(x))")]).bind({"a"})
