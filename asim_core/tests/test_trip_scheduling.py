@@ -104,3 +104,88 @@ def test_row_sums_add_left_to_right():
     np.testing.assert_array_equal(ts._row_sums(probs.to_numpy()), probs.sum(axis=1).to_numpy())
     rows_in_order = np.ascontiguousarray(probs.to_numpy())  # as the arrays attempts hold them
     assert not np.array_equal(rows_in_order.sum(axis=1), probs.sum(axis=1).to_numpy())  # why it matters
+
+
+# --- relative mode (SANDAG): asim_core against 1.x's own functions --------------------
+
+RELATIVE_PRE = """Description,Target,Expression
+,periods_left,(df.latest - df.earliest)
+,periods_left_min,"np.where(df['outbound'], periods_left.clip(upper=25), periods_left.clip(upper=34))"
+,tour_purpose_grouped,"np.where(df.primary_purpose.isin(['work','school','univ']), 'mand', 'non_mand')"
+,half_tour_stops_remaining_grouped,(df.trip_count - df.trip_num).clip(upper=1)
+"""
+RELATIVE_JOIN = ["periods_left_min", "outbound", "tour_purpose_grouped", "half_tour_stops_remaining_grouped"]
+
+
+def _relative_pre_1x(state, df, locals_dict, skims, model_settings, trace_label, **kw):
+    """RELATIVE_PRE in pandas, standing in for 1.x's annotate_preprocessors (in place, as 1.x)."""
+    periods_left = df.latest - df.earliest
+    df["periods_left"] = periods_left
+    df["periods_left_min"] = np.where(df["outbound"], periods_left.clip(upper=25), periods_left.clip(upper=34))
+    df["tour_purpose_grouped"] = np.where(df.primary_purpose.isin(["work", "school", "univ"]), "mand", "non_mand")
+    df["half_tour_stops_remaining_grouped"] = (df.trip_count - df.trip_num).clip(upper=1)
+
+
+def relative_made_up(seed: int, n_tours: int = 300):
+    rng = np.random.default_rng(seed)
+    start = rng.integers(0, 30, n_tours)
+    end = np.minimum(47, start + rng.integers(0, 20, n_tours))
+    purpose = rng.choice(["work", "school", "shopping", "othdiscr"], n_tours)
+    tours = pd.DataFrame({"start": start, "end": end, "primary_purpose": purpose, "tour_num": 1, "tour_count": 1,
+                          "parent_tour_id": np.nan}, index=pd.Index(np.arange(1, n_tours + 1) * 10, name="tour_id"))
+    rows = []
+    for tid, t in tours.iterrows():
+        for outbound in (True, False):
+            count = int(rng.integers(1, 5))
+            for num in range(1, count + 1):
+                rows.append({"trip_id": tid * 100 + (0 if outbound else 50) + num, "tour_id": tid,
+                             "person_id": tid // 10, "primary_purpose": t.primary_purpose, "outbound": outbound,
+                             "trip_num": num, "trip_count": count})
+    trips = pd.DataFrame(rows).set_index("trip_id").sort_index()
+    spec = []
+    for left, outbound, grouped, half in itertools.product(range(35), [True, False], ["mand", "non_mand"], [0, 1]):
+        if outbound and left > 25:
+            continue
+        p = np.zeros(35)
+        p[:left + 1] = rng.dirichlet(np.full(left + 1, 0.5))  # offsets that keep the trip in its window
+        spec.append({"periods_left_min": left, "outbound": outbound, "tour_purpose_grouped": grouped,
+                     "half_tour_stops_remaining_grouped": half, **{str(k): p[k] for k in range(35)}, "All": 1.0})
+    return trips, tours, pd.DataFrame(spec)
+
+
+@pytest.mark.parametrize("seed,max_iterations", [(1, 100), (2, 1)])
+def test_relative_mode_matches_1x(seed, max_iterations, tmp_path, monkeypatch):
+    """1.x's run_trip_scheduling in relative mode (with the preprocessor rerun each round) and asim_core's
+    relative_departures give the same departures from the same draws."""
+    from activitysim.abm.models import trip_scheduling as ts1
+
+    from asim_core.spec.legacy import load_assignment_spec
+
+    trips, tours, spec = relative_made_up(seed)
+
+    # 1.x
+    monkeypatch.setattr(ts1.expressions, "annotate_preprocessors", _relative_pre_1x)
+    rand1 = StepRandom("trip_scheduling", 7, Engine({}).random_positions())
+    state = SimpleNamespace(
+        settings=SimpleNamespace(trace_hh_id=None, skip_failed_choices=True),
+        get_injectable=lambda name: None,
+        get_rn_generator=lambda: SimpleNamespace(
+            random_for_df=lambda df, n=1: np.asarray(rand1.uniform("trips", df.index.to_numpy())).reshape(-1, 1)))
+    settings = ts1.TripSchedulingSettings(scheduling_mode="relative", DEPART_ALT_BASE=0, logic_version=2,
+                                          probs_join_cols=RELATIVE_JOIN, MAX_ITERATIONS=max_iterations)
+    sizer = SimpleNamespace(log_df=lambda *a, **k: None)
+    want = ts1.run_trip_scheduling(state, trips.copy(), tours, spec, settings, estimator=None,
+                                   is_last_iteration=max_iterations == 1, trace_label="t", chunk_sizer=sizer)
+
+    # asim_core
+    (tmp_path / "pre.csv").write_text(RELATIVE_PRE)
+    bound = load_assignment_spec([tmp_path], "pre.csv", {}, name="pre", df_names=["df"]).bind(
+        set(trips.columns) | set(ts.MADE_COLUMNS), {})
+    ctx = SimpleNamespace(engine=Engine({}), random=StepRandom("trip_scheduling", 7, Engine({}).random_positions()))
+    stats = {"iterations": 0, "coerced": 0}
+    got = ts.relative_departures(ctx, trips, tours, spec, RELATIVE_JOIN, 0, max_iterations, bound, stats)
+
+    np.testing.assert_array_equal(got, want.reindex(trips.index).to_numpy(dtype=np.float64))
+    assert (got >= tours.start.reindex(trips.tour_id).to_numpy()).all()
+    assert (got <= tours.end.reindex(trips.tour_id).to_numpy()).all()
+    assert stats["coerced"] == 0
