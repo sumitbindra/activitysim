@@ -211,7 +211,7 @@ class StepContext:
         return path
 
     def skim_names(self) -> tuple[str, ...]:
-        """Every skim the run has, read or not (skim usage reports)."""
+        """Every skim in the run's skim file, read or not (skim usage reports)."""
         return self._skim_names
 
     def index_name(self, table: str) -> str | None:

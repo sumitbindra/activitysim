@@ -345,6 +345,11 @@ def _load_legacy(configs_dirs, settings_file, step=STEP, defaults=None) -> _Conf
             settings[key] = value
     top = load_top_settings(configs_dirs)
     unsupported = [f"{k} ({why})" for k, why in _UNSUPPORTED.items() if settings.get(k)]
+    from .location_choice import presampling_unsupported
+
+    presample = presampling_unsupported(configs_dirs, top)
+    if presample:
+        unsupported.append(presample)
     method = (settings.get("compute_settings") or {}).get("sample_method") or top.get("sample_method")
     if method not in (None, "inverse_cdf"):
         unsupported.append(f"sample_method: {method}")

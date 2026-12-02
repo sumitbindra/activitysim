@@ -52,7 +52,7 @@ import pandas as pd
 
 from .component import StepRecord
 from .profiler import Profiler, StepProfile
-from .store import Store, Table
+from .store import Store, Table, read_frame, write_frame
 
 THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS")
 
@@ -190,14 +190,14 @@ def take_rows(table: Table, rows: np.ndarray | None) -> Table:
 def write_tables(store: Store, folder: Path) -> list[str]:
     folder.mkdir(parents=True, exist_ok=True)
     for name, t in store.tables.items():
-        t.to_pandas().to_parquet(folder / f"{name}.parquet")
+        write_frame(t.to_pandas(), folder, name)
     return list(store.tables)
 
 
 def read_tables(folder: Path, names: Sequence[str]) -> Store:
     store = Store()
     for name in names:
-        store.add(Table.from_pandas(name, pd.read_parquet(folder / f"{name}.parquet")))
+        store.add(Table.from_pandas(name, read_frame(folder, name)))
     return store
 
 

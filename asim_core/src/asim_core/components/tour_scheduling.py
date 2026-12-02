@@ -68,7 +68,7 @@ from ..spec.model_file import (
     read_terms,
     validate,
 )
-from ..spec.translate import build_function, compile_function
+from ..spec.translate import INDEX, build_function, compile_function
 from .roles import TOUR_ROLES, check_roles, context_roles
 from ..spec.legacy import (
     find_config_file,
@@ -216,7 +216,7 @@ def tour_scheduling_component(
             if new_format:
                 check_roles(f"{step} derived values", bound_pre.translated, {"tour": tour_cols})
             pre_targets = set(bound_pre.targets)
-            needs["tours"] |= bound_pre.columns_used() - {segment_column}
+            needs["tours"] |= bound_pre.columns_used() - {segment_column, INDEX}
             for t, c in bound_pre.tables_used():
                 needs.setdefault(t, set()).add(c)
             skims |= {name for _, name, _ in bound_pre.skim_uses()}
@@ -310,7 +310,8 @@ def tour_scheduling_component(
         bound_pre = resolved["bound_pre"]
         if bound_pre is not None and n:
             pre_cols = {c: (cols[c] if c in cols else ctx.column("tours", c)[table_rows])
-                        for c in bound_pre.columns_used()}
+                        for c in bound_pre.columns_used() - {INDEX}}
+            pre_cols[INDEX] = ids[table_rows]  # the tours' IDs (1.x: df.index)
             wrappers = {a: tuple(ctx.column("tours", c)[table_rows] for c in PREPROCESSOR_SKIMS[a])
                         for a in {a for a, _, _ in bound_pre.skim_uses()} - {"skim_dict"}}
             skim_obj = WrappedSkims(ctx, wrappers) if wrappers else ZoneSkims(ctx)
@@ -355,6 +356,10 @@ def tour_scheduling_component(
         seg_values = None if segment_column is None else np.asarray(plain(cols[segment_column]))
 
         person_tt = tt
+        # 1.x keeps the options' derived values from segment to segment: each segment's preprocessor
+        # adds its columns to the options the later segments get too (a segment without one sees the
+        # columns of those run before it). Segments without tours are skipped before it runs.
+        applied: list = []
         for tour_num in np.unique(cols["tour_num"]):
             in_round = cols["tour_num"] == tour_num
             if joint:  # this round's tours, each with its participants' windows combined
@@ -363,6 +368,9 @@ def tour_scheduling_component(
                 person_rows[round_idx] = tt.rows(tour_ids[round_idx])
             for seg, (terms_fn, coefs, _) in compiled.items():
                 sel = np.flatnonzero(in_round if seg is None else in_round & (seg_values == seg))
+                if len(sel) and seg in resolved["bound_alts"]:
+                    own = resolved["bound_alts"][seg]
+                    applied = [b for b in applied if b.spec_name != own.spec_name] + [own]
                 logsum_plan = None
                 if model is not None:
                     logsum_plan = (model, resolved["bound_ls"][seg], seg,
@@ -376,7 +384,7 @@ def tour_scheduling_component(
                     batch = sel[b:b + per_batch]
                     chosen[batch] = _schedule_batch(
                         ctx, batch, tour_ids, cols, person_rows, previous, tt, alts,
-                        terms_fn, coefs, shift, traced, logsum_plan, resolved["bound_alts"].get(seg),
+                        terms_fn, coefs, shift, traced, logsum_plan, list(applied),
                         kept.setdefault(int(tour_num), []) if keep_utilities else None, width,
                         prev_rows=prev_rows,
                     )
@@ -723,7 +731,8 @@ def _segment_times(tdd_segments: pd.DataFrame, purpose) -> dict[str, tuple]:
 
 def _schedule_batch(ctx, batch, tour_ids, cols, person_rows, previous, tt, alts, terms_fn, coefs,
                     shift, traced, logsum_plan, bound_alts, keep, width=None, prev_rows=None):
-    """Choose an option for each tour in ``batch`` (positions among the tours being scheduled)."""
+    """Choose an option for each tour in ``batch`` (positions among the tours being scheduled).
+    ``bound_alts``: the options' derived values, applied in order."""
     rows_p = person_rows[batch]
     fits = tt.available(rows_p)                        # (tours, options)
     counts = fits.sum(axis=1)
@@ -741,10 +750,10 @@ def _schedule_batch(ctx, batch, tour_ids, cols, person_rows, previous, tt, alts,
         c["mode_choice_logsum"] = np.zeros(n, dtype=np.int64)  # 1.x: 0 without LOGSUM_SETTINGS
     else:
         c.update(_option_logsums(ctx, batch, tour_ids, cols, tour_ix, alt_ix, alts, logsum_plan))
-    if bound_alts is not None:
+    for bound in bound_alts or ():
         with np.errstate(all="ignore"):
-            v = bound_alts.function(dict(c), None, n, None, None, {})
-        for name in bound_alts.targets:
+            v = bound.function(dict(c), None, n, None, None, {})
+        for name in bound.targets:
             c[name] = np.asarray(v[name])
     prev = previous[(person_rows if prev_rows is None else prev_rows)[batch]][tour_ix]
     c["start_previous"] = alts["start"][prev]

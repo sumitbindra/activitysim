@@ -21,6 +21,12 @@ As 1.x:
    destination, inbound ones back. 1.x's trip ID: ``tour_id × 2 × (most
    trips per leg) + trip number`` (inbound trips numbered after the
    outbound ones).
+5. **School escorting** (when the ``school_escort_trips`` table exists, as
+   1.x's ``merge_school_escort_trips_into_pipeline``): the half-tours with
+   school escorting lose their stops, and the school escort model's trips
+   take their place; the trips are numbered again, get new trip IDs, and
+   ``tours.stop_frequency`` is worked out again from them. The escort trips
+   table gets the new trip IDs.
 """
 
 from __future__ import annotations
@@ -53,6 +59,8 @@ TOUR_COLUMNS = ["person_id", "household_id", "origin", "destination"]
 TRIP_COLUMNS = ["person_id", "household_id", "primary_purpose", "trip_num", "outbound", "trip_count",
                 "destination", "origin", "failed", "tour_id"]
 DEFAULT_MAX_TRIPS_PER_LEG = 4  # 1.x's default
+ESCORT_TRIP_COLUMNS = ["escort_participants", "school_escort_direction"]  # added to trips by school escorting
+ESCORT_TOUR_COLUMNS = ["school_esc_outbound", "school_esc_inbound"]
 
 
 def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "stop_frequency.yaml") -> Component:
@@ -130,7 +138,15 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
         for t, c in extra.items():
             needs[t] = needs.get(t, set()) | c
         needs["tours"] |= set(available["tours"])  # tours are copied whole into the new tours table
-        made = {"tours": {"stop_frequency", "primary_purpose"} | tour_cols, "trips": set(TRIP_COLUMNS)}
+        resolved["escort"] = "school_escort_trips" in available
+        trip_cols = set(TRIP_COLUMNS)
+        if resolved["escort"]:
+            lacking = [c for c in ESCORT_TOUR_COLUMNS if c not in tour_cols]
+            if lacking:
+                raise MissingInputError(f"school escorting: tours lack {lacking}")
+            needs["school_escort_trips"] = set(available["school_escort_trips"])  # copied whole
+            trip_cols |= set(ESCORT_TRIP_COLUMNS)
+        made = {"tours": {"stop_frequency", "primary_purpose"} | tour_cols, "trips": trip_cols}
         bound_ann, ann_needs, _ = annotate.bind(annotations, available, made)
         for t, c in ann_needs.items():
             if t != "trips":
@@ -144,6 +160,10 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
         tours = list(available.get("tours", []))
         provides = {"tours": tours + [c for c in ("stop_frequency", "primary_purpose") if c not in tours],
                     "trips": list(TRIP_COLUMNS)}
+        if "school_escort_trips" in available:
+            provides["trips"] += ESCORT_TRIP_COLUMNS
+            escort = list(available["school_escort_trips"])
+            provides["school_escort_trips"] = escort + [c for c in ("failed",) if c not in escort]
         for a in annotations:
             for target in a.spec.targets:
                 if target not in provides.setdefault(a.table, []):
@@ -196,6 +216,10 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
             unset = sorted(set(purpose[tours["stop_frequency"].isna().to_numpy()].tolist()), key=str)
             raise ValueError(f"{STEP}: tours whose {segment_col} has no spec segment: {unset}")
         trips = initialize_from_tours(tours, alts, max_trips)
+        escort_trips = None
+        if resolved["escort"]:
+            tours, trips, escort_trips = merge_school_escort_trips(
+                tours, trips, ctx.table_frame("school_escort_trips"), max_trips)
         tours_table = Table.from_pandas("tours", tours)
         trips_table = Table.from_pandas("trips", trips)
         ctx.create_table(tours_table)
@@ -205,6 +229,8 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
         out = {t: dict(v) for t, v in made.items() if t not in ("tours", "trips") and v}
         out["tours"] = tours_table
         out["trips"] = trips_table
+        if escort_trips is not None:
+            out["school_escort_trips"] = Table.from_pandas("school_escort_trips", escort_trips)
         return out
 
     return Component(
@@ -262,3 +288,78 @@ def initialize_from_tours(tours: pd.DataFrame, alts: pd.DataFrame, max_trips: in
     trips = trips.set_index("trip_id", verify_integrity=True)
     del trips["tour_temp_index"]
     return trips
+
+
+def merge_school_escort_trips(tours: pd.DataFrame, trips: pd.DataFrame, school_escort_trips: pd.DataFrame,
+                              max_trips: int) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """
+    1.x's merge_school_escort_trips_into_pipeline (util/school_escort_tours_trips.py), step by step
+    with the same pandas calls: the school escort model's trips in place of the stops of the
+    half-tours with escorting, the trips numbered again with new trip IDs, the escort trips with
+    those IDs, and the tours' stop_frequency worked out again. Returns (tours, trips, escort trips).
+    """
+    school_escort_trips = school_escort_trips.copy()
+    if len(school_escort_trips) == 0:  # 1.x: the escort columns, missing, and nothing else
+        trips = trips.copy()
+        trips[ESCORT_TRIP_COLUMNS + ["school_escort_trip_id"]] = pd.NA
+        return tours, trips, school_escort_trips
+
+    # the stops of half-tours with school escorting go: the escort trips replace them
+    out_se_tours = tours[tours["school_esc_outbound"].isin(["pure_escort", "ride_share"])]
+    inb_se_tours = tours[tours["school_esc_inbound"].isin(["pure_escort", "ride_share"])]
+    trips = trips[~(trips.tour_id.isin(out_se_tours.index) & (trips["outbound"] == True))]  # noqa: E712
+    trips = trips[~(trips.tour_id.isin(inb_se_tours.index) & (trips["outbound"] == False))]  # noqa: E712
+
+    # a chauffeur's pure escort tour: the half-tour without escorting isn't counted twice
+    inb_chauf_pe_tours = tours[(tours["school_esc_inbound"] == "pure_escort") & (tours.primary_purpose == "escort")]
+    out_chauf_pe_tours = tours[(tours["school_esc_outbound"] == "pure_escort") & (tours.primary_purpose == "escort")]
+    school_escort_trips = school_escort_trips[~(school_escort_trips.tour_id.isin(inb_chauf_pe_tours.index)
+                                                & (school_escort_trips["outbound"] == True))]  # noqa: E712
+    school_escort_trips = school_escort_trips[~(school_escort_trips.tour_id.isin(out_chauf_pe_tours.index)
+                                                & (school_escort_trips["outbound"] == False))]  # noqa: E712
+    school_escort_trips["failed"] = False
+
+    trips = trips.copy()
+    for c in trips.columns.intersection(school_escort_trips.columns):  # categoricals: both sets, sorted
+        if isinstance(trips[c].dtype, pd.CategoricalDtype) and isinstance(school_escort_trips[c].dtype,
+                                                                          pd.CategoricalDtype):
+            from pandas.api.types import union_categoricals
+
+            uc = union_categoricals([trips[c], school_escort_trips[c]], sort_categories=True)
+            trips[c] = pd.Categorical(trips[c], categories=uc.categories)
+            school_escort_trips[c] = pd.Categorical(school_escort_trips[c], categories=uc.categories)
+
+    trips = pd.concat([trips, school_escort_trips[list(trips.columns) + ESCORT_TRIP_COLUMNS
+                                                  + ["school_escort_trip_id"]]])
+    # in the escort model's order within each half-tour
+    trips.sort_values(by=["household_id", "tour_id", "outbound", "trip_num"],
+                      ascending=[True, True, False, True], inplace=True)
+    grouped = trips.groupby(["tour_id", "outbound"])
+    trips["trip_num"] = trips.groupby(["tour_id", "outbound"]).cumcount() + 1
+    trips["trip_count"] = trips["trip_num"] + grouped.cumcount(ascending=False)
+    trips["outbound"] = trips["outbound"].astype(bool)
+    trips["origin"] = trips["origin"].astype(int)
+    trips["destination"] = trips["destination"].astype(int)
+    trips["school_escort_direction"] = trips["school_escort_direction"].astype(
+        pd.api.types.CategoricalDtype(["outbound", "inbound"], ordered=False))
+
+    # new trip IDs for all the trips (1.x's set_trip_index), and the escort trips' with them
+    canonical_trip_num = (~trips.outbound * max_trips) + trips.trip_num
+    trips["trip_id"] = trips["tour_id"] * (2 * max_trips) + canonical_trip_num
+    trips.set_index("trip_id", inplace=True, verify_integrity=True)
+    id_map = {v: k for k, v in trips.loc[~trips["school_escort_trip_id"].isna(), "school_escort_trip_id"]
+              .to_dict().items()}
+    school_escort_trips["trip_id"] = np.where(
+        school_escort_trips["school_escort_trip_id"].isin(id_map.keys()),
+        school_escort_trips["school_escort_trip_id"].map(id_map),
+        school_escort_trips["school_escort_trip_id"])
+    school_escort_trips.set_index("trip_id", inplace=True)
+    trips.drop(columns="school_escort_trip_id", inplace=True)
+
+    # the tours' stops, as the trips now have them
+    num_outbound_stops = trips[trips.outbound == True].groupby("tour_id")["trip_num"].count() - 1  # noqa: E712
+    num_inbound_stops = trips[trips.outbound == False].groupby("tour_id")["trip_num"].count() - 1  # noqa: E712
+    stop_freq = num_outbound_stops.astype(str) + "out_" + num_inbound_stops.astype(str) + "in"
+    tours = tours.copy()
+    tours.loc[stop_freq.index, "stop_frequency"] = stop_freq
+    return tours, trips, school_escort_trips

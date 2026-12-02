@@ -72,7 +72,7 @@ class NotConstant(FormulaError):
 NP_FUNCTIONS = {
     "where", "minimum", "maximum", "clip", "isin",
     "log", "log1p", "log10", "log2", "exp", "sqrt", "abs", "floor", "ceil",
-    "sin", "cos", "absolute",
+    "sin", "cos", "absolute", "isnan", "isfinite", "isinf",
 }
 NP_VALUES = {"inf", "nan", "pi"}  # np.inf, np.nan, np.pi
 ASTYPE_NAMES = {"int", "float", "bool"}  # .astype(int) etc.
@@ -424,7 +424,7 @@ class _Translator:
             return self.visit(node.body)
 
         if isinstance(node, ast.Constant):
-            if isinstance(node.value, (bool, int, float, str)):
+            if node.value is None or isinstance(node.value, (bool, int, float, str)):
                 return repr(node.value)
             self.fail(node, "unsupported literal")
 
@@ -465,6 +465,13 @@ class _Translator:
                 return f"np.{node.attr}"
             if isinstance(node.value, ast.Name) and node.value.id in self.table_columns:
                 return self.table_column(node, node.value.id, node.attr)
+            # the IDs of some rows of a table: school_escort_tours[school_escort_tours.x == 'y'].index
+            if node.attr == "index" and isinstance(node.value, ast.Subscript):
+                view = self.view_expr(node.value)
+                if view is not None:
+                    if view[0].startswith("_DfView"):
+                        self.column(INDEX)  # some of the rows annotated: their IDs come from c
+                    return f"{view[0]}.ids()"
             # a column of some rows of a table: _JOINT_TOURS.tour_type
             if isinstance(node.value, ast.Name) and node.value.id in self.views and node.value.id in self.assigned:
                 self.view_column(node, self.views[node.value.id], node.attr)  # checks it, records it as read
@@ -659,6 +666,18 @@ class _Translator:
             if len(node.args) != 1 or node.keywords:
                 self.fail(node, "abs() takes one value")
             return f"np.abs({self.visit(node.args[0])})"
+        # df.get('column', default): the column if the table has it, else the default (decided when the
+        # model loads, as 'column' in df.columns is)
+        if (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+                and func.value.id in self.df_names and func.attr == "get"):
+            return self.df_get(node)
+        # X.str.contains('text'): pandas' text search, on each value
+        if (isinstance(func, ast.Attribute) and func.attr == "contains" and isinstance(func.value, ast.Attribute)
+                and func.value.attr == "str"):
+            pattern = self.fold(node.args[0]) if len(node.args) == 1 and not node.keywords else None
+            if not isinstance(pattern, str):
+                self.fail(node, "str.contains() takes one text in quotes")
+            return f"_str_contains({self.visit(func.value.value)}, {pattern!r})"
         # bare functions made available by the model, e.g. exp(...) -> np.exp(...)
         if isinstance(func, ast.Name) and func.id in self.functions:
             if node.keywords:
@@ -686,7 +705,14 @@ class _Translator:
                 return self.cut(node)
             if func.attr == "merge":
                 return self.merge_view(node)[0]
-            self.fail(node, f"pd.{func.attr} is not supported (only pd.cut and pd.merge)")
+            if func.attr in ("isna", "isnull", "notna", "notnull"):
+                if len(node.args) != 1 or node.keywords:
+                    self.fail(node, f"pd.{func.attr}() takes one value")
+                return f"{'~' if func.attr.startswith('not') else ''}_isnull({self.visit(node.args[0])})"
+            if func.attr == "Series":
+                return self.series(node)
+            self.fail(node, f"pd.{func.attr} is not supported (only pd.cut, pd.merge, pd.Series and "
+                            f"pd.isna/notna)")
         # rng.lognormal_for_df(df, mu=..., sigma=..., broadcast=True, scale=...)
         if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "rng":
             return self.lognormal(node)
@@ -740,6 +766,10 @@ class _Translator:
                 lower = self.visit(vals["lower"]) if "lower" in vals else "None"
                 upper = self.visit(vals["upper"]) if "upper" in vals else "None"
                 return f"_clip({target}, {lower}, {upper})"
+            if method == "pow":
+                if len(node.args) != 1 or kw:
+                    self.fail(node, "pow() takes one exponent")
+                return f"({target} ** {self.visit(node.args[0])})"
             if method == "isin":
                 if len(node.args) != 1 or kw:
                     self.fail(node, "isin() takes one list")
@@ -815,6 +845,43 @@ class _Translator:
                 self.fail(node, f"astype() supports {sorted(ASTYPE_NAMES)} and {sorted(ASTYPE_STRINGS)}")
             self.fail(node, f"method .{method}() is not supported")
         self.fail(node, "unsupported function call")
+
+    def df_get(self, node: ast.Call) -> str:
+        """df.get('column', default): the column, or the default when the table doesn't have it."""
+        kw = {k.arg: k.value for k in node.keywords}
+        args = list(node.args) + ([kw.pop("default")] if "default" in kw else [])
+        name = self.fold(args[0]) if args else None
+        if kw or len(args) > 2 or not isinstance(name, str):
+            self.fail(node, "df.get() takes a column name in quotes and a default")
+        if self.df_columns is None:
+            raise NeedsColumns(f"formula {self.formula!r}: df.get() needs the chooser's columns")
+        if name in self.df_columns:
+            return self.column(name)
+        return self.visit(args[1]) if len(args) > 1 else "None"
+
+    def series(self, node: ast.Call) -> str:
+        """
+        pd.Series(x, df.index): x for the table's rows (a single value repeated);
+        pd.Series(x, dtype='str'): x as text, missing values kept missing (pandas).
+        """
+        kw = {k.arg: k.value for k in node.keywords}
+        if len(node.args) == 2 and not kw:
+            kw["index"] = node.args[1]
+        elif len(node.args) != 1:
+            self.fail(node, "pd.Series() takes values and index=df.index or dtype='str'")
+        values = self.visit(node.args[0])
+        index = kw.pop("index", None)
+        dtype = kw.pop("dtype", None)
+        if kw or (index is None) == (dtype is None):
+            self.fail(node, "pd.Series() is supported as pd.Series(x, df.index) or pd.Series(x, dtype='str')")
+        if index is not None:
+            if not (isinstance(index, ast.Attribute) and index.attr == "index" and isinstance(index.value, ast.Name)
+                    and index.value.id in self.df_names):
+                self.fail(node, "pd.Series(x, index) needs index=df.index")
+            return f"_full({values}, n)"
+        if self.fold(dtype) != "str":
+            self.fail(node, "pd.Series(x, dtype=...) supports dtype='str'")
+        return f"_as_str({values})"
 
     def count_call(self, node: ast.Call, cl: CountingLambda) -> str:
         """
@@ -1106,6 +1173,15 @@ class _Translator:
                 self.fail(node, "reindex() of a result needs a column name")
             self.names.add(first.value.id)
             return f"_reindex_columns({self.visit(first.value)}, {key!r}, {self.visit(node.args[1])})"
+        if (isinstance(first, (ast.Attribute, ast.Subscript)) and isinstance(first.value, ast.Name)
+                and first.value.id in self.df_names):
+            # the rows' own column, looked up by their IDs: reindex(df.selected_vehicle, df.parent_tour_id)
+            return f"_series_reindex(pd.Series({self.visit(first)}, index={self.column(INDEX)}), " \
+                   f"{self.visit(node.args[1])})"
+        mean = self.group_mean(first)
+        if mean is not None:
+            table, key, col = mean
+            return f"t.mean_values({table!r}, {key!r}, {col!r}, {self.visit(node.args[1])})"
         tables = {n.id for n in ast.walk(node.args[0])
                   if isinstance(n, ast.Name) and n.id in self.table_columns}
         if len(tables) != 1:
@@ -1119,6 +1195,27 @@ class _Translator:
             return self.visit(node.args[0])
         finally:
             self._lookup = None
+
+    def group_mean(self, node: ast.AST) -> tuple[str, str, str] | None:
+        """T.groupby('key')['column'].mean(): (T, key, column), or None for another expression."""
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "mean"
+                and not node.args and not node.keywords and isinstance(node.func.value, ast.Subscript)):
+            return None
+        g = node.func.value.value
+        if not (isinstance(g, ast.Call) and isinstance(g.func, ast.Attribute) and g.func.attr == "groupby"
+                and isinstance(g.func.value, ast.Name) and g.func.value.id in self.table_columns
+                and len(g.args) == 1 and not g.keywords):
+            return None
+        table, key, col = g.func.value.id, self.fold(g.args[0]), self.fold(node.func.value.slice)
+        if not (isinstance(key, str) and isinstance(col, str)):
+            self.fail(node, "groupby('column')['column'].mean() needs column names in quotes")
+        if self.table_columns[table] is None:
+            raise NeedsColumns(f"formula {self.formula!r}: needs the columns of table '{table}'")
+        for c in (key, col):
+            if c not in self.table_columns[table]:
+                self.fail(node, f"table '{table}' has no column '{c}'")
+            self.tables.add((table, c))
+        return table, key, col
 
     def reindex_i(self, node: ast.Call) -> str:
         """
@@ -1137,6 +1234,16 @@ class _Translator:
             table, mask = self._count_mask(arg, self.count_functions[arg.func.id])
             return f"_as_int8(t.count_where({table!r}, {self.count_functions[arg.func.id].key!r}, {keys}, {mask}, " \
                    f"as_int8=False))"
+        # df.groupby('col').size(): how many of the rows have each value
+        if (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute) and arg.func.attr == "size"
+                and not arg.args and isinstance(arg.func.value, ast.Call)
+                and isinstance(arg.func.value.func, ast.Attribute) and arg.func.value.func.attr == "groupby"
+                and isinstance(arg.func.value.func.value, ast.Name) and arg.func.value.func.value.id in self.df_names
+                and len(arg.func.value.args) == 1 and not arg.func.value.keywords):
+            col = self.fold(arg.func.value.args[0])
+            if not isinstance(col, str):
+                self.fail(node, "groupby() needs a column name in quotes")
+            return f"_reindex_i(_group_size({self.column(col)}), {keys})"
         # V.groupby('col').size(), V some rows of a table (a view)
         if isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute) and arg.func.attr == "size" \
                 and isinstance(arg.func.value, ast.Call) and isinstance(arg.func.value.func, ast.Attribute) \
@@ -1384,6 +1491,17 @@ def _isnull(x):
     return np.asarray(pd.isna(np.asarray(x)))
 
 
+def _as_str(x):
+    """pandas' pd.Series(x, dtype='str'): the values as text, missing values kept missing."""
+    return pd.Series(x, dtype="str").to_numpy()
+
+
+def _str_contains(x, pattern):
+    """pandas' Series.str.contains(pattern): whether each text has the pattern (a regular expression);
+    missing for missing values, as pandas gives them."""
+    return pd.Series(np.asarray(x, dtype=object)).str.contains(pattern).to_numpy()
+
+
 def _fillna(x, value):
     x = np.asarray(x)
     if x.dtype.kind != "f":
@@ -1454,6 +1572,9 @@ class _DfView:
     def col(self, name: str) -> np.ndarray:
         return np.asarray(self.c[name])[self.mask]
 
+    def ids(self) -> np.ndarray:
+        return self.col(INDEX)
+
     def filter(self, mask) -> _DfView:
         keep = np.zeros(len(self.mask), dtype=bool)
         keep[np.flatnonzero(self.mask)[np.asarray(mask, dtype=bool)]] = True
@@ -1462,6 +1583,12 @@ class _DfView:
     def group_size(self, key: str) -> pd.Series:
         k = self.col(key)
         return pd.Series(k).groupby(k).size()
+
+
+def _group_size(keys) -> pd.Series:
+    """pandas' df.groupby(key).size(): how many rows have each value."""
+    k = np.asarray(keys)
+    return pd.Series(k).groupby(k).size()
 
 
 def _get_cols(names, mapping):
@@ -1490,6 +1617,10 @@ class TableView:
             other, key = self.joins[name]
             return np.asarray(self.lookup(other, name, self.col(key)))
         return np.asarray(self.lookup.col(self.table, name))[self.positions]
+
+    def ids(self) -> np.ndarray:
+        """The rows' IDs (1.x: the view's index)."""
+        return self.lookup.ids(self.table)[self.positions]
 
     def filter(self, mask) -> TableView:
         return TableView(self.lookup, self.table, self.positions[np.asarray(mask, dtype=bool)], self.joins)
@@ -1551,7 +1682,9 @@ RUNTIME_NAMESPACE = {"np": np, "_clip": _clip, "_fillna": _fillna, "_map": _map,
                      "_pandas_eval": _pandas_eval, "_as_int8": _as_int8, "_shift": _shift,
                      "_other_than": _other_than, "_where": _where, "_column_of": _column_of,
                      "_reindex_columns": _reindex_columns, "_series_reindex": _series_reindex,
-                     "_reindex_i": _reindex_i, "_DfView": _DfView, "_isnull": _isnull, "_get_cols": _get_cols, "_period_label": _period_label}
+                     "_reindex_i": _reindex_i, "_DfView": _DfView, "_isnull": _isnull, "_get_cols": _get_cols,
+                     "_as_str": _as_str, "_str_contains": _str_contains,
+                     "_group_size": _group_size, "pd": pd, "_period_label": _period_label}
 
 
 def build_function(name: str, items: list[tuple[str, Translated]], doc: str = "") -> str:

@@ -351,6 +351,21 @@ From reading the code; low priority.
   code), which is empty without `LOGSUM_SETTINGS`, so the preprocessor
   silently doesn't run. The examples all have logsums, so it doesn't
   affect them.
+- **A per-segment `ALTS_PREPROCESSOR`'s columns carry over to later
+  segments.** `_schedule_tours` assigns the preprocessed options back to
+  `alts` inside the loop over tour segments, so a segment without a
+  preprocessor of its own gets the columns of those run before it. SANDAG
+  relies on this: only `work` has one, and the `school` and `univ` specs
+  read its `departureRefBin_school`. If a round of tours had school tours
+  but no work tours (an empty segment is skipped before its preprocessor
+  runs), the school segment would fail with a KeyError. asim_core does the
+  same as 1.x.
+- **With school escorting, trip purpose turns `purpose` and
+  `primary_purpose` into plain text.** It sets the escort trips aside,
+  models the others (adding 'home' to their primary purpose's categories),
+  then puts the two parts back together with `pd.concat`. The parts'
+  categories differ, so both columns come back as text, not categoricals.
+  Harmless; asim_core gives the same types.
 - **A quoted comment line in ARC's `destination_choice_size_terms.csv`
   is read as a size term row.** The line starts with `"#ctramp ...`, in
   quotes, so `read_csv(comment="#")` doesn't skip it: the table gets a
