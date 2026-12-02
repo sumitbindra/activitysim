@@ -4,6 +4,7 @@ from .accessibility import compute_accessibility
 from .atwork_subtour_frequency import atwork_subtour_frequency
 from .auto_ownership import auto_ownership
 from .cdap import cdap_simulate
+from .disaggregate_accessibility import compute_disaggregate_accessibility, initialize_proto_population
 from .external_identification import (
     external_joint_tour_identification,
     external_non_mandatory_identification,
@@ -51,7 +52,7 @@ from .tour_scheduling import (
     non_mandatory_tour_scheduling,
 )
 
-__all__ = ["adjust_auto_operating_cost", "av_ownership", "transponder_ownership", "atwork_subtour_destination", "atwork_subtour_frequency", "atwork_subtour_mode_choice", "atwork_subtour_scheduling", "auto_ownership", "cdap_simulate", "compute_accessibility", "external_joint_tour_destination", "external_joint_tour_identification", "external_non_mandatory_destination", "external_workplace_location", "external_non_mandatory_identification", "external_worker_identification", "ChooserView", "simple_choice_component",
+__all__ = ["adjust_auto_operating_cost", "av_ownership", "transponder_ownership", "atwork_subtour_destination", "atwork_subtour_frequency", "atwork_subtour_mode_choice", "atwork_subtour_scheduling", "auto_ownership", "cdap_simulate", "compute_accessibility", "compute_disaggregate_accessibility", "initialize_proto_population", "external_joint_tour_destination", "external_joint_tour_identification", "external_non_mandatory_destination", "external_workplace_location", "external_non_mandatory_identification", "external_worker_identification", "ChooserView", "simple_choice_component",
            "free_parking", "initialize_households", "initialize_landuse", "joint_tour_composition", "joint_tour_destination", "joint_tour_frequency", "joint_tour_frequency_composition",
            "joint_tour_participation", "joint_tour_scheduling",
            "mandatory_tour_frequency",

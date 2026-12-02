@@ -136,7 +136,8 @@ class Runner:
                 if comp.resolve_provides is not None:  # this run's columns (see Component)
                     comp.provides = comp.provides_given(available)
                 for table, cols in comp.provides.items():
-                    available.setdefault(table, set()).update(cols)
+                    if comp.optional.get(table, ()) is not None:  # (no later step can need optional ones)
+                        available.setdefault(table, set()).update(c for c in cols if not comp.is_optional(table, c))
                     computed_cols[table].update(cols)
             else:
                 cols_after = self.replay.columns_at(step)
@@ -175,13 +176,19 @@ class Runner:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.history = list(history)
 
-        for step, mode in plan:
+        for i, (step, mode) in enumerate(plan):
             with profiler.step(step, mode):
                 if mode == COMPUTED:
                     written = self._run_component(step, store, resolved[step], computed_cols, report.warnings)
                 else:
                     report.carried_over += self._replay_step(step, store, computed_cols)
                     written = [t for t in self.replay.written_at(step) if t in store]
+            if mode == COMPUTED and self.components[step].optional and i + 1 < len(plan):
+                # the optional tables and columns it made: the later steps' needs worked out again with
+                # them (e.g. write_tables writes every column there is)
+                resolved.update(self.check(plan[i + 1:], store))
+                if self.skims is not None:
+                    self.skims.declared = frozenset(n for needs in resolved.values() for n in needs.get(SKIMS, ()))
             skims = tuple(sorted(self._skims_read)) if mode == COMPUTED else ()
             if reloaded:
                 written = list(store.tables) + [t for t in written if t not in store.tables]
@@ -229,6 +236,10 @@ class Runner:
             if isinstance(value, Table):
                 store.add(value)
                 outputs[table] = {c: value[c] for c in value.column_names}
+        # optional tables and columns the step didn't make are no longer among what it provides
+        comp.provides = {t: [c for c in cols if c in outputs.get(t, {}) or not comp.is_optional(t, c)]
+                         for t, cols in comp.provides.items()
+                         if t in outputs or comp.optional.get(t, ()) is not None}
         declared = {(t, c) for t, cols in comp.provides.items() for c in cols}
         produced = {(t, c) for t, cols in outputs.items() for c in cols}
         if produced != declared:

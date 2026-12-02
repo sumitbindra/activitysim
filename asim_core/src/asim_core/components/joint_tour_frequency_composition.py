@@ -244,7 +244,10 @@ def joint_tour_frequency_composition(configs_dirs: Sequence[str | Path],
         tours_table = Table.from_pandas("tours", all_tours)
         ctx.create_table(tours_table)
 
-        out = {c: cols[c] for c in resolved["added"]}  # 1.x writes households_merged back
+        # 1.x writes households_merged back: land use's columns, then accessibility's, in their tables' order
+        added = set(resolved["added"])
+        order = [c for t in ("land_use", "accessibility") if ctx.has(t) for c in ctx.column_names(t) if c in added]
+        out = {c: cols[c] for c in dict.fromkeys(order)}
         out[OUTPUT] = pd.to_numeric(choices.reindex(hh_ids).fillna(0), downcast="integer").to_numpy()
         out["num_hh_joint_tours"] = (tours.groupby("household_id").size().reindex(hh_ids).fillna(0)
                                      .astype(np.int8).to_numpy())

@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 
 import csv
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -80,6 +80,16 @@ class Component:
     description: str = ""
     # anything component-specific worth inspecting (e.g. generated code)
     info: dict = field(default_factory=dict)
+    # tables (None: the whole table) or columns in ``provides`` the step makes
+    # only when the data gives it rows for them (1.x's disaggregate
+    # accessibility skips a model without choosers): no later step can need
+    # them before the run; once the step has run, the later steps' needs are
+    # worked out again with those it made (e.g. write_tables writes them)
+    optional: Mapping[str, Sequence[str] | None] = field(default_factory=dict)
+
+    def is_optional(self, table: str, column: str) -> bool:
+        cols = self.optional.get(table, ())
+        return cols is None or column in cols
 
     def needs_given(self, available: Mapping[str, set[str]]) -> Needs:
         if self.resolve_needs is not None:
@@ -188,9 +198,12 @@ class StepContext:
     def table_frame(self, table: str):
         """A declared table's declared columns, in the table's order, as a pandas DataFrame
         (for 1.x code that works on whole tables, e.g. adding rows)."""
+        return self._store[table].to_pandas(self.column_names(table))
+
+    def column_names(self, table: str) -> list[str]:
+        """A declared table's declared columns, in the table's order."""
         self._check(table)
-        t = self._store[table]
-        return t.to_pandas([c for c in t.column_names if c in self._needs[table]])
+        return [c for c in self._store[table].column_names if c in self._needs[table]]
 
     def declared(self, table: str) -> list[str]:
         """The columns of a table the step declared it reads."""

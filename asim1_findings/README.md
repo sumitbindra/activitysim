@@ -48,6 +48,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 25 | A formula's random draws depend on what it calls the table (`df` or another name) | Random numbers | Measured (SANDAG annotate_persons) | Not reported |
 | 26 | SANDAG two-zone: the trip matrices preprocessor prefixes every escort participants value with '_' (operator precedence); two smaller items in two-zone trip matrices and relative trip scheduling | Model specification; from reading the code | Measured (SANDAG example: all 965 escort trips) | Not reported |
 | 27 | Joint tour frequency and composition writes `households_merged` back as the households table: every household gets ~110 land use and accessibility columns, which then go to the output | Bug | Measured (SANDAG example: 115 columns added to households) | Not reported |
+| 28 | Disaggregate accessibility: the proto tables' `filter_rows` setting has no effect (the filtered table is thrown away) | Bug | Measured (SANDAG example: 10,488 work tours kept that SANDAG's filter matches) | Not reported |
 
 ---
 
@@ -204,6 +205,18 @@ tours differ (about 1e-7). No choice changed. asim_core, which uses NumPy's
 rules at any size, matches the numexpr-off run exactly (all 279 compared
 columns); against the default run, those 36 columns differ. On the small
 example data nothing reaches 1M elements, so this never shows there.
+
+**Seen on example data too: SANDAG's disaggregate accessibility.** Its
+made-up population has a household of every type in every zone, whatever
+the household sample: in SANDAG's example 10,488 workers, each sampled
+against 352 TAZs (3.7M rows), and 20,976 non-mandatory tours. Run
+with numexpr (the default), 1.x's distance terms are computed in float64,
+and every workplace and destination accessibility differs in the last
+digits (about 1e-8) from the same step with numexpr off; asim_core
+matches the numexpr-off run exactly (all three tables). The households
+inherit these accessibilities (up to 3.4e-7 apart between the two 1.x
+runs, 5,000 households); in this example no choice changed: the final
+persons, tours, trips and vehicles are identical.
 
 **A second way chunking changes results: the padding width.** When the
 alternatives differ per chooser (sampled destinations, a tour's departure
@@ -1059,6 +1072,35 @@ asim_core does the same as 1.x.
 **Suggested change.** Assign the two results to `households` and save that,
 as the other household steps do; drop `tour_id_temp`; use `shift(-1)` for
 the next trip.
+
+---
+
+## 28. Disaggregate accessibility: `filter_rows` has no effect
+
+**Evidence: measured.** SANDAG ABM3 example.
+
+**What happens.** `disaggregate_accessibility.yaml` lets each proto table
+(the made-up households, persons and tours the accessibilities are
+computed for) list `filter_rows`, pandas expressions on the table. 1.x's
+`ProtoPop.generate_replicates` (`abm/models/disaggregate_accessibility.py`)
+evaluates each one and throws the result away:
+
+```python
+for filt in self.params[table_name]["filter"]:
+    df[eval(filt)].reset_index(drop=True)
+```
+
+so every row is kept. SANDAG's example filters its proto tours with
+`~((df.tour_type == "work") & (df.person_num == 1))`, which matches all
+10,488 work tours; they stay in `proto_tours`. No model reads them (the
+tour destination logsums are for the non-mandatory tours), so SANDAG's
+accessibilities don't change, but another filter could matter.
+
+asim_core does the same as 1.x.
+
+**Suggested change.** `df = df[eval(filt)].reset_index(drop=True)`, and
+say in the settings' documentation whether a filter keeps or drops the
+rows it matches.
 
 ---
 

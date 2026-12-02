@@ -768,13 +768,14 @@ def _dedupe(batch, picks, picked_probs, alt_zones):
 
 
 def _logsums(ctx, model, bound, persons_view, seg, periods, sample, tour_ids, cols, alt_col, chooser_id,
-             channel=CHANNEL):
-    """Mode choice logsums for the sampled rows, at the segment's fixed periods."""
+             channel=CHANNEL, gather=None):
+    """Mode choice logsums for the sampled rows, at the segment's fixed periods. ``gather``: the
+    persons' columns for given person IDs (default: the persons view's)."""
     out_p, in_p = periods
     labels = model.periods.labels_for(np.array([out_p, in_p]))
     n = len(sample["tour"])
     person_ids = np.asarray(cols[chooser_id])[sample["tour"]]
-    gathered = persons_view_gather(ctx, persons_view, person_ids)
+    gathered = gather(person_ids) if gather is not None else persons_view_gather(ctx, persons_view, person_ids)
     c_all = {alt_col: sample["zone"], "prob": sample["prob"], "pick_count": sample["pick_count"],
              chooser_id: person_ids,
              "out_period": np.full(n, labels[0], dtype=object),
@@ -809,8 +810,9 @@ def persons_view_gather(ctx, persons_view, person_ids):
 
 
 def _choose(ctx, sel, tour_ids, cols, orig_pos, sample, zone_size, terms, shift, max_rows, alt_col, chooser_id,
-            channel=CHANNEL, step=STEP, alt_values=None):
-    """Choose one sampled zone per chooser; returns (zones, logsums) for the choosers in ``sel``."""
+            channel=CHANNEL, step=STEP, alt_values=None, draw=True):
+    """Choose one sampled zone per chooser; returns (zones, logsums) for the choosers in ``sel``.
+    ``draw`` False: the logsums only (1.x's skip_choice): no random draw, the zones left missing."""
     terms_fn, coefs, _ = terms
     tour_of_row = sample["tour"]
     # rows of each tour are contiguous and tours are in ``sel`` order
@@ -818,7 +820,7 @@ def _choose(ctx, sel, tour_ids, cols, orig_pos, sample, zone_size, terms, shift,
     position_of = {t: i for i, t in enumerate(sel)}
     if not np.array_equal(np.unique(tour_of_row), np.sort(sel)):
         raise ValueError(f"{step}: sample rows don't cover every chooser")
-    chosen = np.empty(len(sel), dtype=np.float64)
+    chosen = np.full(len(sel), np.nan)
     logsums = np.empty(len(sel), dtype=np.float64)
     sample_dest_pos = ctx.skim_positions(sample["zone"])
     size_of = zone_size.reindex(sample["zone"]).to_numpy()
@@ -856,9 +858,10 @@ def _choose(ctx, sel, tour_ids, cols, orig_pos, sample, zone_size, terms, shift,
         if bad.any():
             raise ValueError(f"{step}: choosers with no usable probabilities: "
                              f"{tour_ids[batch_tours][bad][:5].tolist()}")
-        rands = ctx.random.uniform(channel, tour_ids[batch_tours])
-        positions = ctx.engine.choose(probs, rands)
-        chosen[b:b + len(batch_tours)] = sample["zone"][rows][offsets + positions]
+        if draw:
+            rands = ctx.random.uniform(channel, tour_ids[batch_tours])
+            positions = ctx.engine.choose(probs, rands)
+            chosen[b:b + len(batch_tours)] = sample["zone"][rows][offsets + positions]
         logsums[b:b + len(batch_tours)] = ls
     return chosen, logsums
 

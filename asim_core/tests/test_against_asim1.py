@@ -480,7 +480,8 @@ def sandag2_skims():
 
 @pytest.mark.skipif(not SANDAG2.exists() or not SANDAG2_EXAMPLE.exists(),
                     reason="no ActivitySim 1.x run of SANDAG's two-zone ABM3 example")
-@pytest.mark.parametrize("step", ["telecommute_status", "external_worker_identification",
+@pytest.mark.parametrize("step", ["initialize_proto_population", "compute_disaggregate_accessibility",
+                                  "telecommute_status", "external_worker_identification",
                                   "external_non_mandatory_identification", "av_ownership",
                                   "transponder_ownership", "adjust_auto_operating_cost", "vehicle_type_choice",
                                   "vehicle_allocation", "trip_scheduling", "joint_tour_frequency_composition",
@@ -491,7 +492,9 @@ def test_sandag_two_zone_steps_match_1x_exactly(step, tmp_path, sandag2_skims):
     from asim_core import components
 
     st = Asim1State(SANDAG2)
-    comp = getattr(components, step)(SANDAG2_CONFIGS)
+    make = getattr(components, step)
+    comp = make(SANDAG2_CONFIGS, [SANDAG2_EXAMPLE / "data"]) if step == "initialize_proto_population" \
+        else make(SANDAG2_CONFIGS)
     store = st.load_store(st.previous_step(comp.name))
     top = load_top_settings(SANDAG2_CONFIGS)
     Runner([comp], tmp_path / "run", skims=sandag2_skims, save_outputs=False,

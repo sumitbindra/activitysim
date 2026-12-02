@@ -78,7 +78,7 @@ from ..spec.legacy import (
     read_settings,
 )
 from ..timetable import FORMULA_FUNCTIONS, I_MIDDLE, TimeTable, read_tdd_alternatives
-from .annotate import load_preprocessor
+from .annotate import assign_rows, load_preprocessor
 from .runtime import TableLookup, WrappedSkims, ZoneSkims, plain
 from .simple_choice import ChooserView
 from .tour_mode_choice import TourModeChoiceModel
@@ -401,12 +401,10 @@ def tour_scheduling_component(
                 raise ValueError(f"{step}: no spec segment for {sorted(set(values.tolist()))}")
 
         out = {}
-        for c in OUTPUT_COLUMNS:
+        for c in OUTPUT_COLUMNS:  # 1.x's assign_in_place: the columns' dtypes as 1.x's (school escorting reads them)
             current = ctx.column("tours", c) if c in resolved["needs"]["tours"] else None
-            values = (np.asarray(current, dtype=np.float64).copy() if current is not None
-                      else np.full(len(ids), np.nan))
-            values[rows_in_table] = chosen if c == "tdd" else alts[c][chosen]
-            out[c] = values
+            new = chosen.astype(np.int64) if c == "tdd" else alts[c][chosen]
+            out[c] = assign_rows(current, len(ids), rows_in_table, new)
         if atwork:
             return {"tours": out}
         return {"tours": out, "person_windows": person_tt.to_columns()}
