@@ -856,6 +856,18 @@ was given, `lookup_3d` the name): MTC's file lists
 `WLK_TRN_WLK_XWAIT` again, as not used. With `resume_after`, only lookups
 after the resume are recorded (1.x's own FIXME).
 
+**Why it matters: SANDAG.** In ActivitySim's SANDAG ABM3 example (two-zone,
+100 households, legacy engine), `skim_usage.txt` lists all 353 skims in the
+skim files, so the file reads as if every skim were needed. Wrapping
+`SkimDict.lookup` and `lookup_3d` to record every key asked for shows 215
+skims looked up, exactly the 215 the model's formula files name; the other
+138 (686 of 1,755 matrices, 67 of 172 GB at full scale: truck skims,
+several transit access and egress fields, toll and HOV distances) are
+never read by the resident model. 1.x loads all 172 GB into memory all the
+same, and this diagnostic, meant to "detect loading of un-needed skims"
+(its docstring), hides them. (They may still be read by SANDAG's other
+models, which share the skim files.)
+
 **Suggested change.** Print a second header before the unused skims, sort
 both lists, and compare names with names (a tuple's first item).
 

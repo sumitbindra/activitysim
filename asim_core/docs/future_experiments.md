@@ -104,6 +104,13 @@ much today's way cost from disk.
 
 ## Smaller candidates noticed
 
+- **A skim file with only the skims the steps read.** Steps declare their
+  skims before the run, so the skim file could be built from those alone.
+  SANDAG's resident model reads 215 of its 353 skims: 105 GB instead of
+  172 GB at full scale (asim1 findings, 22), less disk and a shorter
+  import. The file would be per model (its fingerprint would include the
+  skim list), and a step added later would need a new one.
+
 - **Re-check skims only when the skims change.** The input checks keep one
   report per version of all inputs, so a change to the households file
   re-checks every skim too (6 s from the skim cache on full MTC, 25 s from
