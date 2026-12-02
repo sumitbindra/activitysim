@@ -27,6 +27,11 @@ saved outputs, traces and the generated NumPy code.
 
 from __future__ import annotations
 
+if __name__ == "__main__":  # threads for the numeric libraries, before NumPy loads (--threads, default 1; --fast)
+    import _threads  # as 1.x's command line, which the reference runs use: results don't depend on the cores
+
+    _threads.limit_from_argv()
+
 import argparse
 import hashlib
 import json
@@ -423,6 +428,9 @@ def main(argv=None) -> int:
     p.add_argument("--out", default=str(REPO / "asim_core/work/milestone1"))
     p.add_argument("--repeat", type=int, default=5)
     p.add_argument("--trace-hh-id", type=int, default=None)
+    import _threads
+
+    _threads.add_arguments(p)
     p.add_argument("--skip-utility-check", action="store_true")
     p.add_argument("--profiles", choices=["cached", "all", "none"], default="cached",
                    help="cached (default): reuse earlier measurements when the code, configs, "

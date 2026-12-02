@@ -77,10 +77,14 @@ def tours_merged_columns(settings: Mapping, trip_columns: set[str]) -> list[str]
 def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "trip_mode_choice.yaml") -> Component:
     configs_dirs = [Path(d) for d in configs_dirs]
     settings = read_settings(configs_dirs, settings_file)
-    for key in ("CHOOSER_COLS_TO_KEEP",):
-        if settings.get(key):
-            raise NotImplementedError(f"{settings_file}: {key} is not supported yet")
+    keep_cols = list(settings.get("CHOOSER_COLS_TO_KEEP") or [])  # chooser columns written to the trips
+    force_escortee_mode = bool(settings.get("FORCE_ESCORTEE_CHAUFFEUR_MODE_MATCH", True))
     model = trip_mode_choice_model(configs_dirs, settings_file)
+    from . import annotate
+    from ..spec.legacy import load_top_settings
+
+    annotations = annotate.legacy_annotations(configs_dirs, settings, load_top_settings(configs_dirs), STEP,
+                                              skim_accessors=list(TRIP_SKIM_WRAPPERS), model_constants=True)
     alternatives = model.alternatives
     logsum_column = settings.get("MODE_CHOICE_LOGSUM_COLUMN_NAME", "mode_choice_logsum")
     names = {"ORIGIN": ORIG, "DESTINATION": DEST, **period_values(configs_dirs)}
@@ -112,6 +116,40 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
         for t, c in bound.tables:
             needs.setdefault(t, set()).add(c)
         needs[SKIMS] = set(bound.skims)
+        made_cols = {model.choice_column} | ({logsum_column} if logsum_column else set())
+        if keep_cols:  # 1.x: CHOOSER_COLS_TO_KEEP, from the choosers (the preprocessor's results among them)
+            offered = df_cols | (set(bound.preprocessor.targets) if bound.preprocessor is not None else set())
+            absent = [c for c in keep_cols if c not in offered]
+            if absent:
+                raise MissingInputError(f"CHOOSER_COLS_TO_KEEP {absent} are not columns of the choosers")
+            for c in keep_cols:  # the trips' own, read for the choosers anyway; updated if the trips have them
+                if c in trip_cols:
+                    needs["trips"].add(c)
+            made_cols |= set(keep_cols)
+        resolved["escort"] = force_escortee_mode and "school_escort_tours" in available
+        if resolved["escort"]:
+            escort_cols = {"origin", "destination", "depart", "escort_participants", "tour_id"}
+            if not escort_cols <= trip_cols or "chauf_tour_id" not in available.get("school_escort_trips", ()):
+                raise MissingInputError("school escorting: trips (origin, destination, depart, escort_participants) "
+                                        "and school_escort_trips.chauf_tour_id are needed")
+            needs["trips"] |= escort_cols
+            needs.setdefault("school_escort_trips", set()).add("chauf_tour_id")
+        if annotations:
+            bound_ann, ann_needs, _ = annotate.bind(annotations, available, {"trips": made_cols})
+            resolved["annotations"] = bound_ann
+            for t, c in ann_needs.items():
+                if t != SKIMS:
+                    needs.setdefault(t, set()).update(c)
+            for b in bound_ann:  # the skims by name, a time-of-day lookup's for each period
+                for accessor, key, how in b.bound.skim_uses():
+                    period_col = TRIP_SKIM_WRAPPERS.get(accessor, (None, None, None))[2]
+                    if period_col is None:
+                        needs[SKIMS].add(key)
+                    elif how != "get":
+                        raise MissingInputError(f"{accessor}.{how}() is not available for time-of-day skims")
+                    else:
+                        needs[SKIMS].update(f"{key}__{p}" for p in model.periods.unique_labels)
+            needs["trips"] |= {"depart", ORIG, DEST}
         resolved.update(bound=bound, tours_view=tours_view, from_tours=from_tours,
                         needs={t: sorted(c) for t, c in needs.items()})
         return resolved["needs"]
@@ -129,6 +167,7 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
 
         choices = np.full(len(ids), -1, dtype=np.int64)
         logsums = np.full(len(ids), np.nan)
+        kept = []  # per segment: the CHOOSER_COLS_TO_KEEP (1.x: trips_segment[cols_to_keep])
         for purpose in order:  # 1.x: groupby on the category (observed values, category order)
             rows = np.flatnonzero(purposes == purpose)
             if not len(rows):
@@ -143,23 +182,86 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
             rands = ctx.random.uniform(CHANNEL, seg_ids)
             choices[rows] = ctx.engine.choose(probs, rands)
             logsums[rows] = seg_logsums
+            if keep_cols:
+                kept.append(pd.DataFrame({k: (c[k] if np.ndim(c[k]) else np.full(len(rows), c[k]))
+                                          for k in keep_cols}, index=pd.Index(seg_ids)))
         if (choices < 0).any():
             raise ValueError(f"{STEP}: trips without a mode (primary purposes with no coefficients?)")
-        modes = pd.Categorical(np.asarray(alternatives, dtype=object)[choices], categories=[""] + list(alternatives))
+        chosen = np.asarray(alternatives, dtype=object)[choices]
+        if resolved.get("escort"):  # 1.x: escorted children's trips take their chauffeur's trip mode
+            chosen = escortee_trip_modes(ctx, ids, chosen)
+        modes = pd.Categorical(chosen, categories=[""] + list(alternatives))
         out = {model.choice_column: modes}
         if logsum_column:
             out[logsum_column] = logsums
-        return {"trips": out}
+        if keep_cols:  # 1.x: the segments' columns put together, then assign_in_place on the trips
+            from .annotate import _assigned
 
+            frame = pd.concat(kept).reindex(ids)
+            for k in keep_cols:
+                values = frame[k].array if isinstance(frame[k].dtype, pd.CategoricalDtype) else frame[k].to_numpy()
+                old = ctx.column("trips", k) if k in resolved["needs"]["trips"] else None
+                out[k] = _assigned(old, values) if not isinstance(values, pd.Categorical) else values
+        made = {"trips": out}
+        if resolved.get("annotations"):  # 1.x's annotate_trips, with the trips' skims (by trip period)
+            from .tour_mode_choice import SkimLookup
+
+            orig = np.asarray(plain(ctx.column("trips", ORIG)))
+            dest = np.asarray(plain(ctx.column("trips", DEST)))
+            period = model.periods.labels_for(np.asarray(ctx.column("trips", "depart")))
+            skims = SkimLookup(ctx, model.periods, ctx.skim_positions(orig), ctx.skim_positions(dest),
+                               {PERIOD: period}, wrappers=TRIP_SKIM_WRAPPERS)
+            annotate.run(ctx, resolved["annotations"], made, skims=skims)
+        return made
+
+    provides = {"trips": [model.choice_column] + ([logsum_column] if logsum_column else [])
+                + [c for c in keep_cols if c not in (model.choice_column, logsum_column)]}
+    for a in annotations:
+        for target in a.spec.targets:
+            if target not in provides.setdefault(a.table, []):
+                provides[a.table].append(target)
     return Component(
         name=STEP, run=run,
-        provides={"trips": [model.choice_column] + ([logsum_column] if logsum_column else [])},
+        provides=provides,
         resolve_needs=resolve_needs,
         description=f"trip mode choice: nested logit over {len(alternatives)} modes, "
                     f"{len(model.segments)} purpose segments",
         info={"model": model, "definition": model.definition, "preprocessor": model.preprocessor,
               "generated_source": model.generated_source, "trace_table": "trips", "resolved": resolved},
     )
+
+
+def escortee_trip_modes(ctx: StepContext, ids, modes) -> np.ndarray:
+    """The trips' modes with escorted children's set to their chauffeur's (``match_chauffeur_modes``)."""
+    trips = pd.DataFrame({c: plain(ctx.column("trips", c)) for c in
+                          ("origin", "destination", "depart", "escort_participants", "tour_id")},
+                         index=pd.Index(ids, name="trip_id"))
+    trips["trip_mode"] = np.asarray(modes, dtype=object)
+    chauf = pd.Series(ctx.column("school_escort_trips", "chauf_tour_id"), index=pd.Index(ctx.ids("school_escort_trips")))
+    return match_chauffeur_modes(trips, chauf)
+
+
+def match_chauffeur_modes(trips: pd.DataFrame, chauf_tour_id: pd.Series) -> np.ndarray:
+    """
+    1.x's force_escortee_trip_modes_to_match_chauffeur, step by step: of
+    school escorting's trips (``chauf_tour_id``'s index), an escorted child's
+    trip takes the trip mode of the chauffeur's trip with the same origin,
+    destination, departure and escort participants. ``trips``: origin,
+    destination, depart, escort_participants, tour_id and trip_mode, by trip ID.
+    """
+    trips = trips.copy()
+    se_trips = trips[trips.index.isin(chauf_tour_id.index)].copy()
+    chauf = chauf_tour_id.reindex(se_trips.index)
+    chauf.index = se_trips.index
+    se_trips["chauf_tour_id"] = chauf
+    keys = ["origin", "destination", "depart", "escort_participants"]
+    se_trips = (se_trips.reset_index()
+                .merge(se_trips[keys + ["chauf_tour_id", "trip_mode"]], how="left",
+                       left_on=keys + ["tour_id"], right_on=keys + ["chauf_tour_id"], suffixes=("", "_chauf"))
+                .set_index("trip_id"))
+    mode_mapping = se_trips[~se_trips["trip_mode_chauf"].isna()]["trip_mode_chauf"]
+    trips.loc[mode_mapping.index, "trip_mode"] = mode_mapping
+    return trips["trip_mode"].to_numpy()
 
 
 def merged_tour_columns(ctx: StepContext, tours_view, columns, tour_ids) -> dict[str, np.ndarray]:

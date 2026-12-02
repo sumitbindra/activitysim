@@ -141,3 +141,40 @@ def test_no_escort_trips_adds_missing_columns():
     t, merged, e = merge_school_escort_trips(tours, trips, se.iloc[:0], 4)
     assert t is tours and len(merged) == len(trips) and len(e) == 0
     assert merged[["escort_participants", "school_escort_direction", "school_escort_trip_id"]].isna().all().all()
+
+
+def test_escortee_trip_modes_are_1x_values():
+    """Trip mode choice: escorted children's trips take their chauffeur's trip mode, as 1.x's
+    force_escortee_trip_modes_to_match_chauffeur."""
+    pytest.importorskip("activitysim")
+    from activitysim.abm.models.util.school_escort_tours_trips import force_escortee_trip_modes_to_match_chauffeur
+
+    from asim_core.components.trip_mode_choice import match_chauffeur_modes
+
+    rng = np.random.default_rng(4)
+    rows = []
+    for k in range(12):  # a chauffeur's escort trip and the children's matching ones; some unmatched
+        o, d, dep, part = rng.integers(1, 9), rng.integers(1, 9), rng.integers(5, 30), str(rng.integers(100, 110))
+        chauf_tour, child_tour = 500 + k, 900 + k
+        rows.append((10 * k + 1, chauf_tour, o, d, dep, part, chauf_tour))
+        rows.append((10 * k + 2, child_tour, o, d, dep, part, chauf_tour))
+        if k % 4 == 0:
+            rows.append((10 * k + 3, child_tour, d, o, dep + 1, part, chauf_tour))  # no chauffeur trip like it
+    trips = pd.DataFrame(rows, columns=["trip_id", "tour_id", "origin", "destination", "depart",
+                                       "escort_participants", "chauf"]).set_index("trip_id")
+    trips["trip_mode"] = rng.choice(["WALK", "SHARED2", "SHARED3", "DRIVEALONE"], len(trips)).astype(object)
+    trips.loc[999] = [77, 1, 2, 10, "", 0, "BIKE"]  # not an escort trip
+    se = pd.DataFrame({"chauf_tour_id": trips.chauf.iloc[:-1].astype(float)}, index=trips.index[:-1])
+
+    class _State:
+        class settings:
+            skip_failed_choices = False
+
+        def get_dataframe(self, name):
+            assert name == "school_escort_trips"
+            return se
+
+    want = force_escortee_trip_modes_to_match_chauffeur(_State(), trips.drop(columns="chauf").copy()).trip_mode
+    got = match_chauffeur_modes(trips.drop(columns="chauf"), se.chauf_tour_id)
+    assert got.tolist() == want.tolist()
+    assert (got != trips.trip_mode.to_numpy()).any()

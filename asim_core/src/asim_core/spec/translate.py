@@ -190,6 +190,79 @@ class StringLambda:
         return self.formula
 
 
+class ValueLambda:
+    """
+    A one-argument lambda applied to each value of a column (1.x:
+    ``df.escort_participants.fillna('').apply(lambda x: len(x.split('_')) if len(x) > 0 else 0)``).
+    Checked when the model loads: the argument, constants, ``len()``,
+    ``.split()``, comparisons, + - * and ``a if c else b`` only; evaluated
+    without Python's eval.
+    """
+
+    _OPS = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b, ast.Mult: lambda a, b: a * b}
+    _CMP = {ast.Eq: lambda a, b: a == b, ast.NotEq: lambda a, b: a != b, ast.Lt: lambda a, b: a < b,
+            ast.LtE: lambda a, b: a <= b, ast.Gt: lambda a, b: a > b, ast.GtE: lambda a, b: a >= b}
+
+    def __init__(self, text: str):
+        node = ast.parse(text, mode="eval").body
+        if not (isinstance(node, ast.Lambda) and len(node.args.args) == 1 and not node.args.vararg
+                and not node.args.kwarg and not node.args.kwonlyargs and not node.args.defaults):
+            raise ValueError("not a one-argument lambda")
+        self.param = node.args.args[0].arg
+        self.body = node.body
+        self.text = text
+        self._check(self.body)
+
+    def _check(self, n):
+        if isinstance(n, ast.Constant) and isinstance(n.value, (str, int, float, bool)):
+            return
+        if isinstance(n, ast.Name) and n.id == self.param:
+            return
+        if isinstance(n, ast.BinOp) and type(n.op) in self._OPS:
+            return self._check(n.left) or self._check(n.right)
+        if isinstance(n, ast.Compare) and len(n.ops) == 1 and type(n.ops[0]) in self._CMP:
+            return self._check(n.left) or self._check(n.comparators[0])
+        if isinstance(n, ast.IfExp):
+            return self._check(n.test) or self._check(n.body) or self._check(n.orelse)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "len" and len(n.args) == 1 \
+                and not n.keywords:
+            return self._check(n.args[0])
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "split" \
+                and len(n.args) <= 1 and not n.keywords:
+            self._check(n.func.value)
+            return self._check(n.args[0]) if n.args else None
+        raise ValueError(f"not supported in a lambda applied to a column: {ast.unparse(n)}")
+
+    def _eval(self, n, x):
+        if isinstance(n, ast.Constant):
+            return n.value
+        if isinstance(n, ast.Name):
+            return x
+        if isinstance(n, ast.BinOp):
+            return self._OPS[type(n.op)](self._eval(n.left, x), self._eval(n.right, x))
+        if isinstance(n, ast.Compare):
+            return self._CMP[type(n.ops[0])](self._eval(n.left, x), self._eval(n.comparators[0], x))
+        if isinstance(n, ast.IfExp):
+            return self._eval(n.body, x) if self._eval(n.test, x) else self._eval(n.orelse, x)
+        if isinstance(n.func, ast.Name):  # len()
+            return len(self._eval(n.args[0], x))
+        return self._eval(n.func.value, x).split(*(self._eval(a, x) for a in n.args))
+
+    def __call__(self, x):
+        return self._eval(self.body, x)
+
+
+_VALUE_LAMBDAS: dict = {}
+
+
+def _apply(x, text):
+    """pandas' Series.apply(lambda ...) with a checked lambda (``ValueLambda``)."""
+    fn = _VALUE_LAMBDAS.get(text)
+    if fn is None:
+        fn = _VALUE_LAMBDAS[text] = ValueLambda(text)
+    return pd.Series(np.asarray(x, dtype=object)).apply(fn).to_numpy()
+
+
 @dataclass(frozen=True)
 class CountingLambda:
     """
@@ -863,6 +936,13 @@ class _Translator:
                 if len(args) != 2 or kw:
                     self.fail(node, "where() takes a condition and another value")
                 return f"_where({target}, {self.visit(args[0])}, {self.visit(args[1])})"
+            if method == "apply" and len(node.args) == 1 and not kw and isinstance(node.args[0], ast.Lambda):
+                text = ast.unparse(node.args[0])
+                try:
+                    ValueLambda(text)  # checked now
+                except ValueError as err:
+                    self.fail(node, f"apply(): {err}")
+                return f"_apply({target}, {text!r})"
             if method == "apply":
                 # Series.apply(np.<ufunc>) applies the ufunc to the whole column
                 f = node.args[0] if len(node.args) == 1 and not kw else None
@@ -1642,10 +1722,16 @@ def _str_contains(x, pattern):
 
 
 def _fillna(x, value):
+    """pandas' fillna: missing values become ``value`` (floats' NaN; text's NaN or None)."""
     x = np.asarray(x)
-    if x.dtype.kind != "f":
-        return x
-    return np.where(np.isnan(x), value, x)
+    if x.dtype.kind == "f":
+        return np.where(np.isnan(x), value, x)
+    if x.dtype == object:
+        missing = pd.isna(x)
+        if missing.any():
+            x = x.copy()
+            x[missing] = value
+    return x
 
 
 def _map(x, mapping):
@@ -1836,7 +1922,7 @@ RUNTIME_NAMESPACE = {"np": np, "_clip": _clip, "_fillna": _fillna, "_map": _map,
                      "_reindex_columns": _reindex_columns, "_series_reindex": _series_reindex,
                      "_reindex_i": _reindex_i, "_DfView": _DfView, "_isnull": _isnull, "_get_cols": _get_cols,
                      "_as_str": _as_str, "_str_contains": _str_contains,
-                     "_group_size": _group_size, "pd": pd, "_group_transform": _group_transform, "_period_label": _period_label}
+                     "_group_size": _group_size, "pd": pd, "_group_transform": _group_transform, "_apply": _apply, "_period_label": _period_label}
 
 
 def build_function(name: str, items: list[tuple[str, Translated]], doc: str = "") -> str:
