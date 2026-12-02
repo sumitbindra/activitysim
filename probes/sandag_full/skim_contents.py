@@ -148,6 +148,31 @@ def decompress_speed(store: SkimStore, names: list[str]) -> dict:
     return out
 
 
+# road skims compared, to tell congested skims from free-flow (starting) ones: (label, a, b)
+CONGESTION = [
+    ("drive alone, AM against midday", "SOV_NT_M_TIME__AM", "SOV_NT_M_TIME__MD"),
+    ("drive alone, PM against midday", "SOV_NT_M_TIME__PM", "SOV_NT_M_TIME__MD"),
+    ("drive alone AM, toll path against no toll", "SOV_TR_M_TIME__AM", "SOV_NT_M_TIME__AM"),
+    ("AM, shared ride (HOV2) against drive alone", "HOV2_M_TIME__AM", "SOV_NT_M_TIME__AM"),
+]
+
+
+def congestion(store: SkimStore) -> list[dict]:
+    """For each pair of road time skims: identical or not, and how the first compares with the second."""
+    out = []
+    for label, a, b in CONGESTION:
+        if a not in store or b not in store:
+            continue
+        x, y = _read_copy(store, a), _read_copy(store, b)
+        ok = (y > 0) & np.isfinite(x) & np.isfinite(y)
+        r = x[ok] / y[ok]
+        out.append({"label": label, "a": a, "b": b, "identical": bool(np.array_equal(x, y)),
+                    "different_share": round(float((x != y).mean()), 3),
+                    "median": round(float(np.median(r)), 3), "p95": round(float(np.percentile(r, 95)), 3),
+                    "max": round(float(r.max()), 2), "min": round(float(r.min()), 2)})
+    return out
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--work", type=Path, default=HERE / "work", help="the folder with probe.py's skim file")
@@ -198,6 +223,7 @@ def main(argv=None) -> int:
 
     sample = [r["name"] for r in needed if "compressed" in r][:: max(1, len(needed) // 12)][:12]
     summary["decompress_gb_per_s"] = decompress_speed(store, sample) if sample else {}
+    summary["congestion"] = congestion(store)
 
     with open(args.work / "duplicates.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
@@ -221,6 +247,14 @@ def main(argv=None) -> int:
     ds = summary["decompress_gb_per_s"]
     lines += ["", f"Decompressing (one thread, {len(sample)} skims): zstd {ds.get('zstd')} GB/s, lz4 {ds.get('lz4')} GB/s "
                   "of skim values." + (f" Missing values (NaN): {a['nan_values']:,}." if a["nan_values"] else ""), "",
+              "## Do the road skims show congestion?", "",
+              "Free-flow (starting) skims would have the same times in every period. Ratio of the first time "
+              "to the second, over zone pairs with a time:", "",
+              "| Compared | Identical | Pairs that differ | Median | 95th percentile | Lowest | Highest |",
+              "|---|---|---|---|---|---|---|",
+              *[f"| {c['label']} (`{c['a']}` / `{c['b']}`) | {'yes' if c['identical'] else 'no'} | "
+                f"{c['different_share']:.1%} | {c['median']} | {c['p95']} | {c['min']} | {c['max']} |"
+                for c in summary["congestion"]], "",
               "## Groups of identical skims", "",
               "| Kind | Groups | Matrices | Read by the model |", "|---|---|---|---|"]
     for kind, label in KINDS.items():
