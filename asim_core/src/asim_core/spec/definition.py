@@ -543,6 +543,10 @@ def _view_of(formula: str, table_columns: dict, views: dict):
             and isinstance(node.func.value, _ast.Name) and node.func.value.id == "pd" and len(node.args) == 2:
         out: dict = {}
         for arg in node.args:
+            base = arg.value if isinstance(arg, _ast.Subscript) else None
+            if (isinstance(base, _ast.Call) and isinstance(base.func, _ast.Attribute)
+                    and base.func.attr == "reset_index" and isinstance(base.func.value, _ast.Name)):
+                arg = _ast.Subscript(value=base.func.value, slice=arg.slice)  # T.reset_index()[[...]]
             if not (isinstance(arg, _ast.Subscript) and isinstance(arg.value, _ast.Name)
                     and arg.value.id in table_columns and isinstance(arg.slice, _ast.List)):
                 return _NOT_A_VIEW

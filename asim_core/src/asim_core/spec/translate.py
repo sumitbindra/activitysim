@@ -72,12 +72,13 @@ class NotConstant(FormulaError):
 NP_FUNCTIONS = {
     "where", "minimum", "maximum", "clip", "isin",
     "log", "log1p", "log10", "log2", "exp", "sqrt", "abs", "floor", "ceil",
-    "sin", "cos", "absolute", "isnan", "isfinite", "isinf",
+    "sin", "cos", "absolute", "isnan", "isfinite", "isinf", "nan_to_num",
 }
 NP_VALUES = {"inf", "nan", "pi"}  # np.inf, np.nan, np.pi
 ASTYPE_NAMES = {"int", "float", "bool"}  # .astype(int) etc.
 # 1.x's time-window functions formulas may call (components/overlap.py)
-WINDOW_FUNCTIONS = {"hh_time_window_overlap", "person_time_window_overlap", "person_max_window"}
+WINDOW_FUNCTIONS = {"hh_time_window_overlap", "person_time_window_overlap", "person_max_window",
+                    "person_available_periods"}
 ASTYPE_STRINGS = {"int", "float", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
                   "float32", "float64", "bool"}
 
@@ -801,6 +802,14 @@ class _Translator:
                         self.fail(node, f"table '{table}' has no column '{key}'")
                     self.tables.add((table, key))
                     return f"t.group_size({table!r}, {key!r}, {self.visit(node.args[0])})"
+        # X.groupby(KEY).transform('sum'): each row, the sum of X over the rows with its KEY (pandas)
+        if (isinstance(func, ast.Attribute) and func.attr == "transform" and isinstance(func.value, ast.Call)
+                and isinstance(func.value.func, ast.Attribute) and func.value.func.attr == "groupby"):
+            how = self.fold(node.args[0]) if len(node.args) == 1 and not node.keywords else None
+            g = func.value
+            if how not in ("sum", "max", "min", "count", "mean") or len(g.args) != 1 or g.keywords:
+                self.fail(node, "groupby(key).transform() supports one of 'sum', 'max', 'min', 'count', 'mean'")
+            return f"_group_transform({self.visit(g.func.value)}, {self.visit(g.args[0])}, {how!r})"
         # <column expression>.<method>(...)
         if isinstance(func, ast.Attribute):
             target = self.visit(func.value)
@@ -1046,14 +1055,31 @@ class _Translator:
             return None
         kw = {k.arg: self.fold(k.value) for k in node.keywords}
         sides = []
+        reset = []  # sides written T.reset_index()[[...]]: T's row IDs are a column
         for arg in node.args:
             cols = self.fold(arg.slice) if isinstance(arg, ast.Subscript) else None
+            base = arg.value if isinstance(arg, ast.Subscript) else None
+            if (isinstance(base, ast.Call) and isinstance(base.func, ast.Attribute) and base.func.attr == "reset_index"
+                    and not base.args and not base.keywords and isinstance(base.func.value, ast.Name)):
+                reset.append(len(sides))
+                arg = ast.Subscript(value=base.func.value, slice=arg.slice, ctx=ast.Load())
             if not (isinstance(arg, ast.Subscript) and isinstance(arg.value, ast.Name)
                     and arg.value.id in self.table_columns and isinstance(cols, list)
                     and all(isinstance(c, str) for c in cols)):
                 self.fail(node, "pd.merge() is supported as pd.merge(A[[columns]], B[[columns]], left_on=..., "
                                 "right_index=True, how='left')")
             sides.append((arg.value.id, cols))
+        # pd.merge(A[[k, ...]], B.reset_index()[[k, ...]], on=k, how='left'), k B's row IDs: the same
+        # rows and values as left_on=k, right_index=True
+        if (len(sides) == 2 and reset == [1] and set(kw) == {"on", "how"} and kw["how"] == "left"
+                and isinstance(kw["on"], str) and kw["on"] in sides[1][1]
+                and kw["on"] not in (self.table_columns.get(sides[1][0]) or ())):
+            key = kw["on"]
+            sides[1] = (sides[1][0], [c for c in sides[1][1] if c != key])
+            kw = {"left_on": key, "right_index": True, "how": "left"}
+        elif reset:
+            self.fail(node, "pd.merge() with T.reset_index() is supported as pd.merge(A[[k, ...]], "
+                            "T.reset_index()[[k, ...]], on=k, how='left'), k T's row IDs")
         if len(sides) != 2 or kw != {"left_on": kw.get("left_on"), "right_index": True, "how": "left"} \
                 or not isinstance(kw.get("left_on"), str):
             self.fail(node, "pd.merge() is supported as pd.merge(A[[columns]], B[[columns]], left_on=..., "
@@ -1081,15 +1107,22 @@ class _Translator:
             return None
         g = node.func.value
         if not (isinstance(g.func, ast.Attribute) and g.func.attr == "groupby" and len(g.args) == 1
-                and not g.keywords and isinstance(self.fold(g.args[0]), str)):
+                and not g.keywords and self._group_key(g.args[0]) is not None):
             return None
         view = self.view_expr(g.func.value)
         if view is None:
             return None
         code, prov = view
-        key = self.fold(g.args[0])
+        key = self._group_key(g.args[0])
         self.view_column(node, prov, key)
         return f"{code}.group_size({key!r})"
+
+    def _group_key(self, node: ast.AST) -> str | None:
+        """A groupby key: 'column', or ['column'] (pandas gives the same counts, by the column)."""
+        key = self.fold(node)
+        if isinstance(key, list) and len(key) == 1:
+            key = key[0]
+        return key if isinstance(key, str) else None
 
     def window_function(self, node: ast.Call, name: str) -> str:
         """
@@ -1104,9 +1137,17 @@ class _Translator:
         windows = self.table_columns["person_windows"]
         if windows is None:
             raise NeedsColumns(f"formula {self.formula!r}: needs the columns of table 'person_windows'")
+        self.tables.update(("person_windows", c) for c in windows)
+        if name == "person_available_periods":  # person_available_periods(persons, start_bin=8, ...)
+            kw = {k.arg: self.fold(k.value) for k in node.keywords}
+            if set(kw) - {"start_bin", "end_bin", "continuous"} or any(v is _NOT_CONSTANT for v in kw.values()):
+                self.fail(node, "person_available_periods() takes start_bin, end_bin and continuous (constants)")
+            if not (len(node.args) == 1 and isinstance(node.args[0], ast.Name) and node.args[0].id in self.df_names):
+                self.fail(node, "person_available_periods() takes the persons being annotated (df)")
+            options = ", ".join(f"{k}={v!r}" for k, v in kw.items())
+            return f"t.person_available_periods({self.column(INDEX)}{', ' + options if options else ''})"
         if node.keywords:
             self.fail(node, f"{name}() takes no keyword arguments")
-        self.tables.update(("person_windows", c) for c in windows)
         args = node.args
         if name == "hh_time_window_overlap":
             if not (len(args) == 2 and isinstance(args[0], ast.Name) and args[0].id in self.df_names
@@ -1691,6 +1732,11 @@ class _DfView:
         return pd.Series(k).groupby(k).size()
 
 
+def _group_transform(values, keys, how):
+    """pandas' Series.groupby(keys).transform(how): each row, its group's result."""
+    return pd.Series(np.asarray(values)).groupby(np.asarray(keys)).transform(how).to_numpy()
+
+
 def _group_size(keys) -> pd.Series:
     """pandas' df.groupby(key).size(): how many rows have each value."""
     k = np.asarray(keys)
@@ -1790,7 +1836,7 @@ RUNTIME_NAMESPACE = {"np": np, "_clip": _clip, "_fillna": _fillna, "_map": _map,
                      "_reindex_columns": _reindex_columns, "_series_reindex": _series_reindex,
                      "_reindex_i": _reindex_i, "_DfView": _DfView, "_isnull": _isnull, "_get_cols": _get_cols,
                      "_as_str": _as_str, "_str_contains": _str_contains,
-                     "_group_size": _group_size, "pd": pd, "_period_label": _period_label}
+                     "_group_size": _group_size, "pd": pd, "_group_transform": _group_transform, "_period_label": _period_label}
 
 
 def build_function(name: str, items: list[tuple[str, Translated]], doc: str = "") -> str:

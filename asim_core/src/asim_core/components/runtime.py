@@ -164,6 +164,12 @@ class TableLookup:
             np.asarray(plain(self._column(table, key)))).size()
         return counts.reindex(np.asarray(keys)).to_numpy()
 
+    def person_available_periods(self, person_ids, start_bin=None, end_bin=None, continuous=False):
+        from .overlap import person_available_periods
+
+        return person_available_periods(np.asarray(person_ids), *self._windows(), start_bin=start_bin,
+                                        end_bin=end_bin, continuous=continuous).to_numpy()
+
     def person_max_window(self, person_ids):
         from .overlap import person_max_window
 

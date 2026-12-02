@@ -119,3 +119,44 @@ def person_max_window(person_ids, windows, window_index) -> pd.Series:
         raise KeyError("persons without time windows")
     available = (windows[rows] != I_MIDDLE) * 1
     return _longest_run(available, pd.Index(person_ids))
+
+
+def person_available_periods(person_ids, windows, window_index, start_bin=None, end_bin=None,
+                             continuous=False) -> pd.Series:
+    """
+    1.x's person_available_periods: each person's free time periods between
+    start_bin and end_bin (inclusive, counted from 0, the timetable's dummy
+    first and last periods left out): how many (``continuous`` False), or
+    the longest stretch (True). 1.x's NumPy code, as it is.
+    """
+    rows = window_index.get_indexer(np.asarray(person_ids))
+    if (rows < 0).any():
+        raise KeyError("persons without time windows")
+    available = (windows[rows] != I_MIDDLE) * 1
+    mask = np.ones(available.shape[1], dtype=bool)
+    mask[0] = False
+    mask[len(mask) - 1] = False
+    if start_bin is not None:
+        mask[: start_bin + 1] = False  # +1: the dummy first period
+    if end_bin is not None:
+        mask[end_bin + 2:] = False  # +2: the dummy first period, and end_bin is included
+    masked_array = available[:, mask]
+    availability = np.sum(masked_array, axis=1)
+    if continuous:
+        availability = _calculate_consecutive(masked_array)
+    return pd.Series(availability, index=pd.Index(person_ids))
+
+
+def _calculate_consecutive(array):
+    """1.x's calculate_consecutive: each row's longest run of 1s."""
+    append1 = np.zeros((array.shape[0], 1), dtype=int)
+    array_ext = np.column_stack((append1, array, append1))
+    diffs = np.diff((array_ext == 1).astype(int), axis=1)
+    starts = np.argwhere(diffs == 1)
+    stops = np.argwhere(diffs == -1)
+    intvs = stops[:, 1] - starts[:, 1]
+    c = np.bincount(starts[:, 0], minlength=array.shape[0])
+    mask = np.arange(c.max()) < c[:, None]
+    intvs2D = mask.astype(float)
+    intvs2D[mask] = intvs
+    return intvs2D.max(1).astype(int)
