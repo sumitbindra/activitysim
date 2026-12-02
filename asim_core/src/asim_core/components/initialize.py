@@ -42,7 +42,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ..component import Component, StepContext
+from ..component import SKIMS, Component, MissingInputError, StepContext
 from ..inputs.reader import InputTable, input_tables_from_settings, read_frame, table_columns, to_pandas
 from ..random import hash32
 from ..spec.legacy import find_config_file, load_assignment_spec, load_global_constants, load_top_settings, read_settings
@@ -156,6 +156,18 @@ def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
     if needs:
         raise NotImplementedError(f"{settings_file}: annotations read other tables {sorted(needs)}")
 
+    provides = {"land_use": _columns(columns, annotations, "land_use"), "accessibility": []}
+    resolved: dict = {}
+
+    def resolve_needs(available):
+        # 1.x makes the (empty) accessibility table the first time a step asks for it: here, unless an
+        # earlier step did (SANDAG's initialize_proto_population), in which case it's left as it is
+        resolved["make_accessibility"] = "accessibility" not in available
+        return {}
+
+    def resolve_provides(available):
+        return provides if "accessibility" not in available else {"land_use": provides["land_use"]}
+
     def run(ctx: StepContext):
         lu = _read(specs, {"land_use"}, data_dirs, csv_reader, recode)["land_use"]
         if not lu.index.is_monotonic_increasing:  # 1.x sorts land use by zone
@@ -163,11 +175,13 @@ def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
         ctx.create_table(Table.from_pandas("land_use", lu))
         made: dict = {}
         annotate.run(ctx, bound, made)
-        return {"land_use": _final(lu, "land_use", made.get("land_use", {})),
-                "accessibility": Table("accessibility", lu.index.to_numpy(), lu.index.name or "zone_id")}
+        out = {"land_use": _final(lu, "land_use", made.get("land_use", {}))}
+        if resolved.get("make_accessibility", True):
+            out["accessibility"] = Table("accessibility", lu.index.to_numpy(), lu.index.name or "zone_id")
+        return out
 
     return Component(
-        step, run, needs={}, provides={"land_use": _columns(columns, annotations, "land_use"), "accessibility": []},
+        step, run, resolve_needs=resolve_needs, resolve_provides=resolve_provides, provides=provides,
         description="read and annotate the land use table; make the empty accessibility table",
         info={"annotations": annotations, "generated_source": "\n".join(b.bound.source for b in bound)},
     )
@@ -213,6 +227,7 @@ def initialize_households(configs_dirs: Sequence[str | Path], data_dirs: Sequenc
                 raise NotImplementedError(f"{st['name']}: scaling to choosers in '{st['chooser_table']}' "
                                           f"by {sorted(wanted)} (asim_core reads them from persons)")
     bound_now: dict = {}
+    disagg = disaggregate_settings(configs_dirs)
 
     def resolve_needs(available):
         bound, needs = _bind(annotations, own, available)
@@ -220,7 +235,27 @@ def initialize_households(configs_dirs: Sequence[str | Path], data_dirs: Sequenc
             needs.setdefault("land_use", [])
             needs["land_use"] = sorted(set(needs["land_use"]) | set(st["columns"]))
         bound_now["bound"] = bound
+        # 1.x: with compute_disaggregate_accessibility's results, each person's (disaggregate_accessibility)
+        bound_now["disagg"] = disagg is not None and "proto_disaggregate_accessibility" in available
+        if bound_now["disagg"]:
+            proto_cols = set(available["proto_disaggregate_accessibility"])
+            keep = disagg["keep"] or sorted(c for c in proto_cols if "accessibility" in c)
+            wanted = {"home_zone_id", *disagg["by"]} | set(keep)
+            if not wanted <= proto_cols:
+                raise MissingInputError(f"proto_disaggregate_accessibility lacks {sorted(wanted - proto_cols)}")
+            needs["proto_disaggregate_accessibility"] = sorted(wanted)
+            if disagg["nearest_method"] == "skims":
+                needs[SKIMS] = sorted(set(needs.get(SKIMS, [])) | {"DIST"})
         return needs
+
+    def resolve_provides(available):
+        out = dict(provides)
+        if disagg is not None and "proto_disaggregate_accessibility" in available:
+            keep = disagg["keep"] or sorted(c for c in available["proto_disaggregate_accessibility"]
+                                            if "accessibility" in c)
+            out = {**{k: v for k, v in out.items() if k != "person_windows"},
+                   "disaggregate_accessibility": list(keep), "person_windows": out["person_windows"]}
+        return out
 
     def run(ctx: StepContext):
         frames, wanted = _read_frames(specs, {"households", "persons"}, data_dirs, csv_reader, recode)
@@ -255,6 +290,10 @@ def initialize_households(configs_dirs: Sequence[str | Path], data_dirs: Sequenc
         }
         for st in size_tables:
             out[st["name"]] = size_table(ctx, st, out["persons"] if scaled else None, sample_size, top)
+        if bound_now["disagg"]:
+            table = disaggregate_accessibility_table(ctx, out["persons"], out["households"], disagg)
+            if table is not None:
+                out["disaggregate_accessibility"] = table
         out["person_windows"] = Table("person_windows", persons.index.to_numpy(), persons.index.name or "person_id",
                                       {w: np.zeros(len(persons), dtype=np.int8) for w in windows})
         return out
@@ -265,10 +304,95 @@ def initialize_households(configs_dirs: Sequence[str | Path], data_dirs: Sequenc
         provides[st["name"]] = list(st["segments"])
     provides["person_windows"] = windows
     return Component(
-        step, run, provides=provides, resolve_needs=resolve_needs,
+        step, run, provides=provides, resolve_needs=resolve_needs, resolve_provides=resolve_provides,
         description="read, sample and annotate households and persons; time windows; size tables",
         info={"annotations": annotations, "households_sample_size": sample_size},
     )
+
+
+# --- disaggregate accessibility, by person ---------------------------------------------------
+
+
+def disaggregate_settings(configs_dirs) -> dict | None:
+    """disaggregate_accessibility.yaml's merge settings (None without the file)."""
+    try:
+        settings = read_settings(configs_dirs, "disaggregate_accessibility.yaml")
+    except FileNotFoundError:
+        return None
+    merge = settings.get("MERGE_ON") or {}
+    if merge.get("method") == "soft" or merge.get("asof"):
+        raise NotImplementedError("disaggregate_accessibility.yaml: MERGE_ON method soft or asof is not supported yet")
+    method = settings.get("NEAREST_METHOD", "skims")
+    if method != "skims":
+        raise NotImplementedError(f"disaggregate_accessibility.yaml: NEAREST_METHOD {method} is not supported yet")
+    return {"by": list(merge.get("by") or []), "keep": settings.get("KEEP_COLS"), "nearest_method": method}
+
+
+def disaggregate_accessibility_table(ctx: StepContext, persons: Table, households: Table, disagg: dict):
+    """
+    1.x's disaggregate_accessibility table (abm/tables/disaggregate_accessibility.py), made as
+    initialize_households ends: each person's accessibilities, from compute_disaggregate_accessibility's
+    proto persons with the same MERGE_ON values (their home zone, or the nearest zone with results by
+    the DIST skim, and e.g. income segment), averaged. Done with 1.x's own pandas steps.
+    """
+    proto = ctx.table_frame("proto_disaggregate_accessibility")
+    if proto.empty:
+        return None
+    keep = list(disagg["keep"] or [c for c in proto.columns if "accessibility" in c])
+
+    def person_column(c):  # persons_merged: the person's own column, else the household's
+        if c in persons:
+            return np.asarray(persons[c])
+        if c in households:
+            return pd.Series(np.asarray(households[c]), index=households.index).reindex(
+                np.asarray(persons["household_id"])).to_numpy()
+        raise MissingInputError(f"disaggregate accessibility merges on '{c}', which persons and households lack")
+
+    if set(keep) <= set(persons.column_names):
+        return None  # 1.x: already there
+    by = [c for c in disagg["by"] if c != "home_zone_id"]
+    choosers = pd.DataFrame({c: person_column(c) for c in ["home_zone_id", *by]},
+                            index=pd.Index(persons.index, name="person_id"))
+
+    # the nearest zone with accessibilities (1.x's find_nearest_accessibility_zone, by the skims)
+    from .runtime import ZoneSkims
+
+    unique_origin_zones = choosers["home_zone_id"].unique()
+    accessibility_zones = list(set(proto["home_zone_id"]))
+    matched_zones = list(set(unique_origin_zones).intersection(accessibility_zones))
+    unmatched_zones = list(set(unique_origin_zones).difference(accessibility_zones))
+    nearest = []
+    if len(unmatched_zones) and len(accessibility_zones):
+        origin_zones, dest_zones = np.asarray(unmatched_zones), np.asarray(accessibility_zones)
+        batch_size = max(1, int(5_000_000 // len(dest_zones)))
+        skims = ZoneSkims(ctx)
+        for start in range(0, len(origin_zones), batch_size):
+            batch_orig = origin_zones[start:start + batch_size]
+            dists = np.asarray(skims.lookup("DIST", np.repeat(batch_orig, len(dest_zones)),
+                                            np.tile(dest_zones, len(batch_orig))))
+            nearest_indices = np.argmin(dists.reshape(len(batch_orig), len(dest_zones)), axis=1)
+            nearest.extend(zip(batch_orig, dest_zones[nearest_indices]))
+    matched = [(x, x) for x in matched_zones] + nearest
+    matched_df = pd.DataFrame(matched, columns=["home_zone_id", "nearest_accessibility_zone_id"])
+    idx = choosers.index
+    choosers = choosers.reset_index().merge(matched_df, on="home_zone_id").set_index("person_id").loc[idx]
+
+    # the proto persons' accessibilities, averaged by the merge columns, merged on to the persons
+    proto = proto.copy()
+    proto["nearest_accessibility_zone_id"] = proto.home_zone_id
+    exact_cols = ["nearest_accessibility_zone_id", *by]
+    right_df = proto.groupby(exact_cols)[keep].mean().sort_values([]).reset_index()
+    left_df = choosers[exact_cols].sort_values([])
+    for col in exact_cols:  # 1.x makes the integer types the same (merge_asof is particular)
+        if left_df[col].dtype is not right_df[col].dtype:
+            if not (pd.api.types.is_integer_dtype(left_df[col]) and pd.api.types.is_integer_dtype(right_df[col])):
+                raise ValueError(f"disaggregate accessibility: merge column '{col}' types "
+                                 f"{left_df[col].dtype} and {right_df[col].dtype}")
+            datatype = np.max([left_df[col].dtype, right_df[col].dtype])
+            left_df[col] = left_df[col].astype(datatype)
+            right_df[col] = right_df[col].astype(datatype)
+    merge_df = pd.merge(left=left_df.reset_index(), right=right_df, on=exact_cols, how="left").set_index("person_id")
+    return Table.from_pandas("disaggregate_accessibility", merge_df[keep])
 
 
 def sample_households(hh_full: pd.DataFrame, persons_full: pd.DataFrame, sample_size: int, trace=None,

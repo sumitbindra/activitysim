@@ -11,7 +11,7 @@ from collections.abc import Mapping
 import numpy as np
 import pandas as pd
 
-from ..component import StepContext
+from ..component import ContractError, StepContext
 
 NO_ZONE = -1  # 1.x's zone for "none" (NOT_IN_SKIM_ZONE_ID)
 
@@ -38,12 +38,29 @@ class TableLookup:
         self.overrides = overrides or {}
 
     def ids(self, table: str) -> np.ndarray:
-        """The table's row IDs, in its row order."""
+        """The table's row IDs, in its row order (a merged table's: its chooser table's)."""
+        from .simple_choice import MERGED_TABLES
+
+        if table in MERGED_TABLES:
+            table = MERGED_TABLES[table].table
         return np.asarray(self.ctx.ids(table))
 
     def _column(self, table: str, column: str):
         over = self.overrides.get(table, {})
-        return over[column] if column in over else self.ctx.column(table, column)
+        if column in over:
+            return over[column]
+        from .simple_choice import MERGED_TABLES
+
+        if table in MERGED_TABLES:  # 1.x's persons_merged: the column through the view's joins
+            view = MERGED_TABLES[table]
+            declared = {}
+            for t in [view.table] + [o for o, _ in view.joins]:
+                try:
+                    declared[t] = set(self.ctx.declared(t))
+                except ContractError:  # a joined table the step didn't declare: not read
+                    pass
+            return view.gather(self.ctx, view.resolve({column}, declared))[column]
+        return self.ctx.column(table, column)
 
     def __call__(self, table: str, column: str, ids):
         """

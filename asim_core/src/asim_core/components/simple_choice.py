@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .. import logit
-from ..component import Component, MissingInputError, Needs, StepContext
+from ..component import SKIMS, Component, MissingInputError, Needs, StepContext
 from ..logit import FormulaValues
 from ..seams import Engine
 from ..spec.definition import ChoiceModelDefinition
@@ -32,7 +32,9 @@ class ChooserView:
     A join's key can come from the chooser table or an earlier join.
 
     When a column name is in several tables, the chooser table wins, then
-    the earlier join; this is the order 1.x's merged tables give.
+    the earlier join; this is the order 1.x's merged tables give. A join
+    keyed by ``INDEX`` is by the chooser table's own row IDs (1.x's
+    persons_merged joins the disaggregate accessibility table by person_id).
     """
 
     table: str
@@ -61,6 +63,8 @@ class ChooserView:
         needs: dict[str, set[str]] = {self.table: set()}
 
         def add(col: str, upto: int | None = None) -> bool:
+            if col == INDEX:  # the chooser table's row IDs: always there
+                return True
             src = self._source(col, available, upto)
             if src is None:
                 return False
@@ -82,7 +86,7 @@ class ChooserView:
             raise MissingInputError(f"columns {missing} not found in {where}")
         return {t: sorted(c) for t, c in needs.items()}
 
-    def _collect(self, needs: Needs, column, positions, column_at) -> dict[str, object]:
+    def _collect(self, needs: Needs, column, positions, column_at, ids=None) -> dict[str, object]:
         sources: dict[str, str] = {}
         for t in [self.table] + [o for o, _ in self.joins]:
             for c in needs.get(t, []):
@@ -91,6 +95,8 @@ class ChooserView:
         pos: dict[str, object] = {}
 
         def value(c):
+            if c == INDEX:
+                return ids(self.table)
             if c not in cols:
                 t = sources[c]
                 if t == self.table:
@@ -107,7 +113,7 @@ class ChooserView:
 
     def gather(self, ctx: StepContext, needs: Needs) -> dict[str, object]:
         """The needed columns, in chooser row order (joined columns looked up, not merged)."""
-        return self._collect(needs, ctx.column, ctx.positions, ctx.column_at)
+        return self._collect(needs, ctx.column, ctx.positions, ctx.column_at, ctx.ids)
 
     def gather_from_store(self, store, columns: set[str]) -> dict[str, object]:
         """Same as ``gather``, straight from a Store (for checks and notebooks)."""
@@ -117,15 +123,43 @@ class ChooserView:
             lambda t, c: store[t][c],
             lambda t, ids: store[t].positions(ids),
             lambda t, c, p: store[t][c][p],
+            lambda t: store[t].index,
         )
 
 
-# 1.x's persons_merged: each person with their household, home zone and its accessibility
+# 1.x's persons_merged: each person with their household, home zone and its accessibility, and the
+# person's disaggregate accessibility when the run has that table
 PERSONS_MERGED = ChooserView("persons", [
     ("households", "household_id"),
     ("land_use", "home_zone_id"),
     ("accessibility", "home_zone_id"),
+    ("disaggregate_accessibility", INDEX),
 ])
+
+# 1.x's merged tables, as formulas name them in a preprocessor's or annotation's TABLES
+MERGED_TABLES = {"persons_merged": PERSONS_MERGED}
+
+
+def table_columns(names, available: Mapping[str, set[str]]) -> dict[str, set[str]]:
+    """The columns of the tables a preprocessor or annotation reads (``TABLES``), merged tables
+    (persons_merged) included."""
+    return {t: (MERGED_TABLES[t].columns(available) if t in MERGED_TABLES else set(available.get(t, set())))
+            for t in names}
+
+
+def table_needs(tables_used, available: Mapping[str, set[str]]) -> dict[str, set[str]]:
+    """What reading (table, column) pairs needs from the store: a merged table's columns from the
+    tables it joins (and their join keys)."""
+    needs: dict[str, set[str]] = {}
+    for t, c in tables_used:
+        if t in MERGED_TABLES:
+            view = MERGED_TABLES[t]
+            for tt, cc in view.resolve({c}, available).items():
+                needs.setdefault(tt, set()).update(cc)
+            needs.setdefault(view.table, set())
+        else:
+            needs.setdefault(t, set()).add(c)
+    return needs
 
 
 @dataclass
@@ -181,6 +215,7 @@ def simple_choice_component(
     preprocessor: tuple | None = None,
     output: ChoiceOutput | None = None,
     filter_after_preprocessor: bool = False,
+    annotations: list | None = None,
 ) -> Component:
     """
     Build a component that writes the chosen alternative's position
@@ -195,6 +230,8 @@ def simple_choice_component(
     runs on the choosers only, unless ``filter_after_preprocessor``: then on
     every row, and the choosers are picked after (their column may be one
     the preprocessor makes), as 1.x's transit_pass_subsidy does.
+    ``annotations`` (``annotate.Annotation``): 1.x's annotate_<table>, run
+    after the choice on the whole tables.
     """
     nests = definition.nest_tree()  # None for multinomial logit
     coef = definition.coefficient_matrix()
@@ -222,9 +259,17 @@ def simple_choice_component(
         extra: dict[str, set[str]] = {}
         if pre is not None:
             df_cols = view.columns(available) if pre.on is None else set(available.get(pre.on, set()))
-            bound = pre.spec.bind(df_cols, {t: available.get(t, set()) for t in pre.tables})
-            if bound.n_random or bound.skim_uses():
-                raise NotImplementedError(f"{step}: preprocessor with random draws or skims")
+            bound = pre.spec.bind(df_cols, table_columns(pre.tables, available))
+            if bound.n_random:
+                raise NotImplementedError(f"{step}: preprocessor with random draws")
+            # skims looked up by zone IDs (1.x: skim_dict.lookup(orig, dest, ('NAME', 'PERIOD')))
+            other = sorted({f"{a}.{how}" for a, _, how in bound.skim_uses() if how != "lookup"})
+            if other:
+                raise NotImplementedError(f"{step}: preprocessor skims other than skim_dict.lookup: {other}")
+            if bound.skim_uses() and pre.on is not None:
+                raise NotImplementedError(f"{step}: skims in a preprocessor on a joined table")
+            if bound.skims_used():
+                extra.setdefault(SKIMS, set()).update(bound.skims_used())
             resolved["pre"] = bound
             if pre.on is None:
                 wanted = (wanted - set(bound.targets)) | (bound.columns_used() - {INDEX})
@@ -234,8 +279,8 @@ def simple_choice_component(
                 wanted = (wanted - set(bound.targets)) | {dict(view.joins)[pre.on]}
                 own = set(bound.columns_used() - {INDEX}) | ({pre.rows.column} if pre.rows else set())
                 extra.setdefault(pre.on, set()).update(own)
-            for t, c in bound.tables_used():
-                extra.setdefault(t, set()).add(c)
+            for t, c in table_needs(bound.tables_used(), available).items():
+                extra.setdefault(t, set()).update(c)
         made = set(resolved["pre"].targets) if pre is not None and pre.on is None else set()
         if choosers is not None and not (filter_after_preprocessor and choosers.column in made):
             wanted.add(choosers.column)
@@ -243,6 +288,13 @@ def simple_choice_component(
         needs = {t: set(c) for t, c in view_needs.items()}
         for t, c in extra.items():  # read by the preprocessor's lookups, not through the view
             needs[t] = needs.get(t, set()) | c
+        if annotations:
+            from . import annotate
+
+            bound_ann, ann_needs, _ = annotate.bind(annotations, available, {view.table: {output_column}})
+            resolved["annotations"] = bound_ann
+            for t, c in ann_needs.items():
+                needs[t] = needs.get(t, set()) | set(c)
         resolved["needs"] = needs
         return needs
 
@@ -286,7 +338,7 @@ def simple_choice_component(
             _trace(ctx, ids, rows, cols, terms_fn, labels, formulas, coef, utils, probs,
                    rands, choices, definition.alternatives)
         if output is None and rows_choosing is None:
-            return {view.table: {output_column: choices}}
+            return _annotated(ctx, {view.table: {output_column: choices}})
         values = choices if output is None else np.asarray(output.values(choices))
         dtype = values.dtype if output is None or output.dtype is None else output.dtype
         full = np.full(len(all_ids), 0 if output is None else output.fill, dtype=dtype)
@@ -295,12 +347,26 @@ def simple_choice_component(
             import pandas as pd
 
             full = pd.Categorical(full, categories=output.categories)
-        return {view.table: {output_column: full}}
+        return _annotated(ctx, {view.table: {output_column: full}})
+
+    def _annotated(ctx, made):
+        """The choices, then 1.x's annotate_<table> on the whole tables."""
+        if annotations:
+            from . import annotate
+
+            annotate.run(ctx, resolved["annotations"], made)
+        return made
+
+    provides = {view.table: [output_column]}
+    for a in annotations or []:
+        for target in a.spec.targets:
+            if target not in provides.setdefault(a.table, []):
+                provides[a.table].append(target)
 
     return Component(
         name=step,
         run=run,
-        provides={view.table: [output_column]},
+        provides=provides,
         resolve_needs=resolve_needs,
         description=f"{definition.name}: {'nested' if nests else 'multinomial'} logit over "
                     f"{definition.alternatives}",
@@ -343,10 +409,13 @@ def _preprocess(ctx, bound, cols: Mapping[str, object], ids: np.ndarray) -> dict
     from .annotate import _update
     from .runtime import TableLookup
 
+    from .runtime import ZoneSkims
+
     c = {k: cols[k] for k in bound.columns_used() - {INDEX}}
     c[INDEX] = ids
+    skims = ZoneSkims(ctx) if bound.skim_uses() else None
     with np.errstate(all="ignore"):  # 1.x logs numpy warnings and carries on
-        v = bound.function(c, None, len(ids), TableLookup(ctx), None, {})
+        v = bound.function(c, skims, len(ids), TableLookup(ctx), None, {})
     cols = dict(cols)
     for target in bound.targets:
         cols[target] = _update(cols.get(target), np.asarray(v[target]))

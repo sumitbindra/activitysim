@@ -765,6 +765,12 @@ class _Translator:
             return self.skim_method(node, func.value.id, func.attr)
         # T.column.groupby(T.key).sum().reindex(ids): a sum over another table's rows per ID
         if isinstance(func, ast.Attribute) and func.attr == "reindex":
+            mean = self.group_mean(func.value)  # T.groupby('key').column.mean().reindex(ids)
+            if mean is not None:
+                if len(node.args) != 1 or node.keywords:
+                    self.fail(node, "reindex() takes the IDs to look up")
+                table, key, col = mean
+                return f"t.mean_values({table!r}, {key!r}, {col!r}, {self.visit(node.args[0])})"
             grouped = self.group_sum(func.value)
             if grouped is not None:
                 if len(node.args) != 1 or node.keywords:
@@ -1253,16 +1259,20 @@ class _Translator:
             self._lookup = None
 
     def group_mean(self, node: ast.AST) -> tuple[str, str, str] | None:
-        """T.groupby('key')['column'].mean(): (T, key, column), or None for another expression."""
+        """T.groupby('key')['column'].mean() or T.groupby('key').column.mean(): (T, key, column), or None
+        for another expression."""
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "mean"
-                and not node.args and not node.keywords and isinstance(node.func.value, ast.Subscript)):
+                and not node.args and not node.keywords
+                and isinstance(node.func.value, (ast.Subscript, ast.Attribute))):
             return None
         g = node.func.value.value
         if not (isinstance(g, ast.Call) and isinstance(g.func, ast.Attribute) and g.func.attr == "groupby"
                 and isinstance(g.func.value, ast.Name) and g.func.value.id in self.table_columns
                 and len(g.args) == 1 and not g.keywords):
             return None
-        table, key, col = g.func.value.id, self.fold(g.args[0]), self.fold(node.func.value.slice)
+        picked = node.func.value
+        col = self.fold(picked.slice) if isinstance(picked, ast.Subscript) else picked.attr
+        table, key = g.func.value.id, self.fold(g.args[0])
         if not (isinstance(key, str) and isinstance(col, str)):
             self.fail(node, "groupby('column')['column'].mean() needs column names in quotes")
         if self.table_columns[table] is None:
