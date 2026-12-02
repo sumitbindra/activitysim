@@ -41,6 +41,7 @@ class TwoZoneSkims:
         self.dtype = taz.dtype
         self.path = taz.path
         self.fingerprint = taz.fingerprint
+        self.manifest = taz.manifest
         self.omx_zone_numbers = None  # zone checks against the OMX lookup are for one-zone models
         self.declared = None
         n = len(self.zone_ids)

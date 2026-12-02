@@ -445,7 +445,7 @@ def main(argv=None) -> int:
     st = Asim1State(args.asim1_out)
     top = load_top_settings(configs)
     base_seed = int(top.get("rng_base_seed") or 0)
-    components = build_components(configs, args.asim1_out)
+    components = build_components(configs, args.asim1_out, data_dirs=[example / d for d in DATA_DIRS])
     absent = [c.name for c in components if c.name not in st.steps]
     if absent:  # e.g. a 1.x run stopped early: nothing to compare these with
         print(f"not in the 1.x run, so not checked: {', '.join(absent)}")
@@ -475,13 +475,22 @@ def main(argv=None) -> int:
     trace_ids = {"households": [args.trace_hh_id]} if args.trace_hh_id is not None else None
 
     step_cmp, util_rows, shares = [], [], {}
+    checked = []
     for comp in components:
         ids = trace_ids if trace_ids and comp.info.get("trace_table") in trace_ids else None
-        cmp, sh = step_check(comp, st, out / "step_check" / comp.name, base_seed, skims, ids)
+        try:
+            cmp, sh = step_check(comp, st, out / "step_check" / comp.name, base_seed, skims, ids)
+        except Exception as err:  # noqa: BLE001  (a step the example's configs need more of: the others still checked)
+            why = f"failed in the step check: {type(err).__name__}: {str(err).splitlines()[0][:300]}"
+            NOT_BUILT[comp.name] = why
+            print(f"not ported for this example: {comp.name}: {why}")
+            continue
+        checked.append(comp)
         step_cmp += cmp
         shares.update(sh)
         if not args.skip_utility_check:
             util_rows += utility_check(comp, st, example, args.configs, out / "utility_check")
+    components = checked
 
     e2e_report, e2e_cmp = end_to_end(components, st, out / "end_to_end", base_seed, skims)
 

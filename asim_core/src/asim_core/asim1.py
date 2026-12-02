@@ -54,12 +54,21 @@ class Asim1State:
         """Tables that ``step`` created or changed."""
         return [t for t, saved in self.tables_at(step).items() if saved == step]
 
+    def _file(self, table: str, saved: str) -> Path:
+        """A saved table's file: Parquet, or the pickle 1.x falls back to for tables Parquet can't hold."""
+        parquet = self.path / table / f"{saved}.parquet"
+        if parquet.exists():
+            return parquet
+        pickled = self.path / table / f"{saved}.pickle.gz"
+        return pickled if pickled.exists() else parquet
+
     def read(self, table: str, step: str) -> pd.DataFrame:
         """A table as it was after ``step``."""
         saved = self.tables_at(step).get(table)
         if saved is None:
             raise KeyError(f"table '{table}' does not exist after step '{step}'")
-        return pd.read_parquet(self.path / table / f"{saved}.parquet")
+        path = self._file(table, saved)
+        return pd.read_pickle(path) if path.suffix == ".gz" else pd.read_parquet(path)
 
     def columns_at(self, step: str) -> dict[str, set[str]]:
         """Column names of every table after ``step`` (reads only file metadata)."""
@@ -67,7 +76,11 @@ class Asim1State:
 
         out = {}
         for table, saved in self.tables_at(step).items():
-            schema = pq.read_schema(self.path / table / f"{saved}.parquet")
+            path = self._file(table, saved)
+            if path.suffix == ".gz":  # 1.x's pickle: read it (such tables are small)
+                out[table] = set(pd.read_pickle(path).columns)
+                continue
+            schema = pq.read_schema(path)
             index_cols = set()
             meta = schema.pandas_metadata or {}
             for ic in meta.get("index_columns", []):
