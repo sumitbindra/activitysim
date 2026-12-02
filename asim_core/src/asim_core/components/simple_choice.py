@@ -172,6 +172,39 @@ class Choosers:
 
 
 @dataclass
+class Computed:
+    """
+    Columns a step works out for its choosers once they are picked, before
+    the preprocessor and the choice (SANDAG's external identification: each
+    chooser's closest external station). ``reads``: the choosers' columns it
+    uses; ``needs(available)``: what else it reads from the store (skims,
+    land use ...); ``function(ctx, cols, ids)``: the new columns.
+    """
+
+    columns: list
+    reads: list
+    needs: Callable
+    function: Callable
+
+
+@dataclass
+class TargetShare:
+    """
+    1.x's iterations towards a target share (SANDAG's AV ownership): the
+    model runs up to ``iterations`` times, each with new random draws; after
+    each, unless the share of choosers choosing ``alternative`` is within
+    ``tolerance`` of ``target``, the constant ``coefficient`` moves by
+    log(target / share) (the share at least 0.0001) and the model runs again.
+    """
+
+    iterations: int
+    alternative: int
+    target: float
+    tolerance: float
+    coefficient: str
+
+
+@dataclass
 class ChoiceOutput:
     """
     What is written for each row of the chooser table: ``values(choices)``
@@ -216,6 +249,8 @@ def simple_choice_component(
     output: ChoiceOutput | None = None,
     filter_after_preprocessor: bool = False,
     annotations: list | None = None,
+    computed: Computed | None = None,
+    target_share: TargetShare | None = None,
 ) -> Component:
     """
     Build a component that writes the chosen alternative's position
@@ -231,7 +266,9 @@ def simple_choice_component(
     every row, and the choosers are picked after (their column may be one
     the preprocessor makes), as 1.x's transit_pass_subsidy does.
     ``annotations`` (``annotate.Annotation``): 1.x's annotate_<table>, run
-    after the choice on the whole tables.
+    after the choice on the whole tables. ``computed``: columns worked out
+    for the choosers before the preprocessor (see ``Computed``);
+    ``target_share``: 1.x's runs towards a target share (see ``TargetShare``).
     """
     nests = definition.nest_tree()  # None for multinomial logit
     coef = definition.coefficient_matrix()
@@ -248,6 +285,16 @@ def simple_choice_component(
         pre = Preprocessor(*pre)
     if filter_after_preprocessor and pre is not None and pre.on is not None:
         raise NotImplementedError(f"{step}: a preprocessor on a joined table, before the choosers are picked")
+    if computed is not None and filter_after_preprocessor:
+        raise NotImplementedError(f"{step}: computed columns with the preprocessor before the choosers are picked")
+    computed_cols = set(computed.columns) if computed is not None else set()
+    if target_share is not None:
+        if target_share.iterations < 1:
+            raise ValueError(f"{step}: target share iterations must be at least 1")
+        if target_share.coefficient not in definition.coefficients:
+            raise ValueError(f"{step}: '{target_share.coefficient}' is not one of the model's coefficients")
+        all_terms_fn, _ = definition.utility_function()  # a term dropped at first may count later
+        columns = definition.columns_used(np.ones(len(definition.terms), dtype=bool))
 
     def resolve_needs(available: Mapping[str, set[str]]) -> Needs:
         if roles is not None:  # asim_core's language: role.column names checked
@@ -258,7 +305,7 @@ def simple_choice_component(
         wanted = set(columns)
         extra: dict[str, set[str]] = {}
         if pre is not None:
-            df_cols = view.columns(available) if pre.on is None else set(available.get(pre.on, set()))
+            df_cols = view.columns(available) | computed_cols if pre.on is None else set(available.get(pre.on, set()))
             bound = pre.spec.bind(df_cols, table_columns(pre.tables, available))
             if bound.n_random:
                 raise NotImplementedError(f"{step}: preprocessor with random draws")
@@ -284,6 +331,10 @@ def simple_choice_component(
         made = set(resolved["pre"].targets) if pre is not None and pre.on is None else set()
         if choosers is not None and not (filter_after_preprocessor and choosers.column in made):
             wanted.add(choosers.column)
+        if computed is not None:
+            wanted = (wanted - computed_cols) | set(computed.reads)
+            for t, c in computed.needs(available).items():
+                extra.setdefault(t, set()).update(c)
         resolved["view_needs"] = view_needs = view.resolve(wanted, available)
         needs = {t: set(c) for t, c in view_needs.items()}
         for t, c in extra.items():  # read by the preprocessor's lookups, not through the view
@@ -320,19 +371,25 @@ def simple_choice_component(
             rows_choosing = np.flatnonzero(choosers.test(np.asarray(cols[choosers.column])))
             ids = all_ids[rows_choosing]
             cols = {c: (v[rows_choosing] if np.ndim(v) else v) for c, v in cols.items()}
+        if computed is not None:
+            cols = dict(cols)
+            cols.update(computed.function(ctx, cols, ids))
         if own_pre and not filter_after_preprocessor:
             cols = _preprocess(ctx, bound_pre, cols, ids)
         elif bound_pre is not None and pre.on is not None:
             cols = dict(cols)
             cols.update(_joined_preprocessor(ctx, pre, bound_pre, np.asarray(cols[dict(view.joins)[pre.on]])))
-        utils, probs, bad = compute(cols, len(ids), ctx.engine)
-        if bad.any():
-            raise ValueError(
-                f"{step}: {int(bad.sum())} choosers have no usable probabilities, "
-                f"e.g. IDs {ids[bad][:5].tolist()}"
-            )
-        rands = ctx.random.uniform(channel, ids)
-        choices = ctx.engine.choose(probs, rands)
+        if target_share is None:
+            utils, probs, bad = compute(cols, len(ids), ctx.engine)
+            if bad.any():
+                raise ValueError(
+                    f"{step}: {int(bad.sum())} choosers have no usable probabilities, "
+                    f"e.g. IDs {ids[bad][:5].tolist()}"
+                )
+            rands = ctx.random.uniform(channel, ids)
+            choices = ctx.engine.choose(probs, rands)
+        else:
+            utils, probs, rands, choices = _towards_share(ctx, cols, ids)
         rows = ctx.tracer.targets(view.table, ids)
         if len(rows):
             _trace(ctx, ids, rows, cols, terms_fn, labels, formulas, coef, utils, probs,
@@ -348,6 +405,33 @@ def simple_choice_component(
 
             full = pd.Categorical(full, categories=output.categories)
         return _annotated(ctx, {view.table: {output_column: full}})
+
+    def _towards_share(ctx, cols, ids):
+        """1.x's runs towards a target share: the last run's utilities, probabilities, draws and choices."""
+        ts, n, engine = target_share, len(ids), ctx.engine
+        values = definition.coefficient_values()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            terms = logit.term_values(all_terms_fn(cols), n, n_terms=len(definition.terms))
+        for _ in range(ts.iterations):
+            coef_i = definition.coefficient_matrix(values=values)
+            keep_i = ~(coef_i == 0).all(axis=1) if drop_zero_terms else np.ones(len(coef_i), dtype=bool)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                utils = engine.utilities(list(terms[keep_i]), coef_i[keep_i], n)
+            if nests is None:
+                probs, bad = engine.probabilities(utils, shift=shift_utilities)
+            else:
+                probs, bad, _ = engine.nested_probabilities(utils, definition.alternatives, nests)
+            if bad.any():
+                raise ValueError(f"{step}: {int(bad.sum())} choosers have no usable probabilities, "
+                                 f"e.g. IDs {ids[bad][:5].tolist()}")
+            rands = ctx.random.uniform(channel, ids)
+            choices = engine.choose(probs, rands)
+            share = (choices == ts.alternative).sum() / n
+            if ts.target - ts.tolerance <= share <= ts.target + ts.tolerance:
+                break
+            with np.errstate(divide="ignore"):  # 1.x: a target of 0 makes the constant -inf
+                values[ts.coefficient] = np.log(ts.target / np.maximum(share, 0.0001)) + values[ts.coefficient]
+        return utils, probs, rands, choices
 
     def _annotated(ctx, made):
         """The choices, then 1.x's annotate_<table> on the whole tables."""

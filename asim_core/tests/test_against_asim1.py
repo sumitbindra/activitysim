@@ -11,6 +11,7 @@ from asim_core.asim1 import Asim1State
 from asim_core.compare import compare_column
 from asim_core.components import auto_ownership
 from asim_core.runner import Runner
+from asim_core.spec.legacy import load_top_settings
 
 REPO = Path(__file__).resolve().parents[2]
 BASELINE = REPO / "asim_core/work/asim1_legacy/pipeline.parquetpipeline"
@@ -460,3 +461,42 @@ def test_trip_matrices_the_way_before_match_1x_exactly(tmp_path, mtc_skims):
            engine=Engine({"trip_matrix_table": "one_table"})).run([comp.name], store)
     rows = compare_output_files(tmp_path / "run" / "output", BASELINE.parent, steps=[comp.name])
     assert len(rows) == 5 and all(status == "exact" for _, status, _ in rows), rows
+
+
+SANDAG2_RUN = REPO / "asim_core/work/sandag_abm3/asim1_5k"
+SANDAG2 = SANDAG2_RUN / "pipeline.parquetpipeline"
+SANDAG2_EXAMPLE = Path("/home/user/sandag/sandag-abm3-example")
+SANDAG2_CONFIGS = [SANDAG2_RUN / "_overlay_configs", SANDAG2_EXAMPLE / "configs/common",
+                   SANDAG2_EXAMPLE / "configs/resident"]
+
+
+@pytest.fixture(scope="module")
+def sandag2_skims():
+    from asim_core.skims import prepare_skims_from_settings
+
+    return prepare_skims_from_settings(SANDAG2_CONFIGS, [SANDAG2_EXAMPLE / "data"], REPO / "asim_core/work/sandag_abm3",
+                                       read_skim_cache=True)
+
+
+@pytest.mark.skipif(not SANDAG2.exists() or not SANDAG2_EXAMPLE.exists(),
+                    reason="no ActivitySim 1.x run of SANDAG's two-zone ABM3 example")
+@pytest.mark.parametrize("step", ["telecommute_status", "external_worker_identification",
+                                  "external_non_mandatory_identification", "av_ownership",
+                                  "transponder_ownership", "adjust_auto_operating_cost", "vehicle_type_choice",
+                                  "vehicle_allocation", "trip_scheduling"])
+def test_sandag_two_zone_steps_match_1x_exactly(step, tmp_path, sandag2_skims):
+    """SANDAG's ABM3 example (two zones, its own steps): each step from 1.x's saved state before it."""
+    from asim_core import components
+
+    st = Asim1State(SANDAG2)
+    comp = getattr(components, step)(SANDAG2_CONFIGS)
+    store = st.load_store(st.previous_step(comp.name))
+    top = load_top_settings(SANDAG2_CONFIGS)
+    Runner([comp], tmp_path / "run", skims=sandag2_skims, save_outputs=False,
+           base_seed=int(top.get("rng_base_seed") or 0)).run([comp.name], store)
+    for table, cols in comp.provides.items():
+        ref = st.read(table, comp.name)
+        assert list(store[table].index) == list(ref.index), table
+        for col in cols:
+            result = compare_column(comp.name, store[table], col, ref[col])
+            assert result.status == "exact", result
