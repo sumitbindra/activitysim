@@ -53,6 +53,12 @@ Skim reading time per step, from disk:
 - **Memory stayed comfortable.** The process held at most 3 GB, and the
   system kept at least 22 GB available throughout.
 - **All three ways gave the same values** in every step.
+- **The timed steps read more skims than SANDAG's model does.** The probe
+  gave each trip and tour all of its period's skims (about 351); SANDAG's
+  mode choice formulas name 209 per period, and the whole model 215 of the
+  353 skims (1,069 of 1,755 matrices, 105 of 172 GB; 1.x's own lookups,
+  recorded, ask for exactly those). So the step times above are about 40%
+  too high in every column; the comparison between the ways stands.
 - **The disk wasn't the limit.** The whole 172 GB file read in order took
   99 s. Trip mode choice reading each skim whole read about that much in
   156 s.
