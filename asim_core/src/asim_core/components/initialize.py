@@ -140,6 +140,14 @@ def _bind(annotations, own: dict[str, list[str]], available):
     return bound, {t: sorted(c) for t, c in needs.items() if t not in own}
 
 
+def _zone_system(configs_dirs) -> int:
+    """network_los.yaml's zone_system (1 if there's no such file)."""
+    try:
+        return int(read_settings(configs_dirs, "network_los.yaml").get("zone_system", 1))
+    except FileNotFoundError:
+        return 1
+
+
 def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | Path],
                        settings_file: str = "initialize_landuse.yaml", csv_reader: str = "asim1") -> Component:
     configs_dirs = [Path(d) for d in configs_dirs]
@@ -156,17 +164,32 @@ def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
     if needs:
         raise NotImplementedError(f"{settings_file}: annotations read other tables {sorted(needs)}")
 
-    provides = {"land_use": _columns(columns, annotations, "land_use"), "accessibility": []}
+    # two-zone models: 1.x makes land_use_taz (the TAZs, from the land use's TAZ column) when it first
+    # loads the zone system, right after the land use
+    two_zone = _zone_system(configs_dirs) != 1
+    if two_zone and any(sp.tablename == "land_use_taz" for sp in specs):
+        raise NotImplementedError("land_use_taz read from an input file is not supported yet")
+    taz_columns = ["_original_TAZ"] if recode else []
+    if two_zone and "TAZ" not in _columns(columns, annotations, "land_use"):
+        raise ValueError("a two-zone model's land use needs a TAZ column")
     resolved: dict = {}
 
     def resolve_needs(available):
         # 1.x makes the (empty) accessibility table the first time a step asks for it: here, unless an
         # earlier step did (SANDAG's initialize_proto_population), in which case it's left as it is
         resolved["make_accessibility"] = "accessibility" not in available
+        resolved["make_taz"] = two_zone and "land_use_taz" not in available
         return {}
 
     def resolve_provides(available):
-        return provides if "accessibility" not in available else {"land_use": provides["land_use"]}
+        out = {"land_use": _columns(columns, annotations, "land_use")}
+        if two_zone and "land_use_taz" not in available:
+            out["land_use_taz"] = taz_columns
+        if "accessibility" not in available:
+            out["accessibility"] = []
+        return out
+
+    provides = resolve_provides({})
 
     def run(ctx: StepContext):
         lu = _read(specs, {"land_use"}, data_dirs, csv_reader, recode)["land_use"]
@@ -176,6 +199,10 @@ def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
         made: dict = {}
         annotate.run(ctx, bound, made)
         out = {"land_use": _final(lu, "land_use", made.get("land_use", {}))}
+        if resolved.get("make_taz", two_zone):  # 1.x's land_use_taz table function
+            tazs = np.unique(lu["_original_TAZ"] if recode and "_original_TAZ" in lu else lu["TAZ"])
+            out["land_use_taz"] = (Table("land_use_taz", np.arange(len(tazs)), "TAZ", {"_original_TAZ": tazs})
+                                   if recode else Table("land_use_taz", tazs, "TAZ", {}))
         if resolved.get("make_accessibility", True):
             out["accessibility"] = Table("accessibility", lu.index.to_numpy(), lu.index.name or "zone_id")
         return out

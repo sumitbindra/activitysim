@@ -32,6 +32,8 @@ from .components import (
     free_parking,
     initialize_households,
     initialize_landuse,
+    initialize_proto_population,
+    compute_disaggregate_accessibility,
     joint_tour_composition,
     joint_tour_destination,
     joint_tour_frequency,
@@ -71,7 +73,7 @@ from .components.trip_matrices import write_trip_matrices
 from .spec.translate import FormulaError
 
 # every step asim_core can run, as factories taking the example's configs folders
-STEPS = [initialize_landuse, initialize_households, compute_accessibility, av_ownership, school_location,
+STEPS = [initialize_proto_population, compute_disaggregate_accessibility, initialize_landuse, initialize_households, compute_accessibility, av_ownership, school_location,
          workplace_location, work_from_home, external_worker_identification, external_workplace_location, transit_pass_subsidy, transit_pass_ownership, auto_ownership,
          vehicle_type_choice, adjust_auto_operating_cost, transponder_ownership,
          free_parking, telecommute_frequency, telecommute_status, cdap_simulate, mandatory_tour_frequency,
@@ -89,7 +91,7 @@ STEP_NAMES = {auto_ownership: "auto_ownership_simulate", tour_mode_choice: "tour
 # steps that write files instead of tables
 OUTPUT_STEPS = {"write_data_dictionary", "track_skim_usage", "write_trip_matrices", "write_tables", "summarize"}
 # steps that read the input files: they also take the data folders (and the households sample size)
-READS_INPUTS = {initialize_landuse, initialize_households}
+READS_INPUTS = {initialize_proto_population, initialize_landuse, initialize_households}
 
 
 def step_name(make) -> str:

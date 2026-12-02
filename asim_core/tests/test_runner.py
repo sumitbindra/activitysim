@@ -68,6 +68,44 @@ def test_writing_an_undeclared_column_is_an_error(tmp_path):
         Runner([sloppy], tmp_path).run(["sloppy"], make_store())
 
 
+def test_an_optional_table_or_column_may_be_left_out(tmp_path):
+    """A step may skip tables or columns it declares optional (1.x's disaggregate accessibility makes a
+    model's table only when it has choosers); later steps can't need them."""
+    def maybe(ctx):
+        n = len(ctx.ids("households"))
+        return {"summary": Table("summary", np.arange(n), "household_id", {"always": np.ones(n)})}
+
+    step = Component("maybe", maybe, needs={"households": ["income"]},
+                     provides={"summary": ["always", "sometimes"], "extra": ["x"]},
+                     optional={"summary": ["sometimes"], "extra": None})
+    store = make_store()
+    Runner([step], tmp_path).run(["maybe"], store)
+    assert step.provides == {"summary": ["always"]}
+    # a table provided without columns yet (just its rows) is still there for later steps
+    empty = Component("empty", lambda ctx: {"rows": Table("rows", np.arange(2), "id", {})}, provides={"rows": []})
+    uses = Component("uses", lambda ctx: {"rows": {"y": np.zeros(len(ctx.ids("rows")))}}, needs={"rows": []},
+                     provides={"rows": ["y"]})
+    Runner([empty, uses], tmp_path).run(["empty", "uses"], make_store())
+    # once made, a later step that writes every column there is (as write_tables does) sees it
+    seen = {}
+
+    def every_column(available):
+        seen["summary"] = sorted(available.get("summary", ()))
+        return {}
+
+    writer = Component("writer", lambda ctx: {}, resolve_needs=every_column)
+    again = Component("maybe", maybe, needs={"households": ["income"]},
+                      provides={"summary": ["always", "sometimes"]}, optional={"summary": ["sometimes"]})
+    Runner([again, writer], tmp_path).run(["maybe", "writer"], make_store())
+    assert seen["summary"] == ["always"]  # 'sometimes' wasn't made
+    reader = Component("reader", lambda ctx: {}, needs={"extra": ["x"]})
+    with pytest.raises(StartupCheckError, match="extra"):
+        Runner([Component("maybe", maybe, needs={"households": ["income"]},
+                          provides={"summary": ["always", "sometimes"], "extra": ["x"]},
+                          optional={"summary": ["sometimes"], "extra": None}), reader],
+               tmp_path).run(["maybe", "reader"], make_store())
+
+
 class FakeRun:
     """A saved 1.x run: tables as they were after each step."""
 

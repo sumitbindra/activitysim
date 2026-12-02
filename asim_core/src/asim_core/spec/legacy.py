@@ -317,6 +317,7 @@ def load_assignment_spec(
     coefficients: Sequence[str] = (),
     settings: dict | None = None,
     df_names: Sequence[str] = (),
+    suffix_roots: tuple[str, Sequence[str]] | None = None,
 ) -> AssignmentSpec:
     """
     Read an assignment spec CSV (Description, Target, Expression), following
@@ -324,7 +325,10 @@ def load_assignment_spec(
     combine the global constants.yaml with the model's own CONSTANTS.
     ``tables`` are the other tables formulas may read (1.x's ``TABLES``),
     ``coefficients`` names supplied at run time, ``settings`` the run's
-    settings.yaml (for ``setting('name')``).
+    settings.yaml (for ``setting('name')``). ``suffix_roots``: (suffix, roots):
+    1.x's ``suffix_expressions_df_str`` for its disaggregate accessibility, each
+    root's text in every formula given the suffix in front, root by root (so
+    'persons_merged' becomes 'proto_proto_persons_merged', as in 1.x).
     """
     configs_dirs = [Path(d) for d in configs_dirs]
     path = find_config_file(configs_dirs, spec_file)
@@ -335,9 +339,14 @@ def load_assignment_spec(
         if pd.isna(target) or pd.isna(formula):
             continue
         description = row.get("Description", "")
+        formula = str(formula)
+        if suffix_roots is not None:
+            suffix, roots = suffix_roots
+            for root in roots:
+                formula = formula.replace(root, suffix + root)
         assignments.append(Assignment(
             target=str(target).strip(),
-            formula=str(formula).strip(),
+            formula=formula.strip(),
             description="" if pd.isna(description) else str(description).strip(),
         ))
     return AssignmentSpec(

@@ -47,8 +47,10 @@ def _equal_by_value(a, b) -> np.ndarray:
     for i, (x, y) in enumerate(zip(a, b)):
         if isinstance(x, seq) or isinstance(y, seq):
             out[i] = isinstance(x, seq) and isinstance(y, seq) and np.array_equal(np.asarray(x), np.asarray(y))
+        elif pd.isna(x) or pd.isna(y):  # missing (NaN, None or pandas' NA) on either side
+            out[i] = bool(pd.isna(x) and pd.isna(y))
         else:
-            out[i] = bool(x == y) or bool(pd.isna(x) and pd.isna(y))
+            out[i] = bool(x == y)
     return out
 
 
@@ -105,8 +107,10 @@ def _compared(step, table, column, ours, ref, atol, rtol, note, rows, reference)
         # missing text is missing whether NaN (pandas in memory) or None (after a Parquet round trip)
         try:
             eq = (ours == ref) | (pd.isna(ours) & pd.isna(ref))
-        except ValueError:  # values that are arrays or lists (1.x's school escort orders)
+        except (ValueError, TypeError):  # arrays or lists (1.x's school escort orders); pandas' NA
             eq = _equal_by_value(ours, ref)
+            if any(v is pd.NA for v in ours):
+                note = (note + "; " if note else "") + "ours holds pandas' NA for missing values"
         mismatched = int((~eq).sum())
         max_diff = None
         status = "exact" if mismatched == 0 else "different"

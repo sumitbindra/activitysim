@@ -16,6 +16,8 @@ new value is missing (1.x uses pandas ``update``).
 
 from __future__ import annotations
 
+import warnings
+
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -192,19 +194,54 @@ def _assigned(old, new):
     return _update(plain(old), new)
 
 
-def _update(old, new):
-    """pandas DataFrame.update: the new value, except where it is missing."""
+def _update(old, new, rows=None):
+    """
+    1.x's assign_in_place for a column the table already has, ported
+    literally (pandas decides the dtype): DataFrame.update (the new value,
+    except where it is missing; pandas keeps the old column's dtype where it
+    can, e.g. integers written into a float column stay float), then 1.x's
+    repairs (back to the old dtype when both had it, or when both were
+    integers). ``rows``: the positions ``new`` is for (default: every row).
+    """
     if old is None:
         return new
-    if new.dtype.kind == "f":
-        missing = np.isnan(new)
-        if missing.any():
-            new = np.where(missing, old, new)
-    elif new.dtype == object:  # missing text (NaN, None) keeps the old value too
-        missing = pd.isna(new)
-        if missing.any():
-            new = np.where(missing, np.asarray(old, dtype=object), new)
-    return new
+    old = plain(old)
+    if np.ndim(new) == 0:  # a constant formula: every row
+        new = np.full(len(old) if rows is None else len(rows), new, dtype=np.asarray(new).dtype)
+    df = pd.DataFrame({"c": old})
+    df2 = pd.DataFrame({"c": new}, index=None if rows is None else np.asarray(rows))
+    old_dtype = df["c"].dtype
+    with warnings.catch_warnings():  # pandas warns of the dtype changes 1.x lets happen
+        warnings.simplefilter("ignore")
+        df.update(df2)
+        result = df["c"]
+        if old_dtype == df2["c"].dtype and result.dtype != old_dtype:
+            try:
+                result = result.astype(old_dtype)
+            except ValueError:
+                pass  # (1.x logs it)
+        if (np.issubdtype(old_dtype, np.integer) and np.issubdtype(df2["c"].dtype, np.integer)
+                and not np.issubdtype(result.dtype, np.integer)):
+            try:
+                result = result.astype(old_dtype)
+            except ValueError:
+                pass
+    return result.to_numpy()
+
+
+def assign_rows(old, n: int, rows, new):
+    """
+    1.x's assign_in_place(table, choices) for one column, the choices being
+    for the rows at positions ``rows`` of a table of ``n`` rows: a column the
+    table has as ``_update``; a new one takes the values aligned to the table
+    (their dtype if every row gets one, else as pandas fills the gaps, e.g.
+    integers become float with NaN).
+    """
+    if old is not None:
+        return _update(old, new, rows)
+    df = pd.DataFrame(index=np.arange(n))
+    df["c"] = pd.Series(new, index=np.asarray(rows))
+    return df["c"].to_numpy()
 
 
 def load_preprocessor(configs_dirs, settings, constants, top, step, label, skim_accessors=(), df_aliases=()):

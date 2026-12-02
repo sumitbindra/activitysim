@@ -1,5 +1,6 @@
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -32,31 +33,52 @@ def test_column_length_is_checked():
         t.set_column("x", np.zeros(3))
 
 
+def _in_fresh_process(code: str) -> dict:
+    """Run ``code`` (which sets ``r``, a StepProfile) in a new Python process and return r's fields:
+    memory measurements in the test process depend on what earlier tests left with the allocator
+    (after the whole suite, a new 160 MB array can come from memory the process already holds)."""
+    import json
+    import subprocess
+
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    script = (f"import sys, json, dataclasses; sys.path.insert(0, {src!r})\n" + code
+              + "\nprint(json.dumps(dataclasses.asdict(r)))")
+    out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
 def test_profiler_records_time_and_memory():
-    p = Profiler()
-    with p.step("allocate"):
-        x = np.ones(20_000_000)  # 160 MB
-        del x
-    (r,) = p.records
-    assert r.wall_s > 0
+    r = _in_fresh_process(
+        "import numpy as np\n"
+        "from asim_core.profiler import Profiler\n"
+        "p = Profiler()\n"
+        "with p.step('allocate'):\n"
+        "    x = np.ones(20_000_000)  # 160 MB\n"
+        "    del x\n"
+        "(r,) = p.records")
+    assert r["wall_s"] > 0
     if sys.platform.startswith("linux"):
-        assert r.step_extra_mb > 100
+        assert r["step_extra_mb"] > 100
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
 def test_profiler_splits_own_memory_from_mapped_file_pages(tmp_path):
     path = tmp_path / "m.npy"
-    np.save(path, np.ones(10_000_000))  # 80 MB file
-    m = np.load(path, mmap_mode="r")
-    p = Profiler(split_memory=True)
-    with p.step("touch"):
-        x = np.ones(20_000_000)  # 160 MB of the process's own memory
-        assert m.sum() == 10_000_000  # maps every page of the file
-        time.sleep(0.05)
-        del x
-    (r,) = p.records
-    assert r.anon_peak_mb - r.anon_before_mb > 120
-    assert r.file_peak_mb > 60
+    r = _in_fresh_process(
+        "import time\n"
+        "import numpy as np\n"
+        "from asim_core.profiler import Profiler\n"
+        f"np.save({str(path)!r}, np.ones(10_000_000))  # 80 MB file\n"
+        f"m = np.load({str(path)!r}, mmap_mode='r')\n"
+        "p = Profiler(split_memory=True)\n"
+        "with p.step('touch'):\n"
+        "    x = np.ones(20_000_000)  # 160 MB of the process's own memory\n"
+        "    assert m.sum() == 10_000_000  # maps every page of the file\n"
+        "    time.sleep(0.05)\n"
+        "    del x\n"
+        "(r,) = p.records")
+    assert r["anon_peak_mb"] - r["anon_before_mb"] > 120
+    assert r["file_peak_mb"] > 60
 
 
 def test_profiler_on_windows_samples_the_peak(monkeypatch):

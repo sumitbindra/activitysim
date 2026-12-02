@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -107,3 +109,27 @@ def test_annotated_columns_take_1x_types():
             assert isinstance(got[c], pd.Categorical), c
             assert list(got[c].categories) == list(ref[c].cat.categories), c
         assert pd.Series(np.asarray(got[c], dtype=object)).equals(pd.Series(ref[c].astype(object).to_numpy())), c
+
+
+@pytest.mark.parametrize("old_kind", ["i64", "i8", "f64", "f32", "bool", "f64nan", "obj"])
+@pytest.mark.parametrize("new_kind", ["i64", "i8", "f64", "f64int", "f32", "bool", "f64nan", "obj"])
+def test_assigned_columns_keep_1x_dtype(old_kind, new_kind):
+    """1.x's assign_in_place for a column the table has: pandas' update decides the dtype (e.g. integers
+    written into a float column stay float: SANDAG's proto persons' time_factor_work = 1)."""
+    pytest.importorskip("activitysim")
+    from activitysim.core.util import assign_in_place
+
+    from asim_core.components.annotate import _assigned
+
+    values = {"i64": np.array([1, 2, 3], dtype=np.int64), "i8": np.array([1, 2, 3], dtype=np.int8),
+              "f64": np.array([1.5, 2.0, 3.0]), "f64int": np.array([1.0, 2.0, 3.0]),
+              "f32": np.array([1.5, 2, 3], dtype=np.float32), "bool": np.array([True, False, True]),
+              "f64nan": np.array([1.5, np.nan, 3.0]), "obj": np.array(["a", None, "c"], dtype=object)}
+    old, new = values[old_kind], values[new_kind]
+    ref = pd.DataFrame({"c": old.copy()})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assign_in_place(ref, pd.DataFrame({"c": new.copy()}))
+    got = _assigned(old.copy(), new.copy())
+    assert got.dtype == ref["c"].dtype
+    assert pd.Series(got).equals(ref["c"])
