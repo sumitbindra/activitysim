@@ -94,8 +94,11 @@ def build_components(configs, asim1_run=None, data_dirs=None):
     missing: dict[str, str] = {}
     out = build_steps(configs, data_dirs, asim1_sample_size(asim1_run), missing)
     for name, why in missing.items():
-        NOT_BUILT[name] = why
-        print(f"not ported for this example: {name}: {why}")
+        lines = why.splitlines() or [""]
+        NOT_BUILT[name] = lines[0][:300]
+        print(f"not ported for this example: {name}: {lines[0][:300]}")
+        for line in lines[1:41]:  # the rest of the message, in the log
+            print(f"    {line[:400]}")
     return out
 
 

@@ -59,6 +59,7 @@ from .tour_destination import (
     SKIM_ACCESSOR,
     _choose,
     _logsums,
+    _presample,
     _sample,
     _size_terms,
 )
@@ -109,13 +110,18 @@ class _Config:
     size_terms_file: str = "destination_choice_size_terms.csv"
 
 
-def presampling_unsupported(configs_dirs, top) -> str | None:
-    """1.x samples a two-zone model's destinations by TAZ first, then MAZs within them, unless
-    want_dest_choice_presampling is off (on by default): not ported yet."""
-    los = read_settings(configs_dirs, "network_los.yaml")
-    if int(los.get("zone_system", 1)) != 1 and top.get("want_dest_choice_presampling", True):
-        return "destination presampling for two- and three-zone systems (want_dest_choice_presampling)"
-    return None
+def wants_presampling(configs_dirs) -> bool:
+    """Whether destinations are sampled by TAZ first, then MAZs within them (1.x's
+    destination presampling): for two-zone models, unless want_dest_choice_presampling
+    (settings.yaml, on by default) is off."""
+    try:
+        los = read_settings(configs_dirs, "network_los.yaml")
+    except FileNotFoundError:
+        return False
+    zone_system = int(los.get("zone_system", 1))
+    if zone_system not in (1, 2):
+        raise NotImplementedError(f"network_los.yaml: zone_system {zone_system} is not supported")
+    return zone_system == 2 and bool(load_top_settings(configs_dirs).get("want_dest_choice_presampling", True))
 
 
 def _load_legacy(configs_dirs, settings_file, step) -> _Config:
@@ -125,9 +131,6 @@ def _load_legacy(configs_dirs, settings_file, step) -> _Config:
     unsupported = [f"{k} ({why})" for k, why in _UNSUPPORTED.items() if settings.get(k)]
     if top.get("use_shadow_pricing"):
         unsupported.append("shadow pricing (use_shadow_pricing)")
-    presample = presampling_unsupported(configs_dirs, top)
-    if presample:
-        unsupported.append(presample)
     method = (settings.get("compute_settings") or {}).get("sample_method") or top.get("sample_method")
     if method not in (None, "inverse_cdf"):
         unsupported.append(f"sample_method: {method}")
@@ -212,6 +215,7 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
         cfg = _load_legacy(configs_dirs, settings_file, step)
     max_rows = cfg.max_rows or max_rows
     new_format = cfg.language == "asim_core"
+    presample = wants_presampling(configs_dirs)  # two-zone models: sampled by TAZ, then MAZ
 
     size_path = find_config_file(configs_dirs, cfg.size_terms_file)
     st = pd.read_csv(size_path, comment="#", index_col="segment")
@@ -310,9 +314,14 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
             alt_zones, alt_size = zones[size > 0], size[size > 0]
             if not len(alt_zones):
                 raise ValueError(f"{step}: no zone has a size for segment '{seg}'")
-            sample = _sample(ctx, sel, person_ids, cols, orig_pos, alt_zones, alt_size, cfg.sample_fns[seg],
-                             cfg.sample_size, cfg.shift, max_rows, channel=CHANNEL, step=step,
-                             alt_values=ALT_VALUES)
+            if presample:  # two-zone models: by TAZ first, then MAZs within them
+                sample = _presample(ctx, sel, person_ids, cols, np.asarray(cols[cfg.orig_col]), alt_zones, alt_size,
+                                    cfg.sample_fns[seg], cfg.sample_size, cfg.shift, max_rows, channel=CHANNEL,
+                                    step=step, alt_values=ALT_VALUES)
+            else:
+                sample = _sample(ctx, sel, person_ids, cols, orig_pos, alt_zones, alt_size, cfg.sample_fns[seg],
+                                 cfg.sample_size, cfg.shift, max_rows, channel=CHANNEL, step=step,
+                                 alt_values=ALT_VALUES)
             if cfg.model is not None:
                 purpose = cfg.logsum_purpose(seg)
                 sample[MODE_CHOICE_LOGSUM] = _logsums(

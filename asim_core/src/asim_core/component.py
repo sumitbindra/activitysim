@@ -257,6 +257,33 @@ class StepContext:
         self._check(SKIMS)
         return ZonePairs(orig_positions, dest_positions, self._skims.shape[1])
 
+    # --- two-zone models: the TAZ skims themselves (1.x's network_los.get_skim_dict('taz')) ---------
+
+    @property
+    def two_zone(self) -> bool:
+        """Whether the run's zones are MAZs on TAZ skims (network_los.yaml's zone_system: 2)."""
+        return bool(getattr(self._skims, "two_zone", False))
+
+    def taz_of(self, maz_ids) -> np.ndarray:
+        """Two-zone models: each MAZ's TAZ ID."""
+        self._check(SKIMS)
+        return self._skims.taz_of(maz_ids)
+
+    def taz_pairs(self, orig_taz_ids, dest_taz_ids):
+        """Two-zone models: TAZ pairs (by TAZ ID) to look TAZ skims up for (``taz_skim``)."""
+        from .skims import ZonePairs
+
+        self._check(SKIMS)
+        taz = self._skims.taz
+        return ZonePairs(taz.positions(orig_taz_ids), taz.positions(dest_taz_ids), taz.shape[1])
+
+    def taz_skim(self, name: str, pairs) -> np.ndarray:
+        """Two-zone models: a declared skim's values between TAZs (``taz_pairs``), as 1.x's
+        destination presampling reads them. Like 1.x (whose skim usage report lists the MAZ
+        skims' lookups only), these lookups aren't in the skim usage record."""
+        self._check(SKIMS, name)
+        return self.engine.skim_lookup(self._skims.taz[name], pairs.orig, pairs.dest, pairs=pairs)
+
     def skim(self, name: str, orig_positions, dest_positions=None, by_period: str | None = None) -> np.ndarray:
         """Values of a declared skim for origin/destination positions, or for
         ``zone_pairs`` (then ``dest_positions`` is not given). ``by_period``:
