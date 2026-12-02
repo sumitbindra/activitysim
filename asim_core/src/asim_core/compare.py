@@ -62,13 +62,28 @@ def compare_column(
 ) -> ColumnComparison:
     ref_ids = reference.index.to_numpy()
     note = ""
+    if not reference.index.is_unique:  # 1.x's school_escort_trips: rows matched by place, if the IDs agree
+        same = len(ref_ids) == len(table) and (np.asarray(table.index) == ref_ids).all()
+        ours = _values(table[column]) if same else np.empty(0)
+        if not same:
+            note = "row IDs repeat and differ from the reference's: not compared"
+            return ColumnComparison(step=step, table=table.name, column=column, rows=len(ref_ids),
+                                    mismatched=len(ref_ids), max_abs_diff=None, status="different",
+                                    dtype=str(_values(table[column]).dtype), reference_dtype=str(reference.dtype),
+                                    note=note)
+        return _compared(step, table, column, ours, _values(reference), atol, rtol, note, len(ref_ids),
+                         reference)
     if len(ref_ids) != len(table) or not np.isin(ref_ids, table.index).all():
         note = f"row IDs differ: ours {len(table)}, reference {len(ref_ids)}"
         common = np.intersect1d(ref_ids, table.index)
         reference = reference.loc[common]
         ref_ids = common
     ours = _values(table[column])[table.positions(ref_ids)]
-    ref = _values(reference)
+    return _compared(step, table, column, ours, _values(reference), atol, rtol, note, len(ref_ids), reference)
+
+
+def _compared(step, table, column, ours, ref, atol, rtol, note, rows, reference) -> ColumnComparison:
+    """Our values and the reference's, row for row, compared."""
 
     numeric = ours.dtype.kind in "biuf" and ref.dtype.kind in "biuf"
     if numeric:
@@ -105,7 +120,7 @@ def compare_column(
         step=step,
         table=table.name,
         column=column,
-        rows=len(ref_ids),
+        rows=rows,
         mismatched=mismatched,
         max_abs_diff=max_diff,
         status=status,
