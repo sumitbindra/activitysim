@@ -22,10 +22,11 @@ Alternatives, all giving exactly the same values:
   scattered pages from disk.
 * ``flipped``: read from flipped files (``skim_flipped.py``), where each zone
   pair's skims of a time period sit side by side. When a batch asks for a
-  second skim of a period for the same zone pairs, all of that period's
+  skim of a period the step reads many skims of, all of that period's
   skims are read for those pairs at once, and the batch's later skims come
-  from what was read (``probes/skim_layout``). The first skim, and batches
-  too big to hold, are looked up as with ``memory_map``.
+  from what was read (``probes/skim_layout``). Periods the step reads few
+  skims of, and batches too big to hold, are looked up as with
+  ``memory_map``.
 
 The time this takes is part of the step's time.
 """
@@ -192,10 +193,10 @@ class FlippedSkims:
     """
     The skim cache, plus ``values_at(name, pairs)`` from its flipped files.
     For each set of zone pairs (``skims.ZonePairs``, shared by a batch's
-    lookups) and time period, the second skim asked for reads every skim of
-    the period for those pairs at once; later skims are columns of that.
-    ``values_at`` gives None where the caller should look up as usual: the
-    first skim of a period for a set of pairs; a period of which the step
+    lookups) and time period, the first skim asked for reads every skim of
+    the period for those pairs at once (so the skim cache itself isn't read
+    for them); later skims are columns of that. ``values_at`` gives None
+    where the caller should look up as usual: a period of which the step
     declares fewer than ``MIN_DECLARED`` skims (a few skims are looked up
     faster one by one); pairs covering more than ``DENSE_SHARE`` of all
     zone pairs (e.g. every chooser with every zone: the skim file's own
@@ -246,7 +247,7 @@ class FlippedSkims:
         counts = self._asked.setdefault(pairs, {}).setdefault(group, [0, 0])
         counts[0] += 1
         size = len(pairs) * flipped.k * flipped.itemsize
-        if counts[0] < 2 or counts[1] >= 2 or size > self.BLOCK_BYTES:
+        if counts[1] >= 2 or size > self.BLOCK_BYTES:
             return None
         block = flipped.gather(pairs)
         counts[1] += 1
