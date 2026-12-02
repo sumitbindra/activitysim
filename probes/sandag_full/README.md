@@ -171,6 +171,9 @@ Reads the skim file `probe.py` built and reports:
   access or service, or a different measure. Each kind of copy should have
   a reason, or it is a red flag;
 - how many values are zero;
+- whether the road skims show congestion: AM and PM times against midday,
+  toll path against no toll, shared ride against drive alone. Free-flow
+  (starting) skims would have the same times in every period;
 - how small the skims become without losing anything: copies stored once,
   then compressed (zstd and lz4, from PyArrow), and how fast they
   decompress.
@@ -194,7 +197,11 @@ matrices the model reads:
   (in-vehicle times after park-and-ride, kiss-and-ride or TNC access),
   vehicle classes, toll choices or periods;
 - for local bus, total in-vehicle time equals bus in-vehicle time;
-- with copies stored once and zstd, 0.6 GB becomes 0.1 GB.
+- with copies stored once and zstd, 0.6 GB becomes 0.1 GB;
+- the road skims are congested, not free-flow: AM times up to 1.5 times
+  midday's (95th percentile 1.15). But drive-alone times with and without
+  tolls are identical for every pair, as if the cropped area has no toll
+  road worth taking.
 
 ## What it doesn't tell
 
