@@ -23,6 +23,15 @@ nothing in asim_core.
 Yes, it can read them. The way asim_core reads skims today is the slow way
 once they don't fit in memory, and reading each skim whole is the fast way.
 
+"asim_core today" means asim_core's current default, not 1.x: the skims in
+asim_core's one file on disk (memory-mapped), each value looked up in the
+order the rows come. All three ways below read that same file. 1.x as
+SANDAG runs it isn't in the table because it can't run on this laptop: it
+loads all 172 GB of skims into memory before the first step. 1.x's
+disk-read option (`skim_dict_factory: MemMapSkimFactory`) works like
+asim_core's default but opens the file again for every lookup; it wasn't
+timed.
+
 The laptop: Intel i7-14650HX (16 cores), 32 GB of memory, a 1 TB NVMe SSD
 (1.74 GB/s reading the skim file in order), Windows 11. It was plugged in
 on the Balanced power mode. 100,000 households (of the region's 1,276,883),
@@ -128,7 +137,8 @@ use. Tours, trips and time periods follow the example's own reference run.
 Each step's skims are read three ways, which all give the same values (the
 report checks):
 
-1. **memory-mapped, rows' order**: as asim_core's steps read skims today;
+1. **memory-mapped, rows' order**: as asim_core's steps read skims today
+   (its current default, not 1.x);
 2. **memory-mapped, file order**: the same lookups sorted by their place in
    the file, the values then put back in the rows' order;
 3. **each skim read whole, one at a time**: one plain read of the matrix,
