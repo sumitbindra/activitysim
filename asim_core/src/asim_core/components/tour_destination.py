@@ -125,6 +125,27 @@ def joint_tour_destination(
     return tour_destination_component(configs_dirs, settings_file, "joint_tour_destination", "joint", max_rows)
 
 
+def external_non_mandatory_destination(
+    configs_dirs: Sequence[str | Path],
+    settings_file: str = "external_non_mandatory_destination.yaml",
+    max_rows: int = 1_000_000,
+) -> Component:
+    """SANDAG's external_non_mandatory_destination: the external non-mandatory tours' destinations
+    chosen again with the external model (run_tour_destination on those tours)."""
+    return tour_destination_component(configs_dirs, settings_file, "external_non_mandatory_destination",
+                                      "non_mandatory", max_rows, filter_col="is_external_tour")
+
+
+def external_joint_tour_destination(
+    configs_dirs: Sequence[str | Path],
+    settings_file: str = "external_joint_tour_destination.yaml",
+    max_rows: int = 1_000_000,
+) -> Component:
+    """SANDAG's external_joint_tour_destination: the same for the external joint tours."""
+    return tour_destination_component(configs_dirs, settings_file, "external_joint_tour_destination", "joint",
+                                      max_rows, filter_col="is_external_tour")
+
+
 def atwork_subtour_destination(
     configs_dirs: Sequence[str | Path],
     settings_file: str = "atwork_subtour_destination.yaml",
@@ -144,9 +165,11 @@ def tour_destination_component(
     category: str,
     max_rows: int = 1_000_000,
     defaults: dict | None = None,
+    filter_col: str | None = None,
 ) -> Component:
     """A destination for each tour of ``category`` (1.x's run_tour_destination). ``defaults``:
-    values for settings the file leaves out (1.x's future_component_settings)."""
+    values for settings the file leaves out (1.x's future_component_settings). ``filter_col``:
+    only the tours where this column is true (SANDAG's external tours)."""
     STEP, CATEGORY = step, category  # noqa: N806 (the module's names, for this step)
     configs_dirs = [Path(d) for d in configs_dirs]
     path = find_config_file(configs_dirs, settings_file)
@@ -180,6 +203,10 @@ def tour_destination_component(
         }
         tour_cols = available.get("tours", set())
         needs["tours"] |= {c for c in ("destination", logsum_column) if c and c in tour_cols}
+        if filter_col:
+            if filter_col not in tour_cols:
+                raise MissingInputError(f"tours lack '{filter_col}' (which tours choose)")
+            needs["tours"].add(filter_col)
         # 1.x's non-mandatory tour destination: school escorting's pure escort tours keep theirs
         resolved["pure_escort"] = CATEGORY == "non_mandatory" and "school_escort_tours" in available
         if resolved["pure_escort"]:
@@ -237,6 +264,9 @@ def tour_destination_component(
         ids = ctx.ids("tours")
         cat = np.asarray(plain(ctx.column("tours", "tour_category")))
         rows_all = np.flatnonzero(cat == CATEGORY)
+        if filter_col:  # SANDAG: (tours.tour_category == ...) & (tours.is_external_tour == True)
+            keep = np.asarray(plain(ctx.column("tours", filter_col)), dtype=object) == True  # noqa: E712
+            rows_all = rows_all[keep[rows_all]]
         if resolved.get("pure_escort"):  # their destination is the school (1.x leaves them out)
             pure = np.zeros(len(ids), dtype=bool)
             for c in ("school_esc_outbound", "school_esc_inbound"):
@@ -423,9 +453,11 @@ def _load_legacy(configs_dirs, settings_file, step=STEP, defaults=None) -> _Conf
     size_columns = sorted(st.columns)
 
     def load(spec_key, seg):
+        # the sample has no mode choice logsums yet (df.get('mode_choice_logsum', 0) is 0 there)
         return load_interaction_model(configs_dirs, settings[spec_key], settings["COEFFICIENTS"],
                                       constants, name=f"{step}_{spec_key.lower()}_{seg}",
-                                      value_column=seg, skim_accessors=[SKIM_ACCESSOR])
+                                      value_column=seg, skim_accessors=[SKIM_ACCESSOR],
+                                      absent_columns=["mode_choice_logsum"] if spec_key == "SAMPLE_SPEC" else ())
 
     sample_defs = {seg: load("SAMPLE_SPEC", seg) for seg in segments}
     choice_defs = {seg: load("SPEC", seg) for seg in segments}

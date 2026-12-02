@@ -378,12 +378,14 @@ def load_interaction_model(
     name: str | None = None,
     value_column: str | None = None,
     skim_accessors: Sequence[str] = (),
+    absent_columns: Sequence[str] = (),
 ) -> InteractionModelDefinition:
     """
     An interaction spec (Label, Description, Expression, coefficient
     column(s)), read as 1.x's read_model_spec reads it. Rows written
     ``_name@formula`` assign a temporary. A spec with one coefficient column
     per segment needs ``value_column`` (1.x's spec_for_segment).
+    ``absent_columns``: columns the rows won't have (``df.get`` gives its default).
     """
     configs_dirs = [Path(d) for d in configs_dirs]
     if not spec_file.lower().endswith(".csv"):
@@ -427,5 +429,6 @@ def load_interaction_model(
         constants=constants or {},
         objects={k: list(v) for k, v in (objects or {}).items()},
         skim_accessors=list(skim_accessors),
+        absent_columns=list(absent_columns),
         source_files=[spec_path.name] + ([coef_path.name] if coef_path is not None else []),
     )

@@ -331,8 +331,11 @@ class _Translator:
         views: Mapping[str, str] | None = None,
         df_get_reads: bool = False,
         text_logic: bool = False,
+        df_absent: set[str] = frozenset(),
     ):
         self.formula = formula
+        # columns known not to be there: df.get('x', default) gives the default
+        self.df_absent = set(df_absent)
         # assignment formulas: &, | and + as pandas does them when a side is text (_textop); utility
         # formulas keep NumPy's operators (their sides are numbers and booleans)
         self.text_logic = text_logic
@@ -901,6 +904,16 @@ class _Translator:
                         self.fail(node, f"table '{table}' has no column '{key}'")
                     self.tables.add((table, key))
                     return f"t.group_size({table!r}, {key!r}, {self.visit(node.args[0])})"
+        # df.groupby('key')['col'].shift(n): each row, the value n rows before it among the rows with its key
+        g = func.value.value if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Subscript) else None
+        if (func is not None and isinstance(func, ast.Attribute) and func.attr == "shift" and isinstance(g, ast.Call)
+                and isinstance(g.func, ast.Attribute) and g.func.attr == "groupby" and isinstance(g.func.value, ast.Name)
+                and g.func.value.id in self.df_names and len(g.args) == 1 and not g.keywords):
+            key, col = self.fold(g.args[0]), self.fold(func.value.slice)
+            periods = self.fold(node.args[0]) if node.args else 1
+            if not (isinstance(key, str) and isinstance(col, str) and isinstance(periods, int)) or node.keywords:
+                self.fail(node, "groupby('column')['column'].shift(n) needs column names in quotes and a whole number")
+            return f"_group_shift({self.column(col)}, {self.column(key)}, {periods})"
         # X.groupby(KEY).transform('sum'): each row, the sum of X over the rows with its KEY (pandas)
         if (isinstance(func, ast.Attribute) and func.attr == "transform" and isinstance(func.value, ast.Call)
                 and isinstance(func.value.func, ast.Attribute) and func.value.func.attr == "groupby"):
@@ -1024,6 +1037,8 @@ class _Translator:
         if kw or len(args) > 2 or not isinstance(name, str):
             self.fail(node, "df.get() takes a column name in quotes and a default")
         if self.df_columns is None:
+            if name in self.df_absent:
+                return self.visit(args[1]) if len(args) > 1 else "None"
             if self.df_get_reads:
                 return self.column(name)
             raise NeedsColumns(f"formula {self.formula!r}: df.get() needs the chooser's columns")
@@ -1639,6 +1654,7 @@ def translate(
     views: Mapping[str, str] | None = None,
     df_get_reads: bool = False,
     text_logic: bool = False,
+    df_absent: set[str] = frozenset(),
 ) -> Translated:
     """
     Translate one spec formula to a NumPy expression over column arrays ``c``.
@@ -1683,7 +1699,8 @@ def translate(
         raise FormulaError(f"formula {formula!r} is not valid syntax: {getattr(err, 'msg', err)}") from None
     t = _Translator(formula, constants or {}, python_mode, assigned, functions, skim_accessors,
                     coefficients, df_columns, tables, settings, random_index,
-                    pandas_locals, df_names, objects, count_functions, views, df_get_reads, text_logic)
+                    pandas_locals, df_names, objects, count_functions, views, df_get_reads, text_logic,
+                    df_absent)
     source = t.visit(tree)
     if not python_mode and _has_arithmetic(tree):
         names = sorted({n.id for n in ast.walk(tree) if isinstance(n, ast.Name)})
@@ -1900,6 +1917,12 @@ class _DfView:
         return pd.Series(k).groupby(k).size()
 
 
+def _group_shift(values, keys, periods):
+    """pandas' df.groupby(keys)[column].shift(periods): each row, the value that many rows before it among
+    the rows with its key (missing where there is none)."""
+    return pd.Series(np.asarray(values)).groupby(np.asarray(keys)).shift(periods).to_numpy()
+
+
 def _group_transform(values, keys, how):
     """pandas' Series.groupby(keys).transform(how): each row, its group's result."""
     return pd.Series(np.asarray(values)).groupby(np.asarray(keys)).transform(how).to_numpy()
@@ -2005,7 +2028,7 @@ RUNTIME_NAMESPACE = {"np": np, "_clip": _clip, "_fillna": _fillna, "_map": _map,
                      "_reindex_i": _reindex_i, "_DfView": _DfView, "_isnull": _isnull, "_get_cols": _get_cols,
                      "_as_str": _as_str, "_astype_str": _astype_str, "_str_contains": _str_contains, "_str_len": _str_len, "_str_split_part": _str_split_part, "_textop": _textop,
                      "_replace": _replace,
-                     "_group_size": _group_size, "pd": pd, "_group_transform": _group_transform, "_apply": _apply, "_period_label": _period_label}
+                     "_group_size": _group_size, "pd": pd, "_group_transform": _group_transform, "_group_shift": _group_shift, "_apply": _apply, "_period_label": _period_label}
 
 
 def build_function(name: str, items: list[tuple[str, Translated]], doc: str = "") -> str:

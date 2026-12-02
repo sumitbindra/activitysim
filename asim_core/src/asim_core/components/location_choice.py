@@ -147,9 +147,11 @@ def _load_legacy(configs_dirs, settings_file, step) -> _Config:
     segments = dict(settings["SEGMENT_IDS"])
 
     def load(spec_key, seg):
+        # the sample has no mode choice logsums yet (df.get('mode_choice_logsum', 0) is 0 there)
         return load_interaction_model(configs_dirs, settings[spec_key], settings["COEFFICIENTS"], constants,
                                       name=f"{step}_{spec_key.lower()}_{seg}", value_column=seg,
-                                      skim_accessors=[SKIM_ACCESSOR])
+                                      skim_accessors=[SKIM_ACCESSOR],
+                                      absent_columns=["mode_choice_logsum"] if spec_key == "SAMPLE_SPEC" else ())
 
     sample_defs = {seg: load("SAMPLE_SPEC", seg) for seg in segments}
     choice_defs = {seg: load("SPEC", seg) for seg in segments}
@@ -198,6 +200,14 @@ def school_location(configs_dirs: Sequence[str | Path], settings_file: str = "sc
 def workplace_location(configs_dirs: Sequence[str | Path], settings_file: str = "workplace_location.yaml",
                        max_rows: int = 1_000_000) -> Component:
     return location_choice_component(configs_dirs, "workplace_location", settings_file, max_rows)
+
+
+def external_workplace_location(configs_dirs: Sequence[str | Path],
+                                settings_file: str = "external_workplace_location.yaml",
+                                max_rows: int = 1_000_000) -> Component:
+    """SANDAG's external_workplace_location: 1.x's location choice (iterate_location_choice) with
+    the external workers as choosers and the external zones' sizes."""
+    return location_choice_component(configs_dirs, "external_workplace_location", settings_file, max_rows)
 
 
 def location_choice_component(configs_dirs: Sequence[str | Path], step: str, settings_file: str,
