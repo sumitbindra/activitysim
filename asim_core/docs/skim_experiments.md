@@ -356,6 +356,28 @@ Where the time goes (seconds, faster of the two runs; 1.x from its full run,
   files bigger than memory, and is only worth using together with that
   restructuring.
 
+## Follow-up 4: flipped skims (an experiment outside asim_core)
+
+**What.** A file per time period holding, for each zone pair, all of the
+period's trip mode choice skims side by side, instead of one skim after
+another (`probes/skim_layout`). A trip's values are then in one place
+instead of 148 places. The values are only moved, so results can't change.
+
+**Full MTC**, trip mode choice's skim reads for the 442,682 trips of the
+50,000-household run, four runs each, values the same every way:
+
+| Way | From disk | From memory |
+|---|---|---|
+| `memory_map` (default) | 9.0 to 9.9 s | 0.76 to 1.25 s |
+| `whole` | 2.2 to 2.9 s | 1.4 to 2.0 s |
+| flipped files | 4.1 to 4.4 s | 0.46 to 0.56 s |
+
+From memory, the flipped files read about twice as fast as the default;
+from disk, `whole` is faster at MTC's size. The flipped files take 6.4 GB
+for the five periods and are built in 64 s. Not in asim_core: a step would
+have to gather all its skims for a set of zone pairs at once. Details and
+what it suggests for SANDAG: `probes/skim_layout/README.md`.
+
 ## Reproducing
 
 ```bash
