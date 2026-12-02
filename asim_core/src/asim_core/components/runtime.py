@@ -120,7 +120,7 @@ class TableLookup:
         household_ids = np.asarray(household_ids)
         persons = pd.DataFrame({"household_id": np.asarray(plain(self._column(table, "household_id"))),
                                 "adult": np.asarray(plain(self._column(table, "adult")))},
-                               index=pd.Index(self.ctx.ids(table), name="person_id"))
+                               index=pd.Index(self.ids(table), name="person_id"))
         persons = persons[persons.household_id.isin(household_ids)]  # 1.x: these households' persons
         out = hh_time_window_overlap(pd.Index(household_ids), persons, *self._windows())
         return {c: out[c].to_numpy() for c in out.columns}
@@ -138,7 +138,7 @@ class TableLookup:
         from ..spec.translate import IndexedColumns
         from .overlap import person_time_window_overlap
 
-        ids = self.ctx.ids(table)
+        ids = self.ids(table)
         persons = pd.DataFrame({"household_id": np.asarray(plain(self._column(table, "household_id"))),
                                 "adult": np.asarray(plain(self._column(table, "adult")))},
                                index=pd.Index(ids, name="person_id"))

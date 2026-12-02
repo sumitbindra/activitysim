@@ -47,6 +47,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 24 | Results depend on how many threads the BLAS library uses: some matrix products' last digits change with the thread count, so 1.x's results depend on the machine's cores and on its own thread setting (`--fast`) | Reproducibility | Measured (BLAS alone; MTC example in 2 processes on a 24-CPU Windows PC) | Not reported |
 | 25 | A formula's random draws depend on what it calls the table (`df` or another name) | Random numbers | Measured (SANDAG annotate_persons) | Not reported |
 | 26 | SANDAG two-zone: the trip matrices preprocessor prefixes every escort participants value with '_' (operator precedence); two smaller items in two-zone trip matrices and relative trip scheduling | Model specification; from reading the code | Measured (SANDAG example: all 965 escort trips) | Not reported |
+| 27 | Joint tour frequency and composition writes `households_merged` back as the households table: every household gets ~110 land use and accessibility columns, which then go to the output | Bug | Measured (SANDAG example: 115 columns added to households) | Not reported |
 
 ---
 
@@ -1031,6 +1032,33 @@ households) **and from reading the code** (the others).
   next trip.
 
 asim_core does all three as 1.x does.
+
+## 27. Joint tour frequency and composition writes the merged households back
+
+**Evidence: measured.** SANDAG ABM3 example, 5,000 households.
+
+**What happens.** `joint_tour_frequency_composition`
+(`abm/models/joint_tour_frequency_composition.py`) works on
+`households_merged` (the households joined with their home zone's land use
+and accessibility), adds its two results to it, and saves it with
+`state.add_table("households", households_merged)`. From then on the
+households table carries every land use and accessibility column: 115
+columns more in the example (`acres`, `emp_*`, `parking_spaces`, the
+accessibility measures ...), written to `final_households.csv`, and found
+by later steps' formulas as household columns. Other steps add only their
+results to `households`.
+
+The tours it makes also keep a working column, `tour_id_temp` (the tour's
+place among each household's possible tours), and SANDAG's parking
+preprocessor names the *previous* trip's departure `_next_trip_depart`
+(`groupby('tour_id')['depart'].shift()`), so its `activity_duration` is
+negative or 0 (no term uses it).
+
+asim_core does the same as 1.x.
+
+**Suggested change.** Assign the two results to `households` and save that,
+as the other household steps do; drop `tour_id_temp`; use `shift(-1)` for
+the next trip.
 
 ---
 

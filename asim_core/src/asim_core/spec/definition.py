@@ -417,6 +417,9 @@ class InteractionModelDefinition(BaseModel):
     objects: dict[str, list[str]] = {}
     # names that look up skims, e.g. skims['DIST']
     skim_accessors: list[str] = []
+    # columns the rows are known not to have (df.get('x', default) gives the default): a location
+    # choice's sample, which has no mode_choice_logsum yet
+    absent_columns: list[str] = []
     # 1.x rounds coefficients to 32-bit when it evaluates them from a coefficients file;
     # a spec without one (all cells numbers) keeps them 64-bit
     float32_coefficients: bool = True
@@ -449,6 +452,7 @@ class InteractionModelDefinition(BaseModel):
                         term.formula, self.constants, assigned=assigned, pandas_locals=True,
                         objects=objects, python_mode=True if term.target else None,
                         skim_accessors=set(self.skim_accessors), df_get_reads=True,
+                        df_absent=set(self.absent_columns),
                     ))
             except FormulaError as err:
                 problems.append(f"{where}: {err}")
