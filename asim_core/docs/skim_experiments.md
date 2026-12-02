@@ -386,6 +386,66 @@ little enough to stay in memory for later steps. On Linux, with a made-up
 file of that size, it was slowest from disk; real skims on Linux still to
 try.
 
+## Follow-up 5: flipped skims in asim_core (`skim_access: flipped`)
+
+**What.** `skim_flipped.py` builds, next to the skim cache, a flipped file
+per time period: every skim of that period, side by side for each zone
+pair, built from the cache the first time a step needs it, and gone with
+the cache. The files hold every skim, so they depend only on the skims,
+not on a model. With `--seams '{"skim_access": "flipped"}'`, a step's
+lookups for one set of zone pairs (shared by the batch) read a block: all
+of the period's skims for those pairs at once, at the second skim asked
+for. The batch's later skims are columns of that block. These are looked
+up as by `memory_map` instead:
+
+- the first skim of a period for a set of pairs;
+- a period the step declares fewer than 8 skims of;
+- pairs covering more than an eighth of all zone pairs (choosers × every
+  zone, as in destination sampling);
+- blocks over 1 GB.
+
+Every lookup goes through `StepContext.skim`, so no component changed.
+
+**Same results.** Each region's whole model from the input files:
+
+| Region | Columns | Output files |
+|---|---|---|
+| MTC example | 219 of 219 | 40 of 40 |
+| ARC | 379 of 379 | 16 of 16 |
+| MWCOG | 310 of 310 | 27 of 27 |
+| SANDAG one-zone | 219 of 219 | 16 of 16 |
+
+Full MTC at 50,000 households: 219 of 219 every run.
+
+**Time**, two runs each, alternating, skim cache reused, 2 December 2026:
+
+| Region | Default | `flipped` |
+|---|---|---|
+| full MTC, 50,000 households, through trip mode choice | 170.7, 173.2 s | 188.6, 190.8 s |
+| SANDAG one-zone, all steps | 80.8 s (second run) | 82.6 s (second run) |
+
+Full MTC by step (faster run of each): mandatory tour scheduling 23.1 to
+20.8 s, trip mode choice 6.6 to 6.1 s, tour mode choice 3.0 to 2.6 s;
+but workplace location 22.1 to 34.7 s, non-mandatory destination 17.9 to
+23.1 s, trip destination 47.9 to 51.0 s, school location 10.4 to 12.6 s.
+In workplace location, each block held all 167 of a period's skims for
+about 88,000 zone pairs, and the step read about 78 of them; gathering
+the blocks took 11 s. On this 15 GB machine the skim file (7.2 GB) and
+the flipped files (7.2 GB) also crowd each other out of memory. The
+default runs here were slower than earlier in the day (121 to 122 s) for
+the same reason, alternating with runs that read the flipped files.
+Building the flipped files takes about 30 s on full MTC, once per skim
+cache.
+
+**So.** The results are always exactly the default's.
+- **It helps** steps that read most of a period's skims for their pairs:
+  mode choice and scheduling.
+- **It hurts** steps that read about half: location logsums.
+- **SANDAG one-zone:** its skims are so small that it changes little.
+- **Not the default.** Whether it pays where the skims don't fit in
+  memory, SANDAG at full scale (`probes/sandag_full`: 7 times faster in
+  memory for trip mode choice's reads), needs SANDAG's model to run.
+
 ## Reproducing
 
 ```bash
