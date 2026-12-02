@@ -20,6 +20,12 @@ Alternatives, all giving exactly the same values:
   budget (1 GB). Meant for skim files several times bigger than memory
   (SANDAG at full scale, ``probes/sandag_full``), where a memory map reads
   scattered pages from disk.
+* ``flipped``: read from flipped files (``skim_flipped.py``), where each zone
+  pair's skims of a time period sit side by side. When a batch asks for a
+  second skim of a period for the same zone pairs, all of that period's
+  skims are read for those pairs at once, and the batch's later skims come
+  from what was read (``probes/skim_layout``). The first skim, and batches
+  too big to hold, are looked up as with ``memory_map``.
 
 The time this takes is part of the step's time.
 """
@@ -27,6 +33,7 @@ The time this takes is part of the step's time.
 from __future__ import annotations
 
 import mmap
+import weakref
 from collections import OrderedDict
 from collections.abc import Iterable
 
@@ -179,3 +186,92 @@ class WholeSkims:
                       "up to 1 GB (for skim files bigger than memory)")
 def whole(store, names: Iterable[str]):
     return WholeSkims(store, names)
+
+
+class FlippedSkims:
+    """
+    The skim cache, plus ``values_at(name, pairs)`` from its flipped files.
+    For each set of zone pairs (``skims.ZonePairs``, shared by a batch's
+    lookups) and time period, the second skim asked for reads every skim of
+    the period for those pairs at once; later skims are columns of that.
+    ``values_at`` gives None where the caller should look up as usual: the
+    first skim of a period for a set of pairs; a period of which the step
+    declares fewer than ``MIN_DECLARED`` skims (a few skims are looked up
+    faster one by one); pairs covering more than ``DENSE_SHARE`` of all
+    zone pairs (e.g. every chooser with every zone: the skim file's own
+    layout suits them); a block bigger than ``BLOCK_BYTES``; or one read
+    twice already (kept blocks went over ``KEEP_BYTES``). The flipped files
+    are built and opened when first needed.
+    """
+
+    BLOCK_BYTES = 1 << 30  # biggest block read for one set of pairs
+    KEEP_BYTES = 2 << 30  # blocks kept, the most recently used
+    MIN_DECLARED = 8
+    DENSE_SHARE = 1 / 8
+
+    def __init__(self, store, names: Iterable[str]):
+        from .skim_flipped import group_of
+
+        self._store = store
+        self._group_of = group_of
+        declared: dict[str, int] = {}
+        for name in names:
+            declared[group_of(name)] = declared.get(group_of(name), 0) + 1
+        self._declared = declared
+        self._groups = None  # opened (and built, if need be) when first needed
+        self._asked: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # pairs -> {group: [asked, read]}
+        self._blocks: OrderedDict = OrderedDict()  # (id(pairs), group) -> (weak ref to pairs, block)
+        self._bytes = 0
+        self.blocks_read = 0  # (for measuring)
+
+    def values_at(self, name: str, pairs) -> np.ndarray | None:
+        group = self._group_of(name)
+        if self._declared.get(group, 0) < self.MIN_DECLARED:
+            return None
+        zones = self._store.shape[1]
+        if len(pairs) > self.DENSE_SHARE * zones * zones:
+            return None
+        if self._groups is None:
+            from .skim_flipped import flipped_groups
+
+            self._groups = flipped_groups(self._store)
+        flipped = self._groups.get(group)
+        if flipped is None or name not in flipped.col:
+            return None
+        key = (id(pairs), group)
+        held = self._blocks.get(key)
+        if held is not None and held[0]() is pairs:
+            self._blocks.move_to_end(key)
+            return np.ascontiguousarray(held[1][:, flipped.col[name]])
+        counts = self._asked.setdefault(pairs, {}).setdefault(group, [0, 0])
+        counts[0] += 1
+        size = len(pairs) * flipped.k * flipped.itemsize
+        if counts[0] < 2 or counts[1] >= 2 or size > self.BLOCK_BYTES:
+            return None
+        block = flipped.gather(pairs)
+        counts[1] += 1
+        self.blocks_read += 1
+        if held is not None:  # a dead pairs object's block under a reused id
+            self._bytes -= held[1].nbytes
+        self._blocks[key] = (weakref.ref(pairs), block)
+        self._bytes += block.nbytes
+        while self._bytes > self.KEEP_BYTES and len(self._blocks) > 1:
+            _, (_, old) = self._blocks.popitem(last=False)
+            self._bytes -= old.nbytes
+        return np.ascontiguousarray(block[:, flipped.col[name]])
+
+    def __getitem__(self, name: str) -> np.ndarray:
+        return self._store[name]
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._store
+
+    def __getattr__(self, attr):
+        return getattr(self._store, attr)
+
+
+@register("skim_access", "flipped", agreement="exact",
+          description="read a period's skims for a batch's zone pairs at once, from flipped files "
+                      "(each zone pair's skims side by side), built next to the skim cache when first needed")
+def flipped(store, names: Iterable[str]):
+    return FlippedSkims(store, names)

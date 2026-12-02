@@ -26,7 +26,7 @@ nothing is significantly slower.
 | Seam | Job | Reference | Alternatives so far |
 |---|---|---|---|
 | `lookup` | values of a column at given rows (joins between tables) | `numpy` | |
-| `skim_access` | how a step holds the skims it reads | `memory_map` | `prefault`, `in_memory`, `whole` ([skim_experiments.md](skim_experiments.md)) |
+| `skim_access` | how a step holds the skims it reads | `memory_map` | `prefault`, `in_memory`, `whole`, `flipped` ([skim_experiments.md](skim_experiments.md)) |
 | `skim_reuse` | whether a model's formulas share the skim values they read | `as_written`: every lookup as the formulas are written | `once`: each skim named more than once looked up once per batch, shared until its last use ([skim_experiments.md](skim_experiments.md)) |
 | `skim_lookup` | skim values for origin/destination zones | `flat_take`: a one-dimensional gather, positions shared by a step's skims (the default since the skim experiment) | `index_2d` (two-dimensional indexing, the default before) |
 | `sample_columns` | which of the choosers' columns trip destination's sampling copies out to every zone | `spec_reads`: only the columns the sample spec reads, as 1.x's `drop_unused_columns` (the default since the trip destination measurement) | `all_columns`: every column the stops carry (the default before; the same results) |

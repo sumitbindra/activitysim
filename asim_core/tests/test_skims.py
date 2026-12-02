@@ -363,13 +363,66 @@ def test_skim_access_and_lookup_options_give_the_same_values(tmp_path):
     o, d = rng.integers(0, 40, 5000), rng.integers(0, 40, 5000)
     names = ["S1__AM", "S3__MD", "S4__AM"]
     ref = {n: store[n][o, d] for n in names}
-    for access in ("memory_map", "prefault", "in_memory", "whole"):
+    for access in ("memory_map", "prefault", "in_memory", "whole", "flipped"):
         for lookup in ("index_2d", "flat_take"):
             e = Engine({"skim_access": access, "skim_lookup": lookup})
             held = e.skim_access(store, names)
             for n in names:
                 assert np.array_equal(e.skim_lookup(held[n], o, d), ref[n]), (access, lookup, n)
             assert np.array_equal(held.positions(np.arange(5)), store.positions(np.arange(5)))
+
+
+def test_flipped_skims_give_the_same_values_and_are_built_once(tmp_path, monkeypatch):
+    """'flipped': a period's skims for a set of zone pairs read at once at the second skim asked for;
+    the values are the skim cache's, bit for bit, both ways round, for subsets and skims without a period;
+    the flipped files are built once, next to the cache, and reused."""
+    from asim_core.skim_access import FlippedSkims
+    from asim_core.skims import ZonePairs
+
+    rng = np.random.default_rng(3)
+    mats = {f"S{k}__{p}": rng.random((30, 30)).astype(np.float32) for k in range(4) for p in ("AM", "MD")}
+    mats["DIST"] = rng.random((30, 30)).astype(np.float32)
+    write_omx(tmp_path / "s.omx", mats)
+    store = import_omx(tmp_path / "s.omx", tmp_path / "cache")
+    monkeypatch.setattr(FlippedSkims, "MIN_DECLARED", 1)  # small test data: every request may use blocks
+    monkeypatch.setattr(FlippedSkims, "DENSE_SHARE", 1.0)
+    held = FlippedSkims(store, list(mats))
+    assert not (store.path / "flipped").exists()  # built when first needed
+    o, d = rng.integers(0, 30, 500), rng.integers(0, 30, 500)
+    pairs = ZonePairs(o, d, 30)
+    sub = pairs.subset(("period", "AM"), np.arange(0, 500, 3))
+    held.values_at("S0__MD", pairs)
+    built = {f.name: f.stat().st_mtime_ns for f in (store.path / "flipped").glob("*.npy")}
+    assert sorted(built) == ["AM.npy", "MD.npy", "_no_period.npy"]
+    for zp in (pairs, pairs.reversed(), sub):
+        assert held.values_at("S0__AM", zp) is None  # the first skim: looked up as usual
+        for name in ["S1__AM", "S2__AM", "S0__AM", "S3__AM"]:
+            got = held.values_at(name, zp)
+            assert got.flags.c_contiguous and got.dtype == np.float32
+            assert np.array_equal(got, store[name][zp.orig, zp.dest]), name
+    assert held.values_at("DIST", pairs) is None
+    assert np.array_equal(held.values_at("DIST", pairs), store["DIST"][o, d])
+    assert held.values_at("NOT_A_SKIM", pairs) is None
+    assert held.blocks_read == 4
+    # a period the step declares few skims of, or pairs covering most zone pairs: looked up as usual
+    monkeypatch.setattr(FlippedSkims, "MIN_DECLARED", 3)
+    few = FlippedSkims(store, ["S0__AM", "S1__AM", "S0__MD", "S1__MD", "S2__MD"])
+    assert few.values_at("S0__AM", pairs) is None and few.values_at("S1__AM", pairs) is None
+    assert few.values_at("S0__MD", pairs) is None and few.values_at("S1__MD", pairs) is not None
+    monkeypatch.setattr(FlippedSkims, "MIN_DECLARED", 1)
+    monkeypatch.setattr(FlippedSkims, "DENSE_SHARE", 0.25)
+    dense = FlippedSkims(store, list(mats))
+    assert dense.values_at("S0__MD", pairs) is None and dense.values_at("S1__MD", pairs) is None  # 500 > 225
+    monkeypatch.setattr(FlippedSkims, "DENSE_SHARE", 1.0)
+    # too big a block: looked up as usual
+    small = FlippedSkims(store, list(mats))
+    small.BLOCK_BYTES = 100
+    assert small.values_at("S1__MD", pairs) is None and small.values_at("S2__MD", pairs) is None
+    # the files are reused, not rebuilt
+    again = FlippedSkims(store, list(mats))
+    again.values_at("S0__AM", pairs)
+    again.values_at("S1__AM", pairs)
+    assert {f.name: f.stat().st_mtime_ns for f in (store.path / "flipped").glob("*.npy")} == built
 
 
 def test_whole_skims_keep_the_most_recently_used_within_their_budget(tmp_path):
