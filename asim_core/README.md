@@ -16,7 +16,7 @@ picked by a setting and tested with the experiment harness. Speed-ups come
 from those experiments. Sharrow is not used; 1.x with sharrow is only a
 baseline in the reports.
 
-Status: forty components are ported and match 1.x exactly:
+Status: 57 components are ported and match 1.x exactly:
 `initialize_landuse` and `initialize_households` (reading, household
 sampling, annotations, size tables), `compute_accessibility` (with skims),
 `school_location` and `workplace_location` (sampling, logsums, annotations
@@ -54,11 +54,18 @@ sharrow (after sharrow's 34-minute compile), with less than half of either's
 memory ([docs/sandag.md](docs/sandag.md)); since trip scheduling's rewrite
 (about 1 s instead of 15 to 18 s, the same departures), 5.4 to 5.7 times
 and about 3 times ([docs/experiments.md](docs/experiments.md)).
+**SANDAG's two-zone model** (ABM3: 874 MAZs in 385 TAZs, 52 steps, 17 of
+them steps the other examples don't have: disaggregate accessibility,
+vehicles, external travel, school escorting, joint tour frequency and
+composition, parking location) runs from the input files and matches 1.x
+exactly: every step, 1,977 columns and all 39 output files, its steps 8.3
+times faster than 1.x's ([docs/sandag_two_zone.md](docs/sandag_two_zone.md)).
 Every other step can be
 **replayed** from a 1.x run, so the model runs end to end today. Results: [docs/milestone1.md](docs/milestone1.md),
 [docs/block1.md](docs/block1.md), [docs/block2.md](docs/block2.md), [docs/block3.md](docs/block3.md),
 [docs/skims_and_accessibility.md](docs/skims_and_accessibility.md),
 [docs/mwcog.md](docs/mwcog.md), [docs/arc.md](docs/arc.md),
+[docs/sandag.md](docs/sandag.md), [docs/sandag_two_zone.md](docs/sandag_two_zone.md),
 [docs/tour_mode_choice.md](docs/tour_mode_choice.md),
 [docs/non_mandatory_scheduling.md](docs/non_mandatory_scheduling.md),
 [docs/mandatory_scheduling.md](docs/mandatory_scheduling.md),
@@ -129,6 +136,7 @@ written so they can be reported to the ActivitySim project:
 | `src/asim_core/profiler.py` | Per-step runtime and peak memory, standard library only. |
 | `src/asim_core/seams.py` | The swappable pieces: registry, reference implementations, and `Engine`, which picks an implementation per piece. |
 | `src/asim_core/skims.py` | Skims: OMX files imported into a memory-mapped cache shared by every process, following 1.x's `network_los.yaml` settings; reused only while the OMX files are unchanged. |
+| `src/asim_core/two_zone.py` | Two-zone skims: lookups by MAZ (TAZ skims through each MAZ's TAZ, the MAZ-to-MAZ walk and bike tables), as 1.x's `MazSkimDict`. |
 | `src/asim_core/lookups.py` | Reference implementations of table and skim lookups. |
 | `src/asim_core/timetable.py` | Each person's day as time periods (1.x's `person_windows`): which departure-return options still fit, booking a tour, and the functions scheduling formulas call. |
 | `src/asim_core/random.py` | Random numbers. Reference: 1.x's per-row streams, reproduced exactly. Alternative: `counter`. |
@@ -277,10 +285,9 @@ written (`components/free_parking.py`).
 
 ## Not supported yet
 
-Park-and-ride, shadow pricing (workplace and school location), CDAP's
-joint tour option, school escorting, `override_hh_ids`, annotations
-of tours and trips, Parquet skim files, two- and
-three-zone systems (MAZ, TAP), starting a run from asim_core's own saved
+Park-and-ride, shadow pricing (workplace and school location),
+`override_hh_ids`, annotations of tours and trips outside mode choice,
+Parquet skim files, three-zone systems (TAP), starting a run from asim_core's own saved
 state, a command-line `run` for agency model loops, estimation, and
 peak-memory measurement on macOS. The loader names any unsupported setting
 it finds instead of running a partial model.
