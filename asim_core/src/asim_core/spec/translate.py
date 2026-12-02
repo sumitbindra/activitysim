@@ -573,6 +573,12 @@ class _Translator:
                 return f"v[{node.value.id!r}].col({node.attr!r})"
             if node.attr == "values":  # a column's values as an array (pandas' .values)
                 return f"np.asarray({self.visit(node.value)})"
+            # a column of some rows of a table: persons[persons.school_zone_id > 0].school_zone_id
+            if isinstance(node.value, ast.Subscript):
+                view = self.view_expr(node.value)
+                if view is not None:
+                    self.view_column(node, view[1], node.attr)
+                    return f"{view[0]}.col({node.attr!r})"
             self.fail(node, "unsupported attribute")
 
         if isinstance(node, ast.Subscript):
@@ -589,6 +595,11 @@ class _Translator:
                 self.fail(node, "df[...] needs a column name or a condition on the rows")
             if isinstance(node.value, ast.Name) and node.value.id in self.skim_accessors:
                 return self.skim(node)
+            # V.column.mode()[0]: the column's most common value (the smallest of equally common ones)
+            m = node.value
+            if (isinstance(m, ast.Call) and isinstance(m.func, ast.Attribute) and m.func.attr == "mode"
+                    and not m.args and not m.keywords and self.fold(node.slice) == 0):
+                return f"_mode_first({self.visit(m.func.value)})"
             # X.str.split('_').str[0]: a piece of each text (pandas)
             split = node.value
             if (isinstance(split, ast.Attribute) and split.attr == "str" and isinstance(split.value, ast.Call)
@@ -1408,6 +1419,19 @@ class _Translator:
             if not isinstance(col, str):
                 self.fail(node, "groupby() needs a column name in quotes")
             return f"_series_reindex(_group_size({self.column(col)}), {self.visit(node.args[1])})"
+        # reindex(T[mask].set_index('key').column, ids): a column of some rows of a table, looked up by
+        # another of its columns (pandas: an error if two of those rows have the same key)
+        if (isinstance(first, (ast.Attribute, ast.Subscript)) and isinstance(first.value, ast.Call)
+                and isinstance(first.value.func, ast.Attribute) and first.value.func.attr == "set_index"
+                and len(first.value.args) == 1 and not first.value.keywords):
+            view = self.view_expr(first.value.func.value)
+            key = self.fold(first.value.args[0])
+            col = first.attr if isinstance(first, ast.Attribute) else self.fold(first.slice)
+            if view is not None and isinstance(key, str) and isinstance(col, str):
+                code, prov = view
+                for c in (key, col):
+                    self.view_column(first, prov, c)
+                return f"_keyed_reindex({code}.col({col!r}), {code}.col({key!r}), {self.visit(node.args[1])})"
         agg = self.group_agg(first)  # reindex(T.groupby('key')['column'].mean(), ids)
         if agg is not None:
             table, key, col, how = agg
@@ -1917,6 +1941,16 @@ class _DfView:
         return pd.Series(k).groupby(k).size()
 
 
+def _keyed_reindex(values, keys, ids):
+    """pandas' Series(values, index=keys).reindex(ids): each ID's value (missing if no row has it)."""
+    return pd.Series(np.asarray(values), index=np.asarray(keys)).reindex(np.asarray(ids)).to_numpy()
+
+
+def _mode_first(values):
+    """pandas' Series.mode()[0]: the most common value (the smallest of equally common ones)."""
+    return pd.Series(np.asarray(values)).mode()[0]
+
+
 def _group_shift(values, keys, periods):
     """pandas' df.groupby(keys)[column].shift(periods): each row, the value that many rows before it among
     the rows with its key (missing where there is none)."""
@@ -2028,7 +2062,8 @@ RUNTIME_NAMESPACE = {"np": np, "_clip": _clip, "_fillna": _fillna, "_map": _map,
                      "_reindex_i": _reindex_i, "_DfView": _DfView, "_isnull": _isnull, "_get_cols": _get_cols,
                      "_as_str": _as_str, "_astype_str": _astype_str, "_str_contains": _str_contains, "_str_len": _str_len, "_str_split_part": _str_split_part, "_textop": _textop,
                      "_replace": _replace,
-                     "_group_size": _group_size, "pd": pd, "_group_transform": _group_transform, "_group_shift": _group_shift, "_apply": _apply, "_period_label": _period_label}
+                     "_group_size": _group_size, "pd": pd, "_group_transform": _group_transform, "_group_shift": _group_shift,
+                     "_keyed_reindex": _keyed_reindex, "_mode_first": _mode_first, "_apply": _apply, "_period_label": _period_label}
 
 
 def build_function(name: str, items: list[tuple[str, Translated]], doc: str = "") -> str:

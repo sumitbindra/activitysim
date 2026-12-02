@@ -485,7 +485,7 @@ def sandag2_skims():
                                   "transponder_ownership", "adjust_auto_operating_cost", "vehicle_type_choice",
                                   "vehicle_allocation", "trip_scheduling", "joint_tour_frequency_composition",
                                   "external_workplace_location", "external_non_mandatory_destination",
-                                  "parking_location"])
+                                  "parking_location", "school_escorting"])
 def test_sandag_two_zone_steps_match_1x_exactly(step, tmp_path, sandag2_skims):
     """SANDAG's ABM3 example (two zones, its own steps): each step from 1.x's saved state before it."""
     from asim_core import components

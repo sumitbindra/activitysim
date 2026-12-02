@@ -20,6 +20,7 @@ from .mandatory_tour_frequency import mandatory_tour_frequency
 from .non_mandatory_tour_frequency import non_mandatory_tour_frequency
 from .location_choice import external_workplace_location, school_location, workplace_location
 from .parking_location import parking_location
+from .school_escorting import school_escorting
 from .simple_choice import ChooserView, simple_choice_component
 from .stop_frequency import stop_frequency
 from .telecommute_frequency import telecommute_frequency
@@ -55,5 +56,5 @@ __all__ = ["adjust_auto_operating_cost", "av_ownership", "transponder_ownership"
            "joint_tour_participation", "joint_tour_scheduling",
            "mandatory_tour_frequency",
            "mandatory_tour_scheduling", "non_mandatory_tour_destination", "non_mandatory_tour_frequency", "non_mandatory_tour_scheduling",
-           "parking_location", "school_location", "stop_frequency", "tour_mode_choice", "trip_departure_choice", "trip_destination", "trip_mode_choice", "trip_purpose", "trip_purpose_and_destination", "trip_scheduling", "trip_scheduling_choice", "workplace_location",
+           "parking_location", "school_escorting", "school_location", "stop_frequency", "tour_mode_choice", "trip_departure_choice", "trip_destination", "trip_mode_choice", "trip_purpose", "trip_purpose_and_destination", "trip_scheduling", "trip_scheduling_choice", "workplace_location",
            "telecommute_frequency", "telecommute_status", "transit_pass_ownership", "transit_pass_subsidy", "vehicle_allocation", "vehicle_type_choice", "work_from_home"]
