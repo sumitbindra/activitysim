@@ -162,6 +162,40 @@ If the best estimate for trip mode choice is under 45 minutes, it then
 times that whole step for real. The report also gives the disk's own speed
 (the whole file read in order) and how low the memory available got.
 
+## What's inside the skims: `skim_contents.py`
+
+Reads the skim file `probe.py` built and reports:
+
+- which skims are exact copies of others, and what their names differ in:
+  time period, vehicle class, value-of-time class, toll choice, transit
+  access or service, or a different measure. Each kind of copy should have
+  a reason, or it is a red flag;
+- how many values are zero;
+- how small the skims become without losing anything: copies stored once,
+  then compressed (zstd and lz4, from PyArrow), and how fast they
+  decompress.
+
+It does this for every skim, and for the 215 skims SANDAG's resident model
+reads (`model_skims.txt`).
+
+```bash
+python probes/sandag_full/skim_contents.py
+```
+
+`--work` points to another work folder. It writes `skim_contents.md`
+(paste it back), `duplicates.csv` (every group of copies) and
+`skim_contents.json`. It reads the 172 GB file once, with 8 threads.
+
+On the example's small data (385 zones, a cropped region), of the 1,069
+matrices the model reads:
+
+- 84 are all zeros (services that don't reach the cropped area);
+- the rest of the copies are the same measure across transit access modes
+  (in-vehicle times after park-and-ride, kiss-and-ride or TNC access),
+  vehicle classes, toll choices or periods;
+- for local bus, total in-vehicle time equals bus in-vehicle time;
+- with copies stored once and zstd, 0.6 GB becomes 0.1 GB.
+
 ## What it doesn't tell
 
 - **The model's own computing.** Only skim reads are timed.
