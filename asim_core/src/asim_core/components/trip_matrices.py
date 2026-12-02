@@ -14,9 +14,20 @@ same floating-point results). Tables with the same name in one file are
 added up. Each file gets one zone mapping: the land use's original zone
 IDs if it has them (``_original_zone_id``), else its zone IDs.
 
-Not supported yet (reported before the run): ``SAVE_TRIPS_TABLE`` (the
-annotated trips written back), parking location choice's parking zones,
-two- and three-zone systems.
+Two-zone models (1.x: "maz trips written to taz matrices"): the matrices are
+by TAZ, the TAZs in the order they first appear in the land use (by MAZ);
+a table's trips are taken from their MAZs to their TAZs unless all of its
+zones already are TAZ IDs (1.x's test, kept as it is).
+
+With parking location choice in the model list, auto trips that parked
+elsewhere count from and to where the car is parked (1.x: the trip's
+``parking_zone``, and the tour's previous trip's for its origin).
+
+``SAVE_TRIPS_TABLE``: the trips keep the preprocessor's results, the trip
+period, the expansion weight and (with parking) ``origin_parking_zone`` and,
+two-zone, ``otaz``/``dtaz`` (the trips' TAZs), as 1.x's table has them.
+
+Not supported yet (reported before the run): three-zone systems.
 """
 
 from __future__ import annotations
@@ -32,6 +43,7 @@ from ..omx import OmxWriter, write_omx
 from ..spec.legacy import load_global_constants, load_top_settings, read_settings
 from ..spec.translate import INDEX
 from ..skims import time_periods_from_settings
+from . import annotate
 from .annotate import _update, load_preprocessor
 from .runtime import TableLookup, plain
 from .tour_mode_choice import SkimLookup
@@ -48,16 +60,18 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
     configs_dirs = [Path(d) for d in configs_dirs]
     settings = read_settings(configs_dirs, settings_file)
     top = load_top_settings(configs_dirs)
-    unsupported = []
-    if settings.get("SAVE_TRIPS_TABLE"):
-        unsupported.append("SAVE_TRIPS_TABLE (the annotated trips written back)")
-    if "parking_location" in (top.get("models") or []):
-        unsupported.append("parking location choice's parking zones")
     los = read_settings(configs_dirs, "network_los.yaml")
-    if int(los.get("zone_system", 1)) != 1:
-        unsupported.append("two- and three-zone systems")
-    if unsupported:
-        raise NotImplementedError(f"{settings_file}: not supported yet: {', '.join(unsupported)}")
+    zone_system = int(los.get("zone_system", 1))
+    if zone_system not in (1, 2):
+        raise NotImplementedError(f"{settings_file}: not supported yet: three-zone systems")
+    two_zone = zone_system == 2
+    save_trips = bool(settings.get("SAVE_TRIPS_TABLE"))
+    parking = None  # (the trips' parking zone column, the auto modes)
+    if "parking_location" in (top.get("models") or []):
+        ps = read_settings(configs_dirs, "parking_location_choice.yaml")
+        if not ps.get("AUTO_MODES"):
+            raise ValueError("parking_location_choice.yaml: needs AUTO_MODES")
+        parking = (str(ps.get("ALT_DEST_COL_NAME", "parking_zone")), list(ps["AUTO_MODES"]))
     weight_col = settings.get("HH_EXPANSION_WEIGHT_COL", "sample_rate")
     matrices = []  # (file name, [(name, data field, origin column, destination column)])
     for m in settings.get("MATRICES") or []:
@@ -102,9 +116,21 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
                         needs["trips"].add(PERIOD)
             for t, c in bound.tables_used():
                 needs.setdefault(t, set()).add(c)
+        if save_trips and add_period:  # 1.x always adds it, and saves it
+            needs["trips"].add(PERIOD)
         if add_period and PERIOD in needs["trips"]:
             needs["trips"].discard(PERIOD)
             needs["trips"].add("depart")
+        if parking is not None:
+            if parking[0] not in trip_cols:  # 1.x fails then
+                raise MissingInputError(f"trips lack '{parking[0]}' (parking location choice's ALT_DEST_COL_NAME)")
+            needs["trips"] |= {parking[0], "tour_id", "trip_mode", "origin", "destination"}
+        if two_zone:
+            if "TAZ" not in available["land_use"]:
+                raise MissingInputError("land_use lacks TAZ (two-zone: each MAZ's TAZ)")
+            needs["land_use"].add("TAZ")
+            if "_original_TAZ" in available.get("land_use_taz", set()):
+                raise NotImplementedError(f"{STEP}: land_use_taz's _original_TAZ is not supported yet")
         missing = []
         for _, tables in matrices:
             for name, field, o, d in tables:
@@ -129,7 +155,18 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
         needs["land_use"] |= {c for c in available["land_use"] if c.startswith("_original_")}
         resolved.update(bound=bound, missing=missing, made=made, skipped=skipped,
                         add_period=add_period and "depart" in needs["trips"])
+        saved: list[str] = []
+        if save_trips:  # 1.x's order: the period, the preprocessor's results, the weight, the parking zones
+            saved = ([PERIOD] if add_period else []) + (list(bound.targets) if bound is not None else [])
+            saved += [weight_col] if weight_col not in saved else []
+            if parking is not None:
+                saved += ["origin_parking_zone"] + (["otaz", "dtaz"] if two_zone else [])
+        resolved["saved"] = saved
+        resolved["trip_cols"] = trip_cols
         return {t: sorted(c) for t, c in needs.items()}
+
+    def resolve_provides(available):
+        return {"trips": list(resolved["saved"])} if resolved["saved"] else {}
 
     def annotated_trips(ctx: StepContext, ids: np.ndarray) -> dict:
         """The trips' columns and the preprocessor's results (its working arrays freed on return)."""
@@ -160,7 +197,24 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
         # matrix reads; the rest (other trip columns, the preprocessor's other results) are freed here
         keep = {c for _, tables in matrices for _, field, o, d in tables for c in (field, o, d)}
         keep |= {weight_col, "household_id"}
-        trips = ctx.engine.trip_matrix_table(annotated_trips(ctx, ids), ids, keep)
+        cols = annotated_trips(ctx, ids)
+        out: dict = {}
+        if resolved["saved"]:  # as 1.x's assign_in_place leaves them (text as categories, ...)
+            for c in resolved["saved"]:
+                if c in cols and c not in (PERIOD, weight_col):
+                    old = ctx.column("trips", c) if c in resolved["trip_cols"] else None
+                    out[c] = annotate._assigned(old, np.asarray(cols[c]) if np.ndim(cols[c])
+                                                else np.full(len(ids), cols[c]))
+                elif c == PERIOD:
+                    out[c] = np.asarray(cols[c])
+        true_od = None
+        if parking is not None:  # matrices from and to where the car is parked (1.x)
+            true_od = (np.asarray(cols["origin"]), np.asarray(cols["destination"]))
+            out_pz, cols["origin"], cols["destination"] = parked_zones(ctx, cols, *parking)
+            if "origin_parking_zone" in resolved["saved"]:
+                out["origin_parking_zone"] = out_pz
+        trips = ctx.engine.trip_matrix_table(cols, ids, keep)
+        del cols
 
         if weight_col not in trips.columns:  # 1.x: trips_df.household_id.map(households[weight])
             weights = pd.Series(np.asarray(plain(ctx.column("households", weight_col))), index=ctx.ids("households"))
@@ -183,11 +237,20 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
                     kept_w = (1 / rates[rates != 0]).sum()
                     factor = kept_w / (kept_w + (1 / skipped[skipped != 0]).sum())
                 trips.set(weight_col, trips.get(weight_col) * factor)
+        if weight_col in resolved["saved"]:
+            if len(trips) != len(ids):
+                raise NotImplementedError(f"{STEP}: SAVE_TRIPS_TABLE with households of {weight_col} 0 "
+                                          f"(1.x saves only the other trips)")
+            out[weight_col] = trips.get(weight_col).to_numpy()
 
         zones = pd.Index(ctx.ids("land_use"))
         index_name = ctx.index_name("land_use")
         original = f"_original_{index_name}"
-        if original in ctx.declared("land_use"):
+        maz_taz = None
+        if two_zone:  # 1.x: TAZ matrices, the TAZs in the order the MAZs (by ID) give them
+            maz_taz = pd.Series(np.asarray(plain(ctx.column("land_use", "TAZ"))), index=zones)
+            labels = pd.Index(pd.unique(maz_taz.sort_index().to_numpy()), name="TAZ")
+        elif original in ctx.declared("land_use"):
             labels = pd.Series(np.asarray(plain(ctx.column("land_use", original))), index=zones, name=original)
         else:
             labels = pd.Index(zones, name=index_name)
@@ -195,32 +258,64 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
         for file_name, tables in matrices:
             if getattr(trips, "write_each_matrix", False):  # one matrix in memory at a time
                 with OmxWriter(ctx.output_path(file_name)) as w:
-                    for name, data in _each_matrix(trips, tables, labels, weight_col):
+                    for name, data in _each_matrix(trips, tables, labels, weight_col, maz_taz):
                         w.add_matrix(name, data)
                     for name, entries in mapping.items():
                         w.add_mapping(name, entries)
             else:  # 1.x: the file's matrices made, then written
-                write_omx(ctx.output_path(file_name), _matrices(trips, tables, labels, weight_col), mapping)
-        return {}
+                write_omx(ctx.output_path(file_name), _matrices(trips, tables, labels, weight_col, maz_taz),
+                          mapping)
+        if two_zone and "otaz" in resolved["saved"]:  # 1.x: the trips' TAZs, from their own zones
+            taz = pd.Series(np.asarray(plain(ctx.column("land_use", "TAZ"))), index=zones)
+            out["otaz"] = np.array(taz.reindex(true_od[0]).tolist())
+            out["dtaz"] = np.array(taz.reindex(true_od[1]).tolist())
+        return {"trips": {c: out[c] for c in resolved["saved"]}} if resolved["saved"] else {}
 
-    return Component(STEP, run, provides={}, resolve_needs=resolve_needs,
+    return Component(STEP, run, provides={}, resolve_needs=resolve_needs, resolve_provides=resolve_provides,
                      description=f"trip matrices: {len(matrices)} OMX files, "
                                  f"{sum(len(t) for _, t in matrices)} tables")
 
 
-def _each_matrix(trips, tables, labels, weight_col: str):
+def parked_zones(ctx, cols, column: str, auto_modes):
+    """
+    1.x with parking location choice: (origin_parking_zone, origins, destinations) for the matrices.
+    A trip whose car is parked elsewhere (its parking zone > 0) ends there; an auto trip after a trip of
+    the same tour starts where that trip parked.
+    """
+    zone = pd.Series(np.asarray(plain(cols[column])))
+    tour = pd.Series(np.asarray(cols["tour_id"]))
+    auto = pd.Series(np.asarray(plain(cols["trip_mode"]), dtype=object)).isin(auto_modes)
+    if not auto.any():
+        ctx.warn(f"parking location choice is in the model list, but no trip has one of {auto_modes}")
+    origin_parking_zone = np.where((tour == tour.shift(1)) & auto, zone.shift(1), -1)
+    origin, destination = np.asarray(cols["origin"]), np.asarray(cols["destination"])
+    destination = np.where(zone.to_numpy() > 0, zone.to_numpy(), destination).astype(destination.dtype)
+    origin = np.where(origin_parking_zone > 0, origin_parking_zone, origin).astype(origin.dtype)
+    return origin_parking_zone, origin, destination
+
+
+def _to_taz(series: pd.Series, pos_index: pd.Index, maz_taz: pd.Series | None) -> pd.Series:
+    """1.x's to_domain_vals: zones kept if all are among the matrices' zones; else (two-zone) MAZs taken to
+    their TAZs, if any is a MAZ."""
+    if maz_taz is None or series.isin(pos_index).all():
+        return series
+    mapped = series.map(maz_taz)
+    return mapped if mapped.notna().any() else series
+
+
+def _each_matrix(trips, tables, labels, weight_col: str, maz_taz=None):
     """
     The file's matrices one at a time, in 1.x's order (its tables' names in order of first
     appearance), each the sum of its tables in their order: 1.x's matrices, value for value.
     """
     names = list(dict.fromkeys(name for name, *_ in tables))
     for name in names:
-        data = _matrices(trips, [t for t in tables if t[0] == name], labels, weight_col).get(name)
+        data = _matrices(trips, [t for t in tables if t[0] == name], labels, weight_col, maz_taz).get(name)
         if data is not None:  # 1.x writes a matrix only if some table added to it
             yield name, data
 
 
-def _matrices(trips, tables, labels, weight_col: str) -> dict[str, np.ndarray]:
+def _matrices(trips, tables, labels, weight_col: str, maz_taz=None) -> dict[str, np.ndarray]:
     """
     1.x's write_matrices for one file: each table summed by OD, weighted, added into its matrix.
     ``trips``: a trip_matrix_table (its ``frame`` gives a table's columns as a pandas table).
@@ -234,8 +329,8 @@ def _matrices(trips, tables, labels, weight_col: str) -> dict[str, np.ndarray]:
         if field not in columns or ocol not in columns or dcol not in columns:
             continue  # 1.x skips it (reported before the run)
         work = trips.frame([ocol, dcol, field], weight_col if weight_col and weight_col in columns else None)
-        work["_o"] = work[ocol]  # one zone system: trips' zones are the land use's zones
-        work["_d"] = work[dcol]
+        work["_o"] = _to_taz(work[ocol], pos_index, maz_taz)  # one-zone: the trips' zones as they are
+        work["_d"] = _to_taz(work[dcol], pos_index, maz_taz)
         work = work.dropna(subset=["_o", "_d"])
         if weight_col and weight_col in work.columns:
             grouped_sum = work.groupby(["_o", "_d"], sort=False)[field].sum()

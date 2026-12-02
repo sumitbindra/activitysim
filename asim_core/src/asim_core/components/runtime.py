@@ -184,12 +184,13 @@ class TableLookup:
         """
         return self.sum_values(table, key, plain(self._column(table, column)), keys)
 
-    def mean_values(self, table: str, key: str, column: str, keys):
-        """1.x's ``reindex(T.groupby(key)[column].mean(), keys)``: the column's mean over the table's rows
-        with each key (missing values skipped, as pandas does; missing for keys not in the table)."""
+    def agg_values(self, table: str, key: str, column: str, how: str, keys):
+        """1.x's ``reindex(T.groupby(key)[column].mean(), keys)`` (or max, min, sum): the column's mean
+        over the table's rows with each key (missing values skipped, as pandas does; missing for keys
+        not in the table)."""
         values = pd.Series(np.asarray(plain(self._column(table, column))))
         by = np.asarray(plain(self._column(table, key)))
-        return values.groupby(by).mean().reindex(np.asarray(keys)).to_numpy()
+        return values.groupby(by).agg(how).reindex(np.asarray(keys)).to_numpy()
 
     def sum_values(self, table: str, key: str, values, keys):
         """``sum_by`` for values worked out from the table's columns (one per row), e.g.

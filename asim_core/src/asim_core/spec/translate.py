@@ -72,7 +72,7 @@ class NotConstant(FormulaError):
 NP_FUNCTIONS = {
     "where", "minimum", "maximum", "clip", "isin",
     "log", "log1p", "log10", "log2", "exp", "sqrt", "abs", "floor", "ceil",
-    "sin", "cos", "absolute", "isnan", "isfinite", "isinf", "nan_to_num",
+    "sin", "cos", "absolute", "isnan", "isfinite", "isinf", "nan_to_num", "power",
 }
 NP_VALUES = {"inf", "nan", "pi"}  # np.inf, np.nan, np.pi
 ASTYPE_NAMES = {"int", "float", "bool"}  # .astype(int) etc.
@@ -330,8 +330,12 @@ class _Translator:
         count_functions: Mapping[str, str] | None = None,
         views: Mapping[str, str] | None = None,
         df_get_reads: bool = False,
+        text_logic: bool = False,
     ):
         self.formula = formula
+        # assignment formulas: &, | and + as pandas does them when a side is text (_textop); utility
+        # formulas keep NumPy's operators (their sides are numbers and booleans)
+        self.text_logic = text_logic
         # df.get('column', default) without the chooser's columns known: read the column (a model's
         # terms, translated when it loads; a chooser table without it stops the step's startup check)
         self.df_get_reads = df_get_reads
@@ -580,6 +584,17 @@ class _Translator:
                 self.fail(node, "df[...] needs a column name or a condition on the rows")
             if isinstance(node.value, ast.Name) and node.value.id in self.skim_accessors:
                 return self.skim(node)
+            # X.str.split('_').str[0]: a piece of each text (pandas)
+            split = node.value
+            if (isinstance(split, ast.Attribute) and split.attr == "str" and isinstance(split.value, ast.Call)
+                    and isinstance(split.value.func, ast.Attribute) and split.value.func.attr == "split"
+                    and isinstance(split.value.func.value, ast.Attribute) and split.value.func.value.attr == "str"):
+                sep = self.fold(split.value.args[0]) if len(split.value.args) == 1 and not split.value.keywords \
+                    else None
+                k = self.fold(node.slice)
+                if not isinstance(sep, str) or not isinstance(k, int):
+                    self.fail(node, "str.split('sep').str[k] takes a text in quotes and a whole number")
+                return f"_str_split_part({self.visit(split.value.func.value.value)}, {sep!r}, {k})"
             if (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
                     and isinstance(node.value.func.value, ast.Name) and node.value.func.value.id == "rng"
                     and node.value.func.attr == "random_for_df"):
@@ -623,6 +638,8 @@ class _Translator:
             op = _BINOPS.get(type(node.op))
             if op is None:
                 self.fail(node, "unsupported operator")
+            if self.text_logic and isinstance(node.op, (ast.BitAnd, ast.BitOr, ast.Add)):
+                return f"_textop({self.visit(node.left)}, {self.visit(node.right)}, {op!r})"
             return f"({self.visit(node.left)} {op} {self.visit(node.right)})"
 
         if isinstance(node, ast.UnaryOp):
@@ -839,12 +856,12 @@ class _Translator:
             return self.skim_method(node, func.value.id, func.attr)
         # T.column.groupby(T.key).sum().reindex(ids): a sum over another table's rows per ID
         if isinstance(func, ast.Attribute) and func.attr == "reindex":
-            mean = self.group_mean(func.value)  # T.groupby('key').column.mean().reindex(ids)
-            if mean is not None:
+            agg = self.group_agg(func.value)  # T.groupby('key').column.mean().reindex(ids), .agg('max') ...
+            if agg is not None:
                 if len(node.args) != 1 or node.keywords:
                     self.fail(node, "reindex() takes the IDs to look up")
-                table, key, col = mean
-                return f"t.mean_values({table!r}, {key!r}, {col!r}, {self.visit(node.args[0])})"
+                table, key, col, how = agg
+                return f"t.agg_values({table!r}, {key!r}, {col!r}, {how!r}, {self.visit(node.args[0])})"
             grouped = self.group_sum(func.value)
             if grouped is not None:
                 if len(node.args) != 1 or node.keywords:
@@ -950,6 +967,10 @@ class _Translator:
                         and f.value.id == "np" and f.attr in NP_FUNCTIONS):
                     self.fail(node, f"apply() supports np.<function> from {sorted(NP_FUNCTIONS)}")
                 return f"np.{f.attr}({target})"
+            if method == "replace":
+                if len(node.args) != 2 or kw:
+                    self.fail(node, "replace() takes the value to replace and its replacement")
+                return f"_replace({target}, {self.visit(node.args[0])}, {self.visit(node.args[1])})"
             if method == "shift":
                 periods = self.fold(node.args[0]) if node.args else kw.get("periods") and self.fold(kw["periods"])
                 if not isinstance(periods, int) or (node.args and kw) or len(node.args) > 1:
@@ -1361,10 +1382,10 @@ class _Translator:
             if not isinstance(col, str):
                 self.fail(node, "groupby() needs a column name in quotes")
             return f"_series_reindex(_group_size({self.column(col)}), {self.visit(node.args[1])})"
-        mean = self.group_mean(first)
-        if mean is not None:
-            table, key, col = mean
-            return f"t.mean_values({table!r}, {key!r}, {col!r}, {self.visit(node.args[1])})"
+        agg = self.group_agg(first)  # reindex(T.groupby('key')['column'].mean(), ids)
+        if agg is not None:
+            table, key, col, how = agg
+            return f"t.agg_values({table!r}, {key!r}, {col!r}, {how!r}, {self.visit(node.args[1])})"
         tables = {n.id for n in ast.walk(node.args[0])
                   if isinstance(n, ast.Name) and n.id in self.table_columns}
         if len(tables) != 1:
@@ -1379,12 +1400,21 @@ class _Translator:
         finally:
             self._lookup = None
 
-    def group_mean(self, node: ast.AST) -> tuple[str, str, str] | None:
-        """T.groupby('key')['column'].mean() or T.groupby('key').column.mean(): (T, key, column), or None
-        for another expression."""
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "mean"
-                and not node.args and not node.keywords
+    GROUP_AGGS = ("mean", "max", "min", "sum")
+
+    def group_agg(self, node: ast.AST) -> tuple[str, str, str, str] | None:
+        """T.groupby('key')['column'].mean() (or T.groupby('key').column.mean(); also max, min, sum, and
+        .agg('max') ...): (T, key, column, how), or None for another expression."""
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, (ast.Subscript, ast.Attribute))):
+            return None
+        if node.func.attr in self.GROUP_AGGS and not node.args and not node.keywords:
+            how = node.func.attr
+        elif node.func.attr == "agg" and len(node.args) == 1 and not node.keywords:
+            how = self.fold(node.args[0])
+            if how not in self.GROUP_AGGS:
+                return None
+        else:
             return None
         g = node.func.value.value
         if not (isinstance(g, ast.Call) and isinstance(g.func, ast.Attribute) and g.func.attr == "groupby"
@@ -1395,14 +1425,14 @@ class _Translator:
         col = self.fold(picked.slice) if isinstance(picked, ast.Subscript) else picked.attr
         table, key = g.func.value.id, self.fold(g.args[0])
         if not (isinstance(key, str) and isinstance(col, str)):
-            self.fail(node, "groupby('column')['column'].mean() needs column names in quotes")
+            self.fail(node, f"groupby('column')['column'].{how}() needs column names in quotes")
         if self.table_columns[table] is None:
             raise NeedsColumns(f"formula {self.formula!r}: needs the columns of table '{table}'")
         for c in (key, col):
             if c not in self.table_columns[table]:
                 self.fail(node, f"table '{table}' has no column '{c}'")
             self.tables.add((table, c))
-        return table, key, col
+        return table, key, col, how
 
     def reindex_i(self, node: ast.Call) -> str:
         """
@@ -1597,6 +1627,7 @@ def translate(
     count_functions: Mapping[str, str] | None = None,
     views: Mapping[str, str] | None = None,
     df_get_reads: bool = False,
+    text_logic: bool = False,
 ) -> Translated:
     """
     Translate one spec formula to a NumPy expression over column arrays ``c``.
@@ -1641,7 +1672,7 @@ def translate(
         raise FormulaError(f"formula {formula!r} is not valid syntax: {getattr(err, 'msg', err)}") from None
     t = _Translator(formula, constants or {}, python_mode, assigned, functions, skim_accessors,
                     coefficients, df_columns, tables, settings, random_index,
-                    pandas_locals, df_names, objects, count_functions, views, df_get_reads)
+                    pandas_locals, df_names, objects, count_functions, views, df_get_reads, text_logic)
     source = t.visit(tree)
     if not python_mode and _has_arithmetic(tree):
         names = sorted({n.id for n in ast.walk(tree) if isinstance(n, ast.Name)})
@@ -1719,6 +1750,35 @@ def _str_contains(x, pattern):
     """pandas' Series.str.contains(pattern): whether each text has the pattern (a regular expression);
     missing for missing values, as pandas gives them."""
     return pd.Series(np.asarray(x, dtype=object)).str.contains(pattern).to_numpy()
+
+
+def _textop(a, b, op):
+    """
+    ``a | b``, ``a & b`` or ``a + b`` in an assignment formula. Where a side is
+    text (object values), as pandas does it on 1.x's columns: for | and &,
+    missing values count as False and the others by their truth value (e.g.
+    SANDAG's ``x.isna() | x == ''`` reads ``(x.isna() | x) == ''``: all True,
+    then all False); for +, text joined, missing where a side is missing.
+    Otherwise NumPy's operator.
+    """
+    import operator
+
+    f = {"|": operator.or_, "&": operator.and_, "+": operator.add}[op]
+    if not any(isinstance(x, np.ndarray) and x.dtype == object for x in (a, b)):
+        return f(a, b)
+    r = f(pd.Series(a) if np.ndim(a) else a, pd.Series(b) if np.ndim(b) else b)
+    return r.to_numpy() if isinstance(r, pd.Series) else r
+
+
+def _str_split_part(x, sep, k):
+    """pandas' X.str.split(sep).str[k]: each text's k-th piece (missing where it has fewer pieces, and for
+    missing values)."""
+    return pd.Series(np.asarray(x, dtype=object)).str.split(sep).str[k].to_numpy()
+
+
+def _replace(x, old, new):
+    """pandas' Series.replace(old, new): each value equal to old becomes new."""
+    return pd.Series(np.asarray(x)).replace(old, new).to_numpy()
 
 
 def _fillna(x, value):
@@ -1921,7 +1981,8 @@ RUNTIME_NAMESPACE = {"np": np, "_clip": _clip, "_fillna": _fillna, "_map": _map,
                      "_other_than": _other_than, "_where": _where, "_column_of": _column_of,
                      "_reindex_columns": _reindex_columns, "_series_reindex": _series_reindex,
                      "_reindex_i": _reindex_i, "_DfView": _DfView, "_isnull": _isnull, "_get_cols": _get_cols,
-                     "_as_str": _as_str, "_str_contains": _str_contains,
+                     "_as_str": _as_str, "_str_contains": _str_contains, "_str_split_part": _str_split_part, "_textop": _textop,
+                     "_replace": _replace,
                      "_group_size": _group_size, "pd": pd, "_group_transform": _group_transform, "_apply": _apply, "_period_label": _period_label}
 
 

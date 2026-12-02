@@ -1,6 +1,6 @@
 """
 Trip destination: where each intermediate stop is (1.x:
-``abm/models/trip_destination.py``, one-zone systems).
+``abm/models/trip_destination.py``; one- and two-zone systems).
 
 The last trip of each direction already goes to the tour's destination or
 back to its origin; the stops in between are chosen, as 1.x does:
@@ -17,7 +17,13 @@ back to its origin; the stops in between are chosen, as 1.x does:
    * **sample**: every zone gets a utility from the sample spec (distances
      origin -> stop -> leg destination, the stop's size for the trip's
      purpose from the ``trip`` size terms); ``SAMPLE_SIZE`` draws per trip;
-     a trip whose zones all have zero probability fails;
+     a trip whose zones all have zero probability fails. The zones' columns
+     the spec reads besides their sizes come from ``alts_preprocessor_sample``.
+     Two-zone models (with ``want_dest_choice_presampling``, on by default)
+     sample TAZs, each TAZ's size the sum of its MAZs' and the skims the TAZ
+     skims (the trip's origin and leg destination taken to their TAZs), then
+     draw one MAZ of each TAZ drawn by its size for the trip's purpose (1.x's
+     ``destination_presample`` and ``choose_MAZ_for_TAZ``);
    * **logsums**: for each sampled zone, two trip mode choice logsums
      (``LOGSUM_SETTINGS``): origin -> stop (``od_logsum``) and stop -> leg
      destination (``dp_logsum``), each with the trip mode choice
@@ -31,10 +37,15 @@ back to its origin; the stops in between are chosen, as 1.x does:
    where it started. With ``CLEANUP``, failed trips and their direction's
    other trips are handled as 1.x's ``cleanup_failed_trips`` does.
 
-The trips table is sorted by trip ID, as 1.x leaves it.
+The trips table is sorted by trip ID, as 1.x leaves it. With school
+escorting (1.x: ``split_out_school_escorting_trips``), the escort model's
+trips are left out of all this and keep its destinations; the trips keep
+their order, and every trip but a tour's first outbound one starts where
+the tour's trip before it ended.
 
-Random draws, per trip and in 1.x's order: the sample's draws, the logsum
-preprocessors' (origin -> stop, then stop -> destination), the choice's.
+Random draws, per trip and in 1.x's order: the sample's draws (two-zone:
+the TAZs', then the MAZs'), the logsum preprocessors' (origin -> stop, then
+stop -> destination), the choice's.
 """
 
 from __future__ import annotations
@@ -60,7 +71,8 @@ from ..spec.translate import INDEX
 from ..store import Table
 from . import annotate
 from .runtime import TableLookup, plain
-from .tour_destination import LOGSUM_ROWS, PAD_UTILITY, _dedupe, _size_terms, _size_weights
+from .location_choice import wants_presampling
+from .tour_destination import DEST_TAZ, LOGSUM_ROWS, PAD_UTILITY, _dedupe, _size_terms, _size_weights, maz_for_taz
 from .tour_mode_choice import SkimLookup
 from .trip_mode_choice import TOURS_VIEW, merged_tour_columns, tours_merged_columns, trip_mode_choice_model
 
@@ -82,8 +94,7 @@ TRIP_COLUMNS = ["tour_id", "trip_num", "trip_count", "outbound", "primary_purpos
 DEFAULTS = {"TRIP_ORIGIN": "origin", "ALT_DEST_COL_NAME": "dest_taz", "PRIMARY_ORIGIN": "origin",
             "PRIMARY_DEST": "tour_leg_dest"}
 _UNSUPPORTED = {
-    "alts_preprocessor_sample": "a preprocessor for the sampled zones",
-    "alts_preprocessor_simulate": "a preprocessor for the sampled zones",
+    "alts_preprocessor_simulate": "a preprocessor for the sampled zones in the choice",
     "fail_some_trips_for_testing": "failing trips for testing",
 }
 
@@ -138,8 +149,9 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
     if top.get("want_dest_choice_sample_tables") and settings.get("DEST_CHOICE_SAMPLE_TABLE_NAME"):
         unsupported.append("saving the destination sample table")
     los = read_settings(configs_dirs, "network_los.yaml")
-    if int(los.get("zone_system", 1)) != 1:
-        unsupported.append("two- and three-zone systems")
+    if int(los.get("zone_system", 1)) not in (1, 2):
+        unsupported.append("three-zone systems")
+    presample = wants_presampling(configs_dirs) if int(los.get("zone_system", 1)) == 2 else False
     if unsupported:
         raise NotImplementedError(f"{settings_file}: not supported yet: {', '.join(unsupported)}")
     if "CLEANUP" not in settings:
@@ -162,6 +174,9 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
     pre_constants = dict(constants, network_los=periods, size_terms=SimpleNamespace(columns=purposes))
     pre_spec, pre_tables = annotate.load_preprocessor(configs_dirs, settings.get("preprocessor"), pre_constants,
                                                       top, STEP, "preprocessor")
+    # 1.x: run on the zones sampled from (with presampling, the TAZs), their size columns given
+    alts_spec, alts_tables = annotate.load_preprocessor(configs_dirs, settings.get("alts_preprocessor_sample"),
+                                                        pre_constants, top, STEP, "alts_preprocessor_sample")
 
     # specs, one coefficient column per primary purpose
     spec_purposes = [c for c in pd.read_csv(find_config_file(configs_dirs, settings["SPEC"]), comment="#").columns
@@ -175,6 +190,12 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
         return d, d.utility_terms()
 
     sample_defs = {seg: load("SAMPLE_SPEC", seg) for seg in spec_purposes}
+    if presample and primary_orig not in (orig_col, primary_dest):
+        uses_n = sorted({a for d, _ in sample_defs.values() for a, _, _ in d.skim_uses()
+                         if "n" in SAMPLE_SKIMS[a][:2]})
+        if uses_n:  # 1.x's presampling takes only the trip origin and PRIMARY_DEST to their TAZs
+            raise NotImplementedError(f"{STEP}: with presampling, 1.x looks up {uses_n} on the TAZ skims by "
+                                      f"the MAZs in {primary_orig}")
     # the stops' columns each sample spec reads: only these are copied out to every zone
     sample_reads = {seg: (set(d.columns_used()), any(SAMPLE_SKIMS[a][2] for a, _, _ in d.skim_uses()))
                     for seg, (d, _) in sample_defs.items()}
@@ -187,16 +208,17 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
     sample_cols = {alt_col, "prob", "pick_count"}
     resolved: dict = {}
 
-    def check_spec_columns(chooser_cols: set[str]):
+    def check_spec_columns(chooser_cols: set[str], alt_cols: set[str] = frozenset()):
         """
         Before the run: every column the specs read is one they are given, as
         in 1.x: the trips' columns (with the preprocessor's and next_trip_id)
-        and the zone column; the choice spec also each sampled zone's prob,
-        pick_count, od_logsum and dp_logsum. Tour columns are not among them
-        (1.x merges those only for the logsums).
+        and the zone column (the sample spec also the zones' columns from
+        alts_preprocessor_sample); the choice spec also each sampled zone's
+        prob, pick_count, od_logsum and dp_logsum. Tour columns are not among
+        them (1.x merges those only for the logsums).
         """
         problems, unsupported = [], []
-        for key, defs, given in (("SAMPLE_SPEC", sample_defs, chooser_cols | {alt_col}),
+        for key, defs, given in (("SAMPLE_SPEC", sample_defs, chooser_cols | {alt_col} | set(alt_cols)),
                                  ("SPEC", choice_defs, chooser_cols | sample_cols | {"od_logsum", "dp_logsum"})):
             by_column: dict[str, list[str]] = {}
             for seg, (d, _) in defs.items():
@@ -240,7 +262,18 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
         for c in (PERIOD, primary_dest):
             if c not in chooser_cols:
                 raise MissingInputError(f"trips need '{c}' (1.x: made by the preprocessor)")
-        check_spec_columns(chooser_cols)
+        bound_alts, alt_cols = None, set()
+        if alts_spec is not None:
+            bound_alts = alts_spec.bind(set(purposes), {t: available.get(t, set()) for t in alts_tables})
+            if bound_alts.n_random or bound_alts.skim_uses():
+                raise NotImplementedError(f"{STEP}: alts_preprocessor_sample with random draws or skims")
+            for t, c in bound_alts.tables_used():
+                needs.setdefault(t, set()).add(c)
+            alt_cols = set(bound_alts.targets)
+            clash = sorted(alt_cols & (chooser_cols | {alt_col}))
+            if clash:
+                raise NotImplementedError(f"{STEP}: alts_preprocessor_sample makes {clash}, which the trips have too")
+        check_spec_columns(chooser_cols, alt_cols)
         skims: set[str] = set()
         for d, _ in [*sample_defs.values(), *choice_defs.values()]:
             for accessor, key, how in d.skim_uses():
@@ -282,7 +315,13 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
         needs.setdefault("land_use", set()).update(size_columns)
         if skims:
             needs[SKIMS] = skims
-        resolved.update(bound_pre=bound_pre, bound=bound, tours_view=tours_view, from_tours=from_tours)
+        resolved["escort"] = "school_escort_trips" in available
+        if resolved["escort"]:
+            if "destination" not in available["school_escort_trips"]:
+                raise MissingInputError("school escorting: school_escort_trips lacks destination")
+            needs["school_escort_trips"] = {"destination"}
+        resolved.update(bound_pre=bound_pre, bound=bound, tours_view=tours_view, from_tours=from_tours,
+                        bound_alts=bound_alts)
         return {t: sorted(c) for t, c in needs.items()}
 
     def resolve_provides(available):
@@ -294,7 +333,9 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
         return {"trips": cols}
 
     def run(ctx: StepContext):
-        trips = ctx.table_frame("trips").sort_index()  # 1.x sorts the trips by ID
+        full = ctx.table_frame("trips")
+        escort = np.isin(full.index.to_numpy(), ctx.ids("school_escort_trips")) if resolved["escort"] else None
+        trips = (full[~escort] if escort is not None else full).sort_index()  # 1.x sorts the trips by ID
         n = len(trips)
         ids = trips.index.to_numpy()
         trip_num = trips.trip_num.to_numpy()
@@ -309,6 +350,7 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
         zones, sizes = _size_terms(ctx, size_weights, size_columns)
         size_terms = SizeTerms(zones, purposes, np.column_stack([sizes[p] for p in purposes]))
         objs = SimpleNamespace(size_terms=size_terms)
+        space = sample_space(ctx, zones, size_terms, presample, resolved["bound_alts"])
         stats = info["stats"] = {"sample_rows": 0, "failed": 0}
         primary = trips.primary_purpose
         order = list(primary.cat.categories) if isinstance(primary.dtype, pd.CategoricalDtype) \
@@ -343,7 +385,7 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
                         continue
                     if purpose not in sample_defs:
                         raise ValueError(f"{STEP}: no coefficients for primary purpose '{purpose}'")
-                    z, ls = choose_destinations(ctx, purpose, sel, ids[rows], cols, zones, size_terms, objs,
+                    z, ls = choose_destinations(ctx, purpose, sel, ids[rows], cols, space, objs,
                                                 sample_defs[purpose][1], choice_defs[purpose][1], model,
                                                 resolved["bound"], sample_size, max_rows, alt_col, orig_col,
                                                 primary_orig, primary_dest, periods, stats,
@@ -375,6 +417,8 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
             if out.failed.any():
                 out = cleanup_failed_trips(out)
             out = out.drop(columns="failed", errors="ignore")
+        if escort is not None:
+            out = with_escort_trips(ctx, out, full, escort)
         table = Table.from_pandas("trips", out)
         ctx.create_table(table)
         return {"trips": table}
@@ -383,7 +427,8 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
     component = Component(
         STEP, run, provides={"trips": ["destination", "origin"] + ([logsum_column] if logsum_column else [])},
         resolve_needs=resolve_needs, resolve_provides=resolve_provides,
-        description=f"trip destinations: {sample_size} sampled zones per stop, {len(spec_purposes)} purposes"
+        description=f"trip destinations: {sample_size} sampled {'TAZs (then a MAZ in each)' if presample else 'zones'}"
+                    f" per stop, {len(spec_purposes)} purposes"
                     f"{', two mode choice logsums per sampled zone' if model else ''}",
     )
     info.update(trace_table="trips", sample_specs={k: v[0] for k, v in sample_defs.items()},
@@ -392,7 +437,37 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
     return component
 
 
-def choose_destinations(ctx, purpose, sel, trip_ids, cols, zones, size_terms, objs, sample_terms, choice_terms,
+def sample_space(ctx, zones, size_terms: SizeTerms, presample: bool, bound_alts) -> SimpleNamespace:
+    """
+    The zones sampled from (1.x's alternatives): every zone with its sizes
+    per purpose; with presampling every TAZ, its sizes the sums of its MAZs'
+    (pandas' groupby sum, as 1.x), with the MAZs to draw from in each
+    (``maz``: by TAZ, then MAZ, with their sizes per purpose). ``alt_values``:
+    the columns alts_preprocessor_sample adds, one value per zone sampled
+    from.
+    """
+    frame = pd.DataFrame(size_terms.values, index=pd.Index(zones), columns=size_terms.columns)
+    maz = None
+    if presample:
+        taz = ctx.taz_of(zones)
+        maz = pd.concat([pd.DataFrame({"zone_id": zones, DEST_TAZ: taz}), frame.reset_index(drop=True)], axis=1)
+        maz = maz.sort_values([DEST_TAZ, "zone_id"]).reset_index(drop=True)
+        frame = frame.groupby(taz).sum()
+    alt_values: dict = {}
+    if bound_alts is not None:
+        c = {k: frame[k].to_numpy() for k in bound_alts.columns_used() - {INDEX}}
+        c[INDEX] = frame.index.to_numpy()
+        with np.errstate(all="ignore"):  # 1.x logs numpy warnings and carries on
+            v = bound_alts.function(c, None, len(frame), TableLookup(ctx), None, {})
+        for target in bound_alts.targets:
+            alt_values[target] = annotate._update(alt_values.get(target), np.asarray(v[target]))
+    sample_terms = SizeTerms(frame.index.to_numpy(), list(frame.columns), frame.to_numpy()) if presample \
+        else size_terms
+    return SimpleNamespace(zones=frame.index.to_numpy(), objs=SimpleNamespace(size_terms=sample_terms),
+                           alt_values=alt_values, maz=maz, taz=presample, size_terms=size_terms)
+
+
+def choose_destinations(ctx, purpose, sel, trip_ids, cols, space, objs, sample_terms, choice_terms,
                         model, bound, sample_size, max_rows, alt_col, orig_col, primary_orig, primary_dest,
                         periods, stats, sample_reads=None):
     """1.x's choose_trip_destination for one round's trips of one primary purpose."""
@@ -404,8 +479,18 @@ def choose_destinations(ctx, purpose, sel, trip_ids, cols, zones, size_terms, ob
     chosen = np.full(len(sel), NO_DESTINATION, dtype=np.int64)
     logsums = np.full(len(sel), np.nan)
     # 1. sample
-    sample = sample_zones(ctx, seg_ids, c_seg, pos, zones, objs, sample_terms, sample_size, max_rows, alt_col,
-                          periods, reads=sample_reads)
+    if space.taz:  # 1.x's destination_presample: TAZs (origin and leg destination in TAZs), then a MAZ in each
+        c_taz = dict(c_seg)
+        for col in (orig_col, primary_dest):
+            c_taz[col] = ctx.taz_of(np.asarray(c_seg[col], dtype=np.int64))
+        taz_pos = {"o": c_taz[orig_col], "p": c_taz[primary_dest]}  # TAZ IDs (n: not looked up, see above)
+        taz_sample = sample_zones(ctx, seg_ids, c_taz, taz_pos, space.zones, space.objs, sample_terms, sample_size,
+                                  max_rows, alt_col, periods, reads=sample_reads, alt_values=space.alt_values,
+                                  taz=True)
+        sample = _maz_sample(ctx, seg_ids, c_seg, taz_sample, space, max_rows)
+    else:
+        sample = sample_zones(ctx, seg_ids, c_seg, pos, space.zones, space.objs, sample_terms, sample_size, max_rows,
+                              alt_col, periods, reads=sample_reads, alt_values=space.alt_values)
     stats["sample_rows"] += len(sample["tour"])
     if not len(sample["tour"]):
         return chosen, logsums
@@ -442,25 +527,58 @@ def choose_destinations(ctx, purpose, sel, trip_ids, cols, zones, size_terms, ob
     return chosen, logsums
 
 
-def _skims(ctx, pos_rows, dest_pos, period_labels, periods):
-    zones = {"o": pos_rows["o"], "n": pos_rows["n"], "p": pos_rows["p"], "d": dest_pos}
+def _maz_sample(ctx, seg_ids, c_seg, taz_sample, space, max_rows) -> dict:
+    """1.x's choose_MAZ_for_TAZ for trips: a MAZ for each TAZ drawn, by the MAZs' sizes for the trip's
+    purpose, with one random number per draw from the trip's stream (after its TAZ draws)."""
+    if not len(taz_sample["tour"]):
+        return {"tour": taz_sample["tour"], "zone": taz_sample["zone"], "prob": taz_sample["prob"].astype(np.float64),
+                "pick_count": taz_sample["pick_count"].astype(np.int64)}
+    reps = taz_sample["pick_count"].astype(np.int64)
+    row_trip = np.repeat(taz_sample["tour"], reps)
+    trips, per_trip = np.unique(row_trip, return_counts=True)
+    most = int(per_trip.max())
+    rands = np.asarray(ctx.random.uniform(CHANNEL, seg_ids[trips], most))
+    rands = rands[np.arange(most) < per_trip[:, None]]
+    purpose_col = space.size_terms.column_positions(c_seg["purpose"])  # 1.x: the size term varies by purpose
+    return maz_for_taz(row_trip, np.repeat(taz_sample["zone"], reps), np.repeat(taz_sample["prob"], reps), rands,
+                       space.maz, max_rows, STEP, row_size_col=purpose_col[row_trip])
+
+
+class _TazContext:
+    """A step's TAZ skims as SkimLookup asks for skims (zones by TAZ ID): two-zone presampling, as 1.x's
+    network_los.get_skim_dict('taz')."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+
+    def zone_pairs(self, orig, dest):
+        return self.ctx.taz_pairs(orig, dest)
+
+    def skim(self, name, pairs, by_period=None):
+        return self.ctx.taz_skim(name, pairs)
+
+
+def _skims(ctx, pos_rows, dest_pos, period_labels, periods, taz=False):
+    zones = dict(pos_rows, d=dest_pos)
     labels = {PERIOD: period_labels} if period_labels is not None else {}
-    return SkimLookup(ctx, periods, zones["o"], zones["d"], labels, wrappers=SAMPLE_SKIMS, zones=zones)
+    return SkimLookup(_TazContext(ctx) if taz else ctx, periods, zones["o"], zones["d"], labels,
+                      wrappers=SAMPLE_SKIMS, zones=zones)
 
 
 def sample_zones(ctx, seg_ids, c_seg, pos, zones, objs, terms, sample_size, max_rows, alt_col, periods,
-                 reads=None):
+                 reads=None, alt_values=None, taz=False):
     """
     1.x's interaction_sample for trips: every zone, zero-probability trips
     dropped, then the draws. ``reads``: (the stops' columns the sample spec
     reads, whether it uses time-of-day skims). Which columns are copied out to
     every zone, and how size terms are looked up, are seams (``sample_columns``,
-    ``size_lookup``).
+    ``size_lookup``). ``alt_values``: the zones' own columns (one value per
+    zone); ``taz``: zones and ``pos`` are TAZ IDs, looked up on the TAZ skims.
     """
     terms_fn, coefs, _ = terms
     n_alts = len(zones)
     sample_size = min(sample_size, n_alts)  # 1.x caps the draws at the number of zones
-    dest_pos_alts = ctx.skim_positions(zones)
+    dest_pos_alts = zones if taz else ctx.skim_positions(zones)
     per_batch = max(1, max_rows // n_alts)
     columns, uses_period = reads if reads is not None else (set(c_seg), True)
     copied = ctx.engine.sample_columns(list(c_seg), columns, alt_col, PERIOD, uses_period)
@@ -470,10 +588,12 @@ def sample_zones(ctx, seg_ids, c_seg, pos, zones, objs, terms, sample_size, max_
         n_b = len(batch)
         rows = np.repeat(batch, n_alts)
         c = {alt_col: np.tile(zones, n_b)}
+        for name, values in (alt_values or {}).items():
+            c[name] = np.tile(values, n_b)
         for name in copied:
             c[name] = c_seg[name][rows]
         s = _skims(ctx, {k: v[rows] for k, v in pos.items()}, np.tile(dest_pos_alts, n_b),
-                   c.get(PERIOD), periods)
+                   c.get(PERIOD), periods, taz=taz)
         batch_objs = objs
         if isinstance(getattr(objs, "size_terms", None), SizeTerms):  # the size_lookup seam
             batch_objs = SimpleNamespace(**vars(objs))
@@ -530,6 +650,24 @@ def choose_among_sample(ctx, sel, seg_ids, c_seg, pos, sample, objs, terms, max_
         chosen[bt] = np.where(bad, NO_DESTINATION, picked)
         logsums[bt] = np.where(bad, np.nan, ls)
     return chosen, logsums
+
+
+def with_escort_trips(ctx, trips: pd.DataFrame, full: pd.DataFrame, escort: np.ndarray) -> pd.DataFrame:
+    """
+    1.x with school escorting, its pandas steps: the escort model's trips get
+    its destinations, all trips go back in their order, and each trip but a
+    tour's first outbound one starts where the tour's trip before it ended.
+    """
+    se = full[escort].copy()
+    destinations = pd.Series(np.asarray(plain(ctx.column("school_escort_trips", "destination"))),
+                             index=ctx.ids("school_escort_trips"))
+    se["destination"] = destinations.reindex(se.index)
+    out = pd.concat([trips, se])
+    out["destination"] = out["destination"].astype(int)
+    out = out.reindex(full.index)
+    out["origin"] = np.where((out["trip_num"] == 1) & (out["outbound"] == 1), out["origin"],
+                             out.groupby("tour_id")["destination"].shift()).astype(int)
+    return out
 
 
 def cleanup_failed_trips(trips: pd.DataFrame) -> pd.DataFrame:
