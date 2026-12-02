@@ -402,6 +402,14 @@ def test_flipped_skims_give_the_same_values_and_are_built_once(tmp_path, monkeyp
     assert np.array_equal(held.values_at("DIST", pairs), store["DIST"][o, d])
     assert held.values_at("NOT_A_SKIM", pairs) is None
     assert held.blocks_read == 5  # MD; AM both ways and a subset; skims without a period
+    # a block goes as soon as its zone pairs do (the batch is done)
+    import gc
+
+    kept = held._bytes
+    del pairs, sub, zp
+    gc.collect()
+    assert held._bytes < kept and not held._blocks
+    pairs = ZonePairs(o, d, 30)
     # a period the step declares few skims of, or pairs covering most zone pairs: looked up as usual
     monkeypatch.setattr(FlippedSkims, "MIN_DECLARED", 3)
     few = FlippedSkims(store, ["S0__AM", "S1__AM", "S0__MD", "S1__MD", "S2__MD"])

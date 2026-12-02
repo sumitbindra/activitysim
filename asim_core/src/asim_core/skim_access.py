@@ -201,7 +201,8 @@ class FlippedSkims:
     faster one by one); pairs covering more than ``DENSE_SHARE`` of all
     zone pairs (e.g. every chooser with every zone: the skim file's own
     layout suits them); a block bigger than ``BLOCK_BYTES``; or one read
-    twice already (kept blocks went over ``KEEP_BYTES``). The flipped files
+    twice already (kept blocks went over ``KEEP_BYTES``). A block is let go
+    as soon as its zone pairs are (the batch is done). The flipped files
     are built and opened when first needed.
     """
 
@@ -223,6 +224,14 @@ class FlippedSkims:
         self._asked: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # pairs -> {group: [asked, read]}
         self._blocks: OrderedDict = OrderedDict()  # (id(pairs), group) -> (weak ref to pairs, block)
         self._bytes = 0
+        me = weakref.ref(self)
+
+        def forget(key):  # a batch's zone pairs are gone: its blocks can't be asked for again
+            held = me()
+            if held is not None:
+                held._drop(key)
+
+        self._forget = forget
         self.blocks_read = 0  # (for measuring)
 
     def values_at(self, name: str, pairs) -> np.ndarray | None:
@@ -253,13 +262,18 @@ class FlippedSkims:
         counts[1] += 1
         self.blocks_read += 1
         if held is not None:  # a dead pairs object's block under a reused id
-            self._bytes -= held[1].nbytes
-        self._blocks[key] = (weakref.ref(pairs), block)
+            self._drop(key)
+        self._blocks[key] = (weakref.ref(pairs, lambda _ref, key=key: self._forget(key)), block)
         self._bytes += block.nbytes
         while self._bytes > self.KEEP_BYTES and len(self._blocks) > 1:
             _, (_, old) = self._blocks.popitem(last=False)
             self._bytes -= old.nbytes
         return np.ascontiguousarray(block[:, flipped.col[name]])
+
+    def _drop(self, key) -> None:
+        held = self._blocks.pop(key, None)
+        if held is not None:
+            self._bytes -= held[1].nbytes
 
     def __getitem__(self, name: str) -> np.ndarray:
         return self._store[name]

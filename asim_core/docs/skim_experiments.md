@@ -437,10 +437,47 @@ the same reason, alternating with runs that read the flipped files.
 Building the flipped files takes about 30 s on full MTC, once per skim
 cache.
 
+**Two changes since** (same checks, all exact again):
+
+- **The block is read at the first skim asked for,** in a period the step
+  declares at least 8 skims of. So flipped mode no longer reads one skim
+  of the cache per batch and period.
+- **A block is let go as soon as its batch's zone pairs are.** It used to
+  be kept until 2 GB of blocks had built up.
+
+Full MTC, 50,000 households, the faster of two runs of each step (the
+default's from runs alternating with flipped ones):
+
+| | Default | Flipped, as first built | Flipped now |
+|---|---|---|---|
+| sum of step times | 154.0 s | 168.3 s | 160.9 s |
+| asim_core's own memory, highest | 1.23 GB | 3.45 GB | 1.86 GB |
+| skim pieces the process held, highest | 6.28 GB | | 4.94 GB |
+| own memory and skim pieces, highest step | 7.46 GB | | 6.30 GB |
+
+By step:
+
+| Step | Default | Flipped now |
+|---|---|---|
+| mandatory tour scheduling | 21 s | 17 s |
+| trip destination | 50 s | 46 s |
+| trip mode choice | 7 s | 6 s |
+| workplace location | 21 s | 29 s |
+| non-mandatory destination | 19 s | 23 s |
+| school location | 9 s | 10 s |
+
+With the default, the process keeps every skim piece it has touched for
+the rest of the run; flipped opens the flipped files afresh in each step.
+SANDAG one-zone: 86.4 and 87.6 s with flipped, 87.3 and 91.8 s with the
+default.
+
 **So.** The results are always exactly the default's.
 - **It helps** steps that read most of a period's skims for their pairs:
-  mode choice and scheduling.
-- **It hurts** steps that read about half: location logsums.
+  mode choice, scheduling and trip destination.
+- **It hurts** steps that read about half: work, school and non-mandatory
+  location logsums.
+- **On full MTC overall:** 4% slower, with 16% less memory at the
+  highest step (own memory plus skim pieces).
 - **SANDAG one-zone:** its skims are so small that it changes little.
 - **Not the default.** Whether it pays where the skims don't fit in
   memory, SANDAG at full scale (`probes/sandag_full`: 7 times faster in
