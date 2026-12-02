@@ -64,6 +64,39 @@ four regions (`run_milestone1.py`, and `run_standalone.py` for full MTC at
 values included, the same as from the CSV; a changed CSV (one value) makes
 a new cache; two processes building the same cache at once.
 
+## 2. Skims bigger than memory: read each skim whole, once per step
+
+**What it is.** For a region whose skim file doesn't fit in memory, a step
+would read each skim it needs in one plain read, look up all its rows in
+it, and let it go before the next. That is a `skim_access` alternative,
+next to `memory_map` (today's), `prefault` and `in_memory`. `in_memory`
+copies all of a step's skims at once, which for SANDAG would be 34 GB or
+more per step. Each step must look up each skim for all its rows at once,
+as the skim reuse alternative already arranges.
+
+**Why.** SANDAG's full-scale skims are 172 GB (1,755 matrices of 4,947
+zones), and 1.x as SANDAG runs it needs a 1 TB server. On a 32 GB Windows
+laptop (`probes/sandag_full`, 100,000 households), skim reading per step
+from disk:
+
+| Step | Today (memory-mapped, rows' order) | Each skim whole |
+|---|---|---|
+| trip mode choice | 21.9 min | 2.6 min (timed whole) |
+| tour mode choice | 39.8 min | 4.7 min |
+| work location logsums | 5.3 min | 1.4 min |
+
+From memory the order flips (0.015 s per skim today, against 0.038 s), so
+today's way stays the default for regions whose skims fit.
+
+**Choosing.** It could be picked by a setting, or automatically when the
+skim file is bigger than the memory available. The values are the same
+either way: it only changes how the skims are read.
+
+**How to test.** The same values on MTC, ARC and MWCOG with each way; then
+SANDAG at full scale once its two-zone system and steps are ported. Time
+it on Windows and on Linux: the laptop and a cloud machine differed in how
+much today's way cost from disk.
+
 ## Smaller candidates noticed
 
 - **Re-check skims only when the skims change.** The input checks keep one

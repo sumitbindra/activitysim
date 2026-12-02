@@ -115,7 +115,10 @@ DATA_SHA256 = {
 }
 STAGES = ["check", "download", "unpack", "skims", "reads"]
 GB = 1e9
-UNPACKED_GB = 55  # the unpacked data, estimated from the first part (the skim files are compressed inside)
+# disk, from the run on a Windows laptop: 30.0 GB of parts, 31.0 GB unpacked, a 171.8 GB skim file
+PARTS_GB = 31
+UNPACKED_GB = 33
+SKIMS_GB = 175  # the skim file and the 2 GB its build keeps spare
 
 try:
     import psutil
@@ -237,9 +240,29 @@ def sha256(path: Path) -> str:
 # --- check --------------------------------------------------------------------------------------------
 
 
+def _device(path: Path) -> int:
+    """The disk a path is on (its nearest existing folder's)."""
+    while not path.exists():
+        path = path.parent
+    return os.stat(path).st_dev
+
+
+def disk_needed(args) -> dict[str, int]:
+    """GB needed in each place still to fill: the data (parts and unpacked files together while unpacking),
+    then the skim file; at the peak when both are on one disk."""
+    unpacked = (args.data / ".checked").exists()
+    data_peak = 0 if unpacked else PARTS_GB + UNPACKED_GB
+    data_after = 0 if unpacked else UNPACKED_GB + (0 if args.delete_parts else PARTS_GB)
+    skims = 0 if (args.work / "skims").exists() else SKIMS_GB
+    if _device(args.work) == _device(args.data):
+        return {str(args.work): max(data_peak, data_after + skims)}
+    return {str(args.work): skims, str(args.data): data_peak}
+
+
 def stage_check(args, res: Results):
     info = {"computer": platform.platform(), "python": platform.python_version(), "logical_cpus": os.cpu_count(),
-            "work": str(args.work), "drive": drive_kind(args.work), "free_disk_gb": round(free_gb(args.work))}
+            "work": str(args.work), "drive": drive_kind(args.work), "free_disk_gb": round(free_gb(args.work)),
+            "data": str(args.data), "data_drive": drive_kind(args.data), "data_free_disk_gb": round(free_gb(args.data))}
     if psutil is not None:
         vm = psutil.virtual_memory()
         info.update(physical_cores=psutil.cpu_count(logical=False), memory_gb=round(vm.total / GB, 1),
@@ -253,18 +276,20 @@ def stage_check(args, res: Results):
             info[mod] = __import__(mod).__version__
         except Exception:  # noqa: BLE001
             info[mod] = "MISSING"
-    done = (args.work / "skims").exists()
-    info["disk_needed_gb"] = 0 if done else round(28 + UNPACKED_GB + 165)
+    info["disk_needed_gb"] = disk_needed(args)
     for k, v in info.items():
         say(f"  {k}: {v}")
     warnings = []
-    if info["drive"] == "NETWORK DRIVE":
-        warnings.append("the work folder is on a network drive: pass --work on a local SSD")
+    if "NETWORK DRIVE" in (info["drive"], info["data_drive"]):
+        warnings.append("a network drive: pass --work (and --data) on a local SSD")
     if info.get("power") == "ON BATTERY":
         warnings.append("on battery: plug in, and use the best-performance power mode")
-    if info["free_disk_gb"] < info["disk_needed_gb"]:
-        warnings.append(f"{info['free_disk_gb']} GB free, about {info['disk_needed_gb']} GB needed "
-                        "(less with --delete-parts)")
+    for folder, gb in info["disk_needed_gb"].items():
+        free = free_gb(Path(folder))
+        if free < gb:
+            warnings.append(f"{folder}: {free:.0f} GB free, about {gb} GB needed"
+                            + ("" if args.delete_parts else " (less with --delete-parts)")
+                            + "; --data puts the data on another drive")
     if info["zstandard"] == "MISSING":
         warnings.append("pip install zstandard (needed to unpack)")
     info["warnings"] = warnings
@@ -320,16 +345,20 @@ def download(url: str, path: Path, expected: str, tries: int = 4):
     raise SystemExit(f"could not download {url} intact")
 
 
+def parts_folder(args) -> Path:
+    return args.data.parent / "download"  # next to the data
+
+
 def stage_download(args, res: Results):
-    folder = args.work / "download"
-    if (args.work / "data-full" / ".checked").exists():
+    folder = parts_folder(args)
+    if (args.data / ".checked").exists():
         say("  the data is already unpacked and checked")
         return
     t0 = time.perf_counter()
     for i, expected in PART_SHA256.items():
         path = folder / f"data-full.tar.zst.part{i:03}"
         if not (path.with_name(path.name + ".ok")).exists():
-            need_space(folder, 2.0, f"part {i}")
+            need_space(folder, 2.0, f"part {i}")  # one part
         say(f"  part {i + 1} of {len(PART_SHA256)}: {download(URL.format(i), path, expected)}")
     res["download"] = {"minutes": round((time.perf_counter() - t0) / 60, 1),
                        "gb": round(sum(p.stat().st_size for p in folder.glob("*.part*") if p.suffix != ".ok") / GB, 1)}
@@ -391,11 +420,11 @@ def unpack(parts, out: Path):
 
 
 def stage_unpack(args, res: Results):
-    data = args.work / "data-full"
+    data = args.data
     marker = data / ".checked"
     if not marker.exists():
-        need_space(args.work, UNPACKED_GB, "the unpacked data")
-        parts = [args.work / "download" / f"data-full.tar.zst.part{i:03}" for i in PART_SHA256]
+        need_space(data.parent, UNPACKED_GB, "the unpacked data")
+        parts = [parts_folder(args) / f"data-full.tar.zst.part{i:03}" for i in PART_SHA256]
         missing = [p.name for p in parts if not p.exists()]
         if missing:
             raise SystemExit(f"parts missing (run the download stage): {missing}")
@@ -411,7 +440,7 @@ def stage_unpack(args, res: Results):
     else:
         say("  already unpacked and checked")
     if args.delete_parts:
-        for p in (args.work / "download").glob("data-full.tar.zst.part*"):
+        for p in parts_folder(args).glob("data-full.tar.zst.part*"):
             p.unlink()
         say("  parts deleted")
 
@@ -720,7 +749,9 @@ def write_report(work: Path, res: Results):
         lines += [f"- {c['computer']}, Python {c['python']}, {c.get('physical_cores', '?')} cores "
                   f"({c['logical_cpus']} logical), memory {c.get('memory_gb', '?')} GB "
                   f"({c.get('available_gb', '?')} available at the start), power: {c.get('power', '?')}",
-                  f"- work folder {c['work']} ({c['drive']}), {c['free_disk_gb']} GB free at the start",
+                  f"- work folder {c['work']} ({c['drive']}), {c['free_disk_gb']} GB free at the start"
+                  + (f"; data {c['data']} ({c['data_drive']}), {c['data_free_disk_gb']} GB free"
+                     if c.get("data") and Path(c["data"]).parent != Path(c["work"]) else ""),
                   *[f"- WARNING: {w}" for w in c.get("warnings", [])], ""]
     rows = [(s, res[s]) for s in ("download", "unpack", "skims") if res[s]]
     if rows:
@@ -765,7 +796,8 @@ def write_report(work: Path, res: Results):
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--work", type=Path, default=WORK, help="where the data, skim file and report go")
-    p.add_argument("--data", type=Path, default=None, help="the unpacked data (default <work>/data-full)")
+    p.add_argument("--data", type=Path, default=None,
+                   help="where the data is unpacked (default <work>/data-full; the parts go next to it)")
     p.add_argument("--stages", nargs="+", choices=STAGES, default=STAGES)
     p.add_argument("--redo", nargs="+", choices=["skims"], default=[],
                    help="rebuild the skim file (download and unpack check their own work)")
