@@ -94,7 +94,9 @@ def bind(annotations: Sequence[Annotation], available: Mapping[str, set[str]],
         cols = set(available.get(a.table, set())) | made.get(a.table, set())
         if a.index_name:
             cols.add(a.index_name)
-        tables = {t: set(available.get(t, set())) | made.get(t, set()) for t in a.tables}
+        from .simple_choice import table_columns, table_needs
+
+        tables = {t: c | made.get(t, set()) for t, c in table_columns(a.tables, available).items()}
         if a.spec.language == "asim_core":
             from .roles import check_roles
 
@@ -106,9 +108,9 @@ def bind(annotations: Sequence[Annotation], available: Mapping[str, set[str]],
         read = sorted(b.columns_used() - {INDEX})
         needs.setdefault(a.table, set()).update(c for c in read if c not in made.get(a.table, set())
                                                 and c != a.index_name)
-        for t, c in b.tables_used():
-            if c not in made.get(t, set()):
-                needs.setdefault(t, set()).add(c)
+        for t, c in table_needs([(t, c) for t, c in b.tables_used() if c not in made.get(t, set())],
+                                available).items():
+            needs.setdefault(t, set()).update(c)
         skims = {name for _, name, _ in b.skim_uses()}
         if skims:
             needs.setdefault(SKIMS, set()).update(skims)

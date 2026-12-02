@@ -18,6 +18,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from typing import Literal
 
@@ -59,7 +60,12 @@ class AccessibilityFile(ModelFile):
     options: Options = Options()
 
 
-def _load(configs_dirs, settings_file) -> tuple[AssignmentSpec, int | None]:
+ORIG_PREFIX = "landuse_orig_"  # 1.x's name for an origin's land use column
+
+
+def _load(configs_dirs, settings_file) -> tuple[AssignmentSpec, int | None, list[str]]:
+    """The spec, origins per batch, and the land use columns given for the origins (1.x's
+    land_use_columns_orig: df.landuse_orig_<column>)."""
     path = find_config_file(configs_dirs, settings_file)
     if is_model_file(path):
         f = validate(AccessibilityFile, read_model_yaml(path), path)
@@ -69,10 +75,9 @@ def _load(configs_dirs, settings_file) -> tuple[AssignmentSpec, int | None]:
                               language="asim_core", scope=SCOPE,
                               source_files=[Path(p).name for p in f.source_files] + [Path(f.values).name])
         check_roles(STEP, spec.translated, {"dest_zone": spec.columns_used()})
-        return spec, f.options.origins_per_batch
+        return spec, f.options.origins_per_batch, []
     settings = read_yaml(path)
-    if settings.get("land_use_columns_orig"):
-        raise NotImplementedError(f"{settings_file}: land_use_columns_orig is not supported yet")
+    orig_columns = list(settings.get("land_use_columns_orig") or [])
     constants = dict(load_global_constants(configs_dirs))
     constants.update(settings.get("CONSTANTS") or {})
     spec = load_assignment_spec(
@@ -80,12 +85,14 @@ def _load(configs_dirs, settings_file) -> tuple[AssignmentSpec, int | None]:
         skim_accessors=list(SKIM_ACCESSORS), name=STEP,
     )
     land_use_columns = list(settings.get("land_use_columns") or [])
-    not_listed = sorted(spec.columns_used() - set(land_use_columns))
+    given = set(land_use_columns) | {ORIG_PREFIX + c for c in orig_columns}
+    not_listed = sorted(spec.columns_used() - given)
     if not_listed:
         raise ValueError(
-            f"{settings_file}: formulas use df.{not_listed}, which are not in land_use_columns"
+            f"{settings_file}: formulas use df.{not_listed}, which are not in land_use_columns "
+            f"(or land_use_columns_orig, as {ORIG_PREFIX}<column>)"
         )
-    return spec, None
+    return spec, None, orig_columns
 
 
 def compute_accessibility(
@@ -94,10 +101,11 @@ def compute_accessibility(
     origins_per_batch: int | None = None,
 ) -> Component:
     configs_dirs = [Path(d) for d in configs_dirs]
-    spec, batch_option = _load(configs_dirs, settings_file)
+    spec, batch_option, orig_columns = _load(configs_dirs, settings_file)
     origins_per_batch = origins_per_batch or batch_option
     used = spec.columns_used()
-    columns = sorted(used)
+    columns = sorted(c for c in used if not (c.startswith(ORIG_PREFIX) and c[len(ORIG_PREFIX):] in orig_columns))
+    orig_used = sorted(c[len(ORIG_PREFIX):] for c in used if c not in columns)
     assign, source = spec.function()
     targets = spec.targets
 
@@ -107,6 +115,11 @@ def compute_accessibility(
         o_pos_all = ctx.skim_positions(origins)
         d_pos = ctx.skim_positions(dests)
         land_use = {c: ctx.column("land_use", c) for c in columns}
+        # the origins' own land use columns (1.x: land_use_columns_orig, repeated for each destination)
+        at_origin = pd.Index(dests).get_indexer(origins)
+        if orig_used and (at_origin < 0).any():
+            raise ValueError(f"{STEP}: origins not in land use: {origins[at_origin < 0][:5].tolist()}")
+        orig_land_use = {c: np.asarray(ctx.column("land_use", c))[at_origin] for c in orig_used}
         n_dest = len(dests)
         batch = origins_per_batch or len(origins)
         out: dict[str, np.ndarray] = {}
@@ -118,6 +131,8 @@ def compute_accessibility(
             orig = np.repeat(o_pos, n_dest)
             dest = np.tile(d_pos, n_orig)
             c = {col: np.tile(vals, n_orig) for col, vals in land_use.items()}
+            for col, vals in orig_land_use.items():
+                c[ORIG_PREFIX + col] = np.repeat(vals[start:start + n_orig], n_dest)
 
             pairs = ctx.zone_pairs(orig, dest)  # shared by every skim of the batch
 
@@ -150,7 +165,8 @@ def compute_accessibility(
     return Component(
         name=STEP,
         run=run,
-        needs={"land_use": columns, "accessibility": [], SKIMS: sorted(spec.skims_used())},
+        needs={"land_use": sorted(set(columns) | set(orig_used)), "accessibility": [],
+               SKIMS: sorted(spec.skims_used())},
         provides={"accessibility": targets},
         description="accessibility to jobs by mode and time of day, per zone",
         info={"definition": spec, "generated_source": source, "trace_table": "accessibility"},
@@ -184,7 +200,9 @@ def convert(configs_dirs: Sequence[str | Path], columns, out_dir: str | Path,
     configs_dirs = [Path(d) for d in configs_dirs]
     out_dir = Path(out_dir)
     settings = read_settings(configs_dirs, settings_file)
-    spec, _ = _load(configs_dirs, settings_file)
+    spec, _, orig_columns = _load(configs_dirs, settings_file)
+    if orig_columns:
+        raise NotImplementedError(f"{settings_file}: converting land_use_columns_orig is not supported yet")
     land_use = set(settings.get("land_use_columns") or [])
     names = NewNames(role_of=lambda c: "dest_zone" if c in land_use else None)
     rows, assigned = [], set()

@@ -16,8 +16,14 @@ moves to the end, as in 1.x.
 when it finished, and for every table the last step that wrote it. Its
 times are this run's, so they never match another run's.
 
+With ``sort``, each table's rows are sorted as 1.x sorts them (PyArrow's
+sort, stable): by its row IDs if they are a traceable table's (households,
+persons, tours, joint tour participants, trips, vehicles); otherwise by the
+traceable tables' ID columns it has, in the order the run first made those
+tables; otherwise by its own row IDs. ``checkpoints`` isn't sorted.
+
 Not supported yet (reported before the run): HDF5 output (``h5_store``,
-``file_type: h5``) and ``sort``.
+``file_type: h5``).
 """
 
 from __future__ import annotations
@@ -51,8 +57,7 @@ def write_tables(configs_dirs: Sequence[str | Path]) -> Component:
         unsupported.append("HDF5 output (h5_store, file_type: h5)")
     elif file_type not in ("csv", "parquet"):
         raise ValueError(f"settings.yaml: output_tables file_type '{file_type}' must be csv, parquet or h5")
-    if out.get("sort"):
-        unsupported.append("output_tables sort")
+    sort = bool(out.get("sort"))
     if unsupported:
         raise NotImplementedError(f"settings.yaml: not supported yet: {', '.join(unsupported)}")
     prefix = out.get("prefix", "final_")
@@ -93,6 +98,7 @@ def write_tables(configs_dirs: Sequence[str | Path]) -> Component:
         return {t: sorted(c) for t, c in needs.items()}
 
     def run(ctx: StepContext):
+        traceable = traceable_indexes(ctx) if sort else None
         for table, decode in resolved["chosen"]:
             if table == CHECKPOINTS:
                 frame = checkpoint_table(ctx.history)
@@ -101,11 +107,40 @@ def write_tables(configs_dirs: Sequence[str | Path]) -> Component:
                 continue
             else:
                 frame = None
-            write_table(ctx, table, frame, decode if recode else {}, prefix, file_type, period_labels)
+            write_table(ctx, table, frame, decode if recode else {}, prefix, file_type, period_labels,
+                        sort_by=traceable if table != CHECKPOINTS else None)
         return {}
 
     return Component(STEP, run, provides={}, resolve_needs=resolve_needs,
                      description=f"output tables as {file_type}, prefix '{prefix}'")
+
+
+# 1.x's traceable tables (DEFAULT_TRACEABLE_TABLES) and their row IDs
+TRACEABLE = {"households": "household_id", "persons": "person_id", "tours": "tour_id",
+             "joint_tour_participants": "participant_id", "trips": "trip_id", "vehicles": "vehicle_id"}
+
+
+def traceable_indexes(ctx: StepContext) -> list[str]:
+    """The traceable tables' row ID names, in the order the run first made the tables (1.x's
+    tracing.traceable_table_indexes when it writes the tables: compute_disaggregate_accessibility
+    lets go of its own on finishing)."""
+    first: dict[str, int] = {}
+    for i, record in enumerate(ctx.history):
+        for t in record.tables:
+            first.setdefault(t, i)
+    present = [t for t in TRACEABLE if t in ctx.table_names()]
+    order = sorted(present, key=lambda t: (first.get(t, -1), list(TRACEABLE).index(t)))
+    return [TRACEABLE[t] for t in order]
+
+
+def _sorted(dt, index_name, traceable):
+    """1.x's write_tables sort of one table (a PyArrow table with its row IDs as a column)."""
+    if index_name in traceable:
+        return dt.sort_by(index_name)
+    columns = [(c, "ascending") for c in traceable if c in dt.column_names]
+    if columns:
+        return dt.sort_by(columns)
+    return dt.sort_by(index_name)
 
 
 def checkpoint_table(history) -> pd.DataFrame:
@@ -128,13 +163,16 @@ def checkpoint_table(history) -> pd.DataFrame:
 
 
 def write_table(ctx: StepContext, table: str, frame: pd.DataFrame | None, decode: Mapping[str, str], prefix: str,
-                file_type: str, period_labels) -> None:
+                file_type: str, period_labels, sort_by: list[str] | None = None) -> None:
+    """``sort_by``: the traceable tables' row ID names (``traceable_indexes``), to sort as 1.x."""
     import pyarrow as pa
     from pyarrow import csv, parquet
 
     if frame is None:
         frame = ctx.table_frame(table)
     dt = pa.Table.from_pandas(frame, preserve_index=True)
+    if sort_by is not None:
+        dt = _sorted(dt, frame.index.name, sort_by)
     for colname, instruction in decode.items():
         decode_filter, source = (s.strip() for s in instruction.split("|")) if "|" in instruction \
             else (None, instruction.strip())
