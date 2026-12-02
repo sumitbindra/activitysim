@@ -45,6 +45,8 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 22 | skim_usage.txt: used and unused skims not separated; skims read for a fixed period also listed as unused | Diagnostics | Reproduced (MTC) | Not reported |
 | 23 | Results depend on the number of processes: finding 19's lookup by person ID finds another household only if it runs in the same process, and some logsums differ in the last digits | Reproducibility | Measured (SANDAG one-zone: 1 tour's stop frequency and 2 trips change between 1 and 4 processes) | Not reported |
 | 24 | Results depend on how many threads the BLAS library uses: some matrix products' last digits change with the thread count, so 1.x's results depend on the machine's cores and on its own thread setting (`--fast`) | Reproducibility | Measured (BLAS alone; MTC example in 2 processes on a 24-CPU Windows PC) | Not reported |
+| 25 | A formula's random draws depend on what it calls the table (`df` or another name) | Random numbers | Measured (SANDAG annotate_persons) | Not reported |
+| 26 | SANDAG two-zone: the trip matrices preprocessor prefixes every escort participants value with '_' (operator precedence); two smaller items in two-zone trip matrices and relative trip scheduling | Model specification; from reading the code | Measured (SANDAG example: all 965 escort trips) | Not reported |
 
 ---
 
@@ -999,6 +1001,36 @@ lognormal through NumPy's own `lognormal`, with C's `exp`).
 
 **Suggested change.** Recognise the draw by the call, not the text (any name
 for the table), and choose one way to draw.
+
+## 26. SANDAG two-zone: trip matrices and relative trip scheduling details
+
+**Evidence: measured** (the first item; SANDAG ABM3 example, 5,000
+households) **and from reading the code** (the others).
+
+- **Escort participants get a '_' in front, always.** SANDAG's
+  `write_trip_matrices_annotate_trips_preprocessor.csv` has
+  `np.where(trips.escort_participants.isna() | trips.escort_participants == '',
+  trips.escort_participants, '_' + trips.escort_participants)`. Python reads
+  `a | b == ''` as `(a | b) == ''`: pandas turns the text into True/False
+  (missing as False) for `|`, so the left side is True everywhere and never
+  equals `''`. Every escort trip's participants get a leading `'_'` (all 965
+  in the example, e.g. `2100963` -> `_2100963`), and with `SAVE_TRIPS_TABLE`
+  that is what the trips table keeps. The intent was probably
+  `isna() | (x == '')`.
+- **Two-zone trip matrices test each table's zones as a whole.**
+  `write_matrices` (`abm/models/trip_matrices.py`) keeps a table's origins
+  as they are if every one of them is a TAZ ID, else takes them from MAZs
+  to TAZs. A table whose trips all start in MAZs whose numbers happen to be
+  TAZ numbers too would be counted in the wrong TAZs. Unlikely with real
+  numbering, but the test can't tell MAZs from TAZs.
+- **Relative trip scheduling: inbound trips constrain trips already
+  scheduled.** In `relative` mode inbound trips go in trip number order, but
+  the step still sets the *previous* trip's latest departure from each
+  choice (as departure mode does when going backwards), so that update does
+  nothing. Harmless today; it reads as if it were meant to constrain the
+  next trip.
+
+asim_core does all three as 1.x does.
 
 ---
 

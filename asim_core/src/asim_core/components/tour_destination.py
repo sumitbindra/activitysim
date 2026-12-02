@@ -669,17 +669,23 @@ def _presample(ctx, sel, tour_ids, cols, orig_zones, alt_zones, alt_size, terms,
 
 
 def maz_for_taz(row_tour, row_taz, row_taz_prob, rands, maz: pd.DataFrame, max_rows: int = 1_000_000,
-                step: str = STEP) -> dict:
+                step: str = STEP, row_size_col=None) -> dict:
     """
     1.x's choose_MAZ_for_TAZ: for each TAZ drawn (a row per draw, chooser by
     chooser), one of its MAZs drawn by size with the row's random number;
     then one row per (chooser, MAZ) with the largest probability (TAZ's times
     MAZ's) and how many draws gave it. ``maz``: the MAZs that can be chosen
-    (zone_id, dest_TAZ, size_term), sorted by TAZ and then MAZ. As 1.x, each
-    row's MAZ sizes are padded to the most MAZs of any TAZ drawn before they
-    are added up (the sum's last digit depends on it); done here in pieces of
-    about ``max_rows`` values.
+    (zone_id, dest_TAZ, then their sizes: one column, or one per purpose with
+    ``row_size_col`` giving each row's), sorted by TAZ and then MAZ. As 1.x,
+    each row's MAZ sizes are padded to the most MAZs of any TAZ drawn before
+    they are added up (the sum's last digit depends on it); done here in
+    pieces of about ``max_rows`` values.
     """
+    size_cols = [c for c in maz.columns if c not in ("zone_id", DEST_TAZ)]
+    if row_size_col is None:
+        if len(size_cols) != 1:
+            raise ValueError(f"{step}: MAZ sizes by purpose need each row's purpose")
+        row_size_col = np.zeros(len(row_tour), dtype=np.intp)
     cand_taz = maz[DEST_TAZ].to_numpy()
     uniq, first, counts = np.unique(cand_taz, return_index=True, return_counts=True)
     k = np.searchsorted(uniq, row_taz)
@@ -687,7 +693,7 @@ def maz_for_taz(row_tour, row_taz, row_taz_prob, rands, maz: pd.DataFrame, max_r
         raise ValueError(f"{step}: a TAZ was drawn that has no MAZ to choose")
     start, n_cand = first[k], counts[k]
     width = int(n_cand.max())
-    cand_zone, cand_size = maz["zone_id"].to_numpy(), maz["size_term"].to_numpy(dtype=np.float64)
+    cand_zone, cand_size = maz["zone_id"].to_numpy(), maz[size_cols].to_numpy(dtype=np.float64)
     chosen = np.empty(len(row_tour), dtype=cand_zone.dtype)
     maz_prob = np.empty(len(row_tour), dtype=np.float64)
     cols_w = np.arange(width)
@@ -696,7 +702,8 @@ def maz_for_taz(row_tour, row_taz, row_taz_prob, rands, maz: pd.DataFrame, max_r
         r = slice(b, b + per_batch)
         valid = cols_w < n_cand[r][:, None]
         padded = np.zeros((len(n_cand[r]), width), dtype=np.float64)
-        padded[valid] = cand_size[(start[r][:, None] + cols_w)[valid]]
+        padded[valid] = cand_size[(start[r][:, None] + cols_w)[valid],
+                                  np.broadcast_to(row_size_col[r][:, None], valid.shape)[valid]]
         row_sums = padded.sum(axis=1)
         probs = np.divide(padded, row_sums.reshape(-1, 1))
         pos = np.argmax((probs.cumsum(axis=1) - np.asarray(rands[r]).reshape(-1, 1)) > 0.0, axis=1)

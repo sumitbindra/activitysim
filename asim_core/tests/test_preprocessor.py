@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from asim_core.spec.definition import Assignment, AssignmentSpec
-from asim_core.spec.translate import FormulaError, _lognormal, translate
+from asim_core.spec.translate import INDEX, FormulaError, _lognormal, translate
 
 CONSTANTS = {"shortWalk": 0.333, "waits": {1: 5.5, 2: 9.5, 3: 13.3}, "dest_col_name": "destination"}
 
@@ -283,3 +283,62 @@ def test_apply_lambda_and_fillna_text_match_python_eval():
         assert np.asarray(v[target]).tolist() == ref.tolist(), target
     with pytest.raises(ValueError, match="not supported in a lambda"):
         AssignmentSpec(name="r", assignments=[Assignment(target="x", formula="df.a.apply(lambda x: open(x))")]).bind({"a"})
+
+
+def test_text_pieces_replace_and_power_match_python_eval():
+    """SANDAG's write_trip_matrices and trip_destination formulas: str.split('_').str[k], replace(),
+    fillna().astype(int), np.power, as pandas and NumPy give them."""
+    rows = [("body", "df.veh.str.split('_').str[0]"),
+            ("_age", "df.veh.str.split('_').str[1]"),
+            ("_age", "_age.replace('hh', -9)"),
+            ("age", "_age.fillna(-9).astype(int)"),
+            ("sq", "np.power(df.d, 2)")]
+    s = AssignmentSpec(name="r", assignments=[Assignment(target=t, formula=f) for t, f in rows])
+    veh = np.array(["Car_10_Gas", np.nan, "SUV_hh", "non", "Van_3_BEV"], dtype=object)
+    d = np.array([0.5, 1.25, 3.0, np.nan, 7.1])
+    v = s.bind({"veh", "d"}).function({"veh": veh, "d": d}, None, len(veh))
+    df = pd.DataFrame({"veh": veh, "d": d})
+    body = df.veh.str.split("_").str[0]
+    age = df.veh.str.split("_").str[1].replace("hh", -9).fillna(-9).astype(int)
+    assert pd.Series(v["body"]).equals(pd.Series(body.to_numpy()))
+    assert np.asarray(v["age"]).tolist() == age.tolist()
+    np.testing.assert_array_equal(v["sq"], np.power(d, 2))
+
+
+def test_table_group_aggregations_match_pandas():
+    """reindex(T.groupby('k')['c'].mean(), ids) and T.groupby('k')['c'].agg('max').reindex(ids) (SANDAG's
+    trip destination sampling preprocessor), as pandas."""
+    from types import SimpleNamespace
+
+    from asim_core.components.runtime import TableLookup
+
+    land_use = pd.DataFrame({"TAZ": [3, 1, 3, 2, 1], "t": [4.0, 2.5, np.nan, 7.0, 9.0]}, index=[10, 11, 12, 13, 14])
+    ctx = SimpleNamespace(ids=lambda table: land_use.index.to_numpy(),
+                          column=lambda table, c: land_use[c].to_numpy())
+    rows = [("mx", "land_use.groupby('TAZ')['t'].agg('max').reindex(df.index)"),
+            ("mean", "reindex(land_use.groupby('TAZ').t.mean(), df.index)"),
+            ("mn", "land_use.groupby('TAZ')['t'].min().reindex(df.index)")]
+    s = AssignmentSpec(name="r", assignments=[Assignment(target=t, formula=f) for t, f in rows],
+                       tables=["land_use"])
+    ids = np.array([1, 2, 3, 4])
+    v = s.bind(set(), {"land_use": {"TAZ", "t"}}).function({INDEX: ids}, None, len(ids), TableLookup(ctx))
+    g = land_use.groupby("TAZ")["t"]
+    np.testing.assert_array_equal(v["mx"], g.agg("max").reindex(ids).to_numpy())
+    np.testing.assert_array_equal(v["mean"], g.mean().reindex(ids).to_numpy())
+    np.testing.assert_array_equal(v["mn"], g.min().reindex(ids).to_numpy())
+
+
+def test_logic_with_text_matches_pandas():
+    """& and | with a text column, as pandas does them (SANDAG's write_trip_matrices escort participants)."""
+    rows = [("e", "np.where(df.p.isna() | df.p == '', df.p, '_' + df.p)"),
+            ("b", "(df.n > 1) & df.p"),
+            ("j", "'_' + df.p")]  # (text on the left of | fails in pandas too)
+    s = AssignmentSpec(name="r", assignments=[Assignment(target=t, formula=f) for t, f in rows])
+    p = np.array([None, "1_2", "", "3", np.nan], dtype=object)
+    n = np.array([0, 2, 3, 1, 5])
+    v = s.bind({"p", "n"}).function({"p": p, "n": n}, None, len(p))
+    df = pd.DataFrame({"p": p, "n": n})
+    for target, formula in rows:
+        ref = eval(formula, {"np": np}, {"df": df})
+        got = pd.Series(np.asarray(v[target]))
+        assert got.equals(pd.Series(np.asarray(ref))), (target, got.tolist(), list(ref))

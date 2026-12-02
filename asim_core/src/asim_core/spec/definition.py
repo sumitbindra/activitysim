@@ -13,6 +13,7 @@ Loading runs the checks below, so mistakes surface when the model loads:
 from __future__ import annotations
 
 import ast
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Union
 
@@ -330,13 +331,15 @@ class ChoiceModelDefinition(BaseModel):
                 uses |= tr.skim_uses
         return uses
 
-    def coefficient_matrix(self, float32_rounding: bool = True, segment: str | None = None) -> np.ndarray:
+    def coefficient_matrix(self, float32_rounding: bool = True, segment: str | None = None,
+                           values: Mapping[str, float] | None = None) -> np.ndarray:
         """
         Coefficients as a (terms x alternatives) array; 0 where a term does not
         apply. ActivitySim 1.x rounds coefficients to 32-bit floats before using
-        them, so that is the default here too, for exact matching.
+        them, so that is the default here too, for exact matching. ``values``:
+        the coefficients' values to use instead of the model's (name -> value).
         """
-        values = self.coefficient_values(segment)
+        values = dict(values) if values is not None else self.coefficient_values(segment)
         m = np.zeros((len(self.terms), len(self.alternatives)), dtype=np.float64)
         col = {a: j for j, a in enumerate(self.alternatives)}
         for i, term in enumerate(self.terms):
@@ -822,7 +825,7 @@ class AssignmentSpec(BaseModel):
             view_of = _view_of(a.formula, table_columns, views)
             try:
                 tr = translate(a.formula, constants, python_mode=True, assigned=assigned,
-                               random_index=random_index, **kw)
+                               random_index=random_index, text_logic=True, **kw)
                 items.append((a.target, a.description, tr))
                 if view_of is not _NOT_A_VIEW and a.target.startswith("_"):
                     views[a.target] = view_of
