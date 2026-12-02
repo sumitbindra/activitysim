@@ -4,9 +4,9 @@ A test, separate from asim_core, of the one thing that decides whether
 SANDAG's full-scale model (ABM3, ActivitySim's two-zone SANDAG example) can
 run on a workstation: its skims.
 
-- **The problem.** About 1,750 skim matrices of 4,947 x 4,947 zones come to
-  ~160 GB as float32. 1.x as SANDAG runs it holds all of them in memory,
-  which is why SANDAG asks for a server with 1 TB of memory.
+- **The problem.** 1,755 skim matrices of 4,947 x 4,947 zones come to
+  172 GB (160 GiB) as float32. 1.x as SANDAG runs it holds all of them in
+  memory, which is why SANDAG asks for a server with 1 TB of memory.
 - **What asim_core does instead.** It keeps the skims in one file on disk
   and reads them as a step needs them (memory mapping). The computer keeps
   in memory what fits.
@@ -18,6 +18,61 @@ run on a workstation: its skims.
 `probe.py` uses asim_core's skim file and lookups as they are and changes
 nothing in asim_core.
 
+## Result on a 32 GB Windows laptop
+
+Yes, it can read them. The way asim_core reads skims today is the slow way
+once they don't fit in memory, and reading each skim whole is the fast way.
+
+The laptop: Intel i7-14650HX (16 cores), 32 GB of memory, a 1 TB NVMe SSD
+(1.74 GB/s reading the skim file in order), Windows 11. It was plugged in
+on the Balanced power mode. 100,000 households (of the region's 1,276,883),
+2 December 2026.
+
+Skim reading time per step, from disk:
+
+| Step | Skim reads | Rows' order (asim_core today) | File order | Each skim whole |
+|---|---|---|---|---|
+| trip mode choice (952,488 trips) | 1,771 | 21.9 min (0.74 s per skim) | 4.7 min (0.16 s) | **2.6 min (0.09 s)**, timed whole: 2.6 min |
+| tour mode choice (352,168 tours) | 3,522 | 39.8 min (0.68 s) | 8.9 min (0.15 s) | **4.7 min (0.08 s)** |
+| work location logsums (128,534 workers x 30) | 704 | 5.3 min (0.46 s) | 2.1 min (0.18 s) | **1.4 min (0.12 s)** |
+
+- **From memory the order flips.** Today's way is the fastest when the
+  skims fit in memory: 0.015 s per skim for trip mode choice, against
+  0.038 s for reading each skim whole. So today's way stays right for
+  regions whose skims fit (MTC, ARC, MWCOG). Reading each skim whole is for
+  skim files bigger than memory.
+- **Memory stayed comfortable.** The process held at most 3 GB, and the
+  system kept at least 22 GB available throughout.
+- **All three ways gave the same values** in every step.
+- **The disk wasn't the limit.** The whole 172 GB file read in order took
+  99 s. Trip mode choice reading each skim whole read about that much in
+  156 s.
+
+Setting up took 56 minutes in all:
+
+| Stage | Minutes |
+|---|---|
+| download (30.0 GB, about 14.5 MB/s) | 34.4 |
+| unpack (31.0 GB) | 1.6 |
+| skim file (171.8 GB, asim_core's own import; process memory up to 1.5 GB) | 14.4 |
+| timing | 5.8 |
+
+**Earlier, on this repository's cloud machine** (Linux, 17 GB of memory, a
+disk reading about 1 GB/s, a made-up 25 GB skim file at SANDAG's zone
+size), per skim from disk:
+
+| Step | Rows' order | File order | Each skim whole |
+|---|---|---|---|
+| trip mode choice | 0.15 s | 0.07 s | 0.09 s |
+| tour mode choice | 0.13 s | 0.04 s | 0.06 s |
+| work location logsums | 0.23 s | 0.17 s | 0.10 s |
+
+Today's way cost much less, relative to file order, there than on the
+laptop: 1.4 to 3 times file order's time, against 2.5 to 4.7 times. The
+setups differ (a file 1.5 times memory there, 5 times on the laptop), so a
+full-scale run on Linux would show how much of the gap is the operating
+system.
+
 ## Run it
 
 From the repository root, in the environment with asim_core's requirements:
@@ -27,33 +82,36 @@ pip install zstandard
 ```
 
 ```bash
-python probes/sandag_full/probe.py
+python probes/sandag_full/probe.py --delete-parts
 ```
 
-To put the ~240 GB on another drive (a local SSD, not a network drive):
+To put the data and the skim file on other drives (local SSDs, not network
+drives), use `--work` for the skim file and report and `--data` for the
+downloaded and unpacked data:
 
 ```bash
-python probes/sandag_full/probe.py --work D:/sandag_full
+python probes/sandag_full/probe.py --delete-parts --work D:/sandag_full --data E:/sandag_data/data-full
 ```
 
-It writes `work/report.md` (paste it back) and `work/results.json`. Each
-stage is skipped when it's already done, so it can be stopped and started
-again; an interrupted download resumes.
+It writes `report.md` (paste it back) and `results.json` in the work
+folder. Each stage is skipped when it's already done, so it can be stopped
+and started again; an interrupted download resumes.
 
-| Stage | What | Disk | Time (rough) |
+| Stage | What | Disk | Time on the laptop |
 |---|---|---|---|
-| check | memory, cores, power, free disk, drive type | | seconds |
-| download | ActivitySim's full-scale SANDAG data, 16 parts, each checked against its checksum | 28 GB | depends on the connection (5 to 60 min) |
-| unpack | the parts streamed in order into `data-full`, every file checked against its checksum | ~50 GB | 10 to 20 min |
-| skims | asim_core's skim file, built by asim_core's own import | ~160 GB | 20 to 40 min |
-| reads | the timing (below) | | 10 to 30 min, plus a whole step if quick enough |
+| check | memory, cores, power, free disk, drive types | | seconds |
+| download | ActivitySim's full-scale SANDAG data, 16 parts, each checked against its checksum | 30 GB, next to the data folder | 34 min (depends on the connection) |
+| unpack | the parts streamed in order into the data folder, every file checked against its checksum | 31 GB | 2 min |
+| skims | asim_core's skim file, built by asim_core's own import | 172 GB, in the work folder | 14 min |
+| reads | the timing (below) | | 6 min, with the whole step |
 
-`--delete-parts` deletes the downloaded parts once the data is unpacked
-and checked (28 GB back). `--stages reads` redoes only the timing, e.g.
-with `--households 200000` or `--households 0` (the whole region).
+On one drive, about 208 GB at the peak with `--delete-parts` (the parts are
+deleted once the data is unpacked and checked), 239 GB without.
+`--stages reads` redoes only the timing, e.g. with `--households 200000` or
+`--households 0` (the whole region).
 
-Laptop: plug it in and use the best-performance power mode. A hot laptop
-slows down, so compare runs made one after another.
+Laptop: plug it in. A hot laptop slows down, so compare runs made one after
+another.
 
 ## What the timing does
 
@@ -87,27 +145,6 @@ For each way it reports:
 If the best estimate for trip mode choice is under 45 minutes, it then
 times that whole step for real. The report also gives the disk's own speed
 (the whole file read in order) and how low the memory available got.
-
-## Tried here first
-
-On a cloud machine with 17 GB of memory and a disk reading about 1 GB/s,
-with a made-up 25 GB skim file at SANDAG's zone size and 100,000
-households, per skim from disk:
-
-| Step | Rows' order (today) | File order | Each skim whole |
-|---|---|---|---|
-| trip mode choice | 0.15 s | 0.07 s | 0.09 s |
-| tour mode choice | 0.13 s | 0.04 s | 0.06 s |
-| work location logsums | 0.23 s | 0.17 s | 0.10 s |
-
-At those rates, a step reading all of SANDAG's ~1,750 skims once would take
-about 2 to 4 minutes of skim reading. The whole made-up trip mode choice
-step took 0.5 min, against 0.3 estimated, so the estimates may be low.
-Memory available stayed above 15 GB throughout.
-
-The download (with resume and checksum) and the unpacking were tried on
-real parts and on a small archive split the same way. The skim import and
-the timing were also run on the example's small data (385 zones).
 
 ## What it doesn't tell
 
