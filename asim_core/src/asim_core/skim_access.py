@@ -45,6 +45,11 @@ from .seams import register
 MADV_POPULATE_READ = getattr(mmap, "MADV_POPULATE_READ", 22)  # Linux 5.14+
 
 
+def _one_zone_only(store, name: str) -> None:
+    if getattr(store, "two_zone", False):
+        raise NotImplementedError(f"skim_access '{name}' is for one-zone skims; two-zone models use memory_map")
+
+
 @register("skim_access", "memory_map", reference=True,
           description="read from the memory-mapped skims; pages come in on first use")
 def memory_map(store, names: Iterable[str]):
@@ -74,6 +79,7 @@ def _skim_ranges(store, names):
 @register("skim_access", "prefault", agreement="exact",
           description="map the pages of the step's skims up front (madvise MADV_POPULATE_READ)")
 def prefault(store, names: Iterable[str]):
+    _one_zone_only(store, 'prefault')
     mm, ranges = _skim_ranges(store, names)
     if mm is None:
         return store
@@ -142,6 +148,7 @@ class InMemorySkims:
 @register("skim_access", "in_memory", agreement="exact",
           description="copy the step's skims into memory before it runs (as 1.x holds its skims)")
 def in_memory(store, names: Iterable[str]):
+    _one_zone_only(store, 'in_memory')
     return InMemorySkims(store, names)
 
 
@@ -186,6 +193,7 @@ class WholeSkims:
           description="each skim read whole from the file when first needed, the most recently used kept "
                       "up to 1 GB (for skim files bigger than memory)")
 def whole(store, names: Iterable[str]):
+    _one_zone_only(store, 'whole')
     return WholeSkims(store, names)
 
 
@@ -289,4 +297,5 @@ class FlippedSkims:
           description="read a period's skims for a batch's zone pairs at once, from flipped files "
                       "(each zone pair's skims side by side), built next to the skim cache when first needed")
 def flipped(store, names: Iterable[str]):
+    _one_zone_only(store, 'flipped')
     return FlippedSkims(store, names)

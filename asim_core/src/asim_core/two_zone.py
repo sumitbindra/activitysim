@@ -1,0 +1,164 @@
+"""
+Two-zone skims: ActivitySim 1.x's ``zone_system: 2`` (``network_los.yaml``).
+
+Households, jobs and choices are in MAZs (micro zones: the land use table's
+zones); the skims are TAZ skims. A MAZ lies in one TAZ (the ``maz`` file's
+``MAZ`` and ``TAZ`` columns), and a lookup between two MAZs reads the TAZ
+skim between their TAZs (1.x's ``MazSkimDict``). Some measures are kept for
+nearby MAZ pairs in MAZ-to-MAZ tables (``maz_to_maz.tables``: walk and bike
+distances and times); a lookup of one of those reads the table, and pairs
+not in it get the TAZ skim of the same name, or 0 when there is none (1.x's
+``sparse_lookup`` without blending).
+
+``TwoZoneSkims`` gives a step's lookups by MAZ through ``values_at`` (which
+``StepContext.skim`` uses), so steps look skims up as in one-zone models.
+Zone positions are MAZ positions; ``zone_pairs`` are MAZ pairs.
+"""
+
+from __future__ import annotations
+
+import warnings
+import weakref
+from collections.abc import Sequence
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from .skims import SkimStore, ZoneRows
+
+
+class TwoZoneSkims:
+    """MAZ lookups on TAZ skims, plus the MAZ-to-MAZ tables (see the module)."""
+
+    two_zone = True
+
+    def __init__(self, taz: SkimStore, maz_ids, taz_of_maz, maz_to_maz: pd.DataFrame | None = None):
+        self.taz = taz
+        self.zone_ids = np.asarray(maz_ids)
+        self._rows = ZoneRows(self.zone_ids)
+        self.taz_positions = taz.positions(np.asarray(taz_of_maz))  # each MAZ's TAZ, as a skim position
+        self.dtype = taz.dtype
+        self.path = taz.path
+        self.fingerprint = taz.fingerprint
+        self.omx_zone_numbers = None  # zone checks against the OMX lookup are for one-zone models
+        self.declared = None
+        n = len(self.zone_ids)
+        self._keys = np.empty(0, dtype=np.int64)  # MAZ pairs in the tables, as origin * MAZs + destination
+        self.sparse: dict[str, np.ndarray] = {}
+        if maz_to_maz is not None and len(maz_to_maz):
+            known = np.isin(maz_to_maz["OMAZ"], self.zone_ids) & np.isin(maz_to_maz["DMAZ"], self.zone_ids)
+            table = maz_to_maz[known]
+            keys = (self._rows(table["OMAZ"].to_numpy()).astype(np.int64) * n
+                    + self._rows(table["DMAZ"].to_numpy()))
+            order = np.argsort(keys, kind="stable")
+            self._keys = keys[order]
+            for col in table.columns:
+                if col not in ("OMAZ", "DMAZ"):
+                    self.sparse[col] = table[col].to_numpy()[order]
+        base = {name.split("__")[0] for name in taz.names}
+        self._base_keys = base
+        self.names = list(taz.names) + [k for k in self.sparse if k not in set(taz.names)]
+        self._taz_flat: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+    # --- what the runner and steps ask of a skim store ---------------------------
+
+    def __contains__(self, name: str) -> bool:
+        return name in self.sparse or name in self.taz
+
+    def __getitem__(self, name: str):
+        raise TypeError(f"skim '{name}': a two-zone model's skims are looked up by MAZ pairs "
+                        "(StepContext.skim); a whole skim matrix isn't available")
+
+    @property
+    def shape(self) -> tuple[int, int, int]:
+        n = len(self.zone_ids)
+        return (len(self.names), n, n)
+
+    def positions(self, zone_ids) -> np.ndarray:
+        """MAZ positions for MAZ IDs."""
+        return self._rows(zone_ids)
+
+    def __repr__(self) -> str:
+        return (f"TwoZoneSkims({len(self.zone_ids):,} MAZs on {self.taz!r}; "
+                f"{len(self._keys):,} MAZ pairs in the MAZ-to-MAZ tables: {sorted(self.sparse)})")
+
+    # --- lookups -----------------------------------------------------------------
+
+    def _taz_values(self, name: str, pairs) -> np.ndarray:
+        flat = self._taz_flat.get(pairs)
+        if flat is None:
+            zones = self.taz.shape[1]
+            flat = (self.taz_positions[pairs.orig].astype(np.intp) * zones + self.taz_positions[pairs.dest])
+            self._taz_flat[pairs] = flat
+        return self.taz[name].reshape(-1).take(flat)
+
+    def values_at(self, name: str, pairs) -> np.ndarray:
+        """A skim's values for MAZ pairs (``skims.ZonePairs`` of MAZ positions)."""
+        if name not in self.sparse:
+            return self._taz_values(name, pairs)
+        flat = pairs.flat.astype(np.int64)
+        at = np.searchsorted(self._keys, flat)
+        found = at < len(self._keys)
+        found[found] = self._keys[at[found]] == flat[found]
+        values = np.full(len(flat), np.nan, dtype=self.sparse[name].dtype)
+        values[found] = self.sparse[name][at[found]]
+        missing = np.isnan(values)
+        if missing.any():
+            if name in self._base_keys:  # the TAZ skim of the same name, as 1.x's backstop
+                values = np.where(missing, self._taz_values(name, pairs), values)
+            else:
+                warnings.warn(f"no TAZ skim '{name}' for MAZ pairs not in the MAZ-to-MAZ tables: 0 for them, "
+                              "as in 1.x", stacklevel=2)
+                values = np.where(missing, 0, values)
+        return values.astype(self.dtype)
+
+
+# --- from the settings ------------------------------------------------------------
+
+
+def _data_file(name: str, data_dirs: Sequence[Path]) -> Path:
+    for d in data_dirs:
+        for suffix in ("", ".csv.gz", ".parquet"):
+            candidates = [Path(d) / name] if not suffix else [Path(d) / (Path(name).stem + suffix)]
+            for c in candidates:
+                if c.exists():
+                    return c
+    raise FileNotFoundError(f"{name} not found in {[str(d) for d in data_dirs]}")
+
+
+def _read(path: Path) -> pd.DataFrame:
+    """As 1.x reads input files (``input.read_input_file``)."""
+    if path.suffix == ".parquet":
+        return pd.read_parquet(path)
+    try:
+        return pd.read_csv(path, comment="#")
+    except UnicodeDecodeError:
+        return pd.read_csv(path, comment="#", encoding="cp1252")
+
+
+def two_zone_skims(taz: SkimStore, los: dict, data_dirs: Sequence[str | Path]) -> TwoZoneSkims:
+    """The two-zone skims of network_los.yaml's settings (``maz``, ``maz_to_maz.tables``), as 1.x loads them."""
+    data_dirs = [Path(d) for d in data_dirs]
+    maz = _read(_data_file(los["maz"], data_dirs))[["MAZ", "TAZ"]].sort_values(by="MAZ")
+    tables = (los.get("maz_to_maz") or {}).get("tables") or []
+    tables = [tables] if isinstance(tables, str) else list(tables)
+    if (los.get("maz_to_maz") or {}).get("max_blend_distance"):
+        raise NotImplementedError("maz_to_maz.max_blend_distance (blending MAZ and TAZ values) is not "
+                                  "supported yet")
+    ceiling = int(maz.MAZ.max()) + 1
+    joined = None
+    for name in tables:  # as 1.x: each table's values as the skims' type, joined on the MAZ pair
+        df = _read(_data_file(name, data_dirs))
+        df.index = pd.Index(df.OMAZ.astype(np.int64) * ceiling + df.DMAZ.astype(np.int64), name="i")
+        if not df.index.is_unique:
+            raise ValueError(f"{name}: MAZ pairs listed more than once")
+        df = df.drop(columns=["OMAZ", "DMAZ"]).astype(taz.dtype)
+        joined = df if joined is None else pd.concat([joined, df], axis=1)
+    pairs = None
+    if joined is not None:
+        idx = joined.index.to_numpy()
+        pairs = joined.reset_index(drop=True)
+        pairs.insert(0, "DMAZ", idx % ceiling)
+        pairs.insert(0, "OMAZ", idx // ceiling)
+    return TwoZoneSkims(taz, maz.MAZ.to_numpy(), maz.TAZ.to_numpy(), pairs)
