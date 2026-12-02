@@ -9,9 +9,13 @@ holds, for one time period, every skim of that period for zone pair after
 zone pair: a trip's values in one place. Skims without a period (``DIST``)
 get a file of their own.
 
-The files hold every skim of the cache, whatever a model reads, so they
-depend only on the skims: they are built from the skim cache the first time
-they are needed and kept in its folder (``flipped/``), so they go when the
+The files hold the skims the running model's steps declare (the runner
+notes them on the skim store, ``SkimStore.declared``), so each zone pair's
+row is no longer than it needs to be; all of the cache's skims when that
+isn't known. A skim a file doesn't hold is looked up in the skim cache as
+usual. Each file's name carries a fingerprint of its skims, so a model
+declaring other skims gets files of its own, built the first time they are
+needed. They are kept in the cache's folder (``flipped/``) and go when the
 cache goes. Values are copied, never changed.
 
 Used by the ``skim_access`` alternative ``flipped`` (``skim_access.py``).
@@ -19,6 +23,7 @@ Used by the ``skim_access`` alternative ``flipped`` (``skim_access.py``).
 
 from __future__ import annotations
 
+import hashlib
 import os
 import uuid
 from pathlib import Path
@@ -83,14 +88,18 @@ def _build(store, names: list[str], path: Path) -> None:
 
 
 def flipped_groups(store) -> dict[str, FlippedGroup]:
-    """Every time period's flipped file for this skim cache, built the first time it's needed."""
+    """Every time period's flipped file for this skim cache and the skims the model declares (all of them
+    if that isn't known), built the first time it's needed."""
+    wanted = getattr(store, "declared", None)
     groups: dict[str, list[str]] = {}
-    for name in store.names:
-        groups.setdefault(group_of(name), []).append(name)
+    for name in store.names:  # the cache's order, so the same skims always give the same file
+        if wanted is None or name in wanted:
+            groups.setdefault(group_of(name), []).append(name)
     folder = store.path / FOLDER
     out = {}
     for group, names in sorted(groups.items()):
-        path = folder / f"{group or '_no_period'}.npy"
+        digest = hashlib.sha1("\n".join(names).encode()).hexdigest()[:12]
+        path = folder / f"{group or '_no_period'}-{digest}.npy"
         if not path.exists():
             _build(store, names, path)
         out[group] = FlippedGroup(path, names, store.shape[1])

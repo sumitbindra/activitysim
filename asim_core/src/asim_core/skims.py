@@ -157,6 +157,8 @@ class SkimStore:
         self._index = {n: i for i, n in enumerate(self.names)}
         self._data = np.load(self.path / DATA, mmap_mode="r")
         self._rows = ZoneRows(self.zone_ids)
+        # the skims the running model's steps declare (set by the runner; what skim_access 'flipped' keeps)
+        self.declared: frozenset[str] | None = None
 
     def __contains__(self, name: str) -> bool:
         return name in self._index

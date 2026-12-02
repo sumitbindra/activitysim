@@ -164,6 +164,8 @@ class Runner:
         """
         plan = self.plan(steps)
         resolved = self.check(plan, store)
+        if self.skims is not None:  # every skim this run's steps declare
+            self.skims.declared = frozenset(n for needs in resolved.values() for n in needs.get(SKIMS, ()))
         profiler = profiler or Profiler()
         report = RunReport(plan=plan, profiler=profiler)
         # table -> column -> IDs of the rows asim_core computed (a later
