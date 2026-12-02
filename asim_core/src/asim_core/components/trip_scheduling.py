@@ -1,9 +1,8 @@
 """
 Trip scheduling: a departure period for every trip, within its tour (1.x:
-``abm/models/trip_scheduling.py`` and ``util/probabilistic_scheduling.py``,
-departure mode).
+``abm/models/trip_scheduling.py`` and ``util/probabilistic_scheduling.py``).
 
-As 1.x:
+As 1.x, in departure mode (the default):
 
 * each trip's window is its tour's (start to end), cut by any at-work
   subtours: a work tour's outbound trips leave before its first subtour
@@ -25,9 +24,21 @@ As 1.x:
   attempt a trip that still fails leaves at its window's edge (1.x's
   ``choose_most_initial``).
 
-``logic_version`` 1 (1.x's default) and 2 are supported; ``stop_duration``
-and ``relative`` scheduling, a preprocessor and ``drop_and_cleanup`` are not
-yet.
+``logic_version`` 1 (1.x's default) and 2 are supported.
+
+In ``relative`` mode (SANDAG), each trip draws an offset from its earliest
+period, from the probability row matching ``probs_join_cols`` (columns a
+``preprocessor`` usually works out, run again on the direction's trips before
+each round, as 1.x); no window is cut from the probabilities. Both
+directions go in trip number order. An outbound trip's departure is the next
+trip's earliest; an inbound trip's departure is the earliest for the tour's
+later inbound trips. As 1.x, a failed trip is an error, so there's one attempt.
+
+With school escorting, the escort model's trips keep the departures it gave
+them and every departure is stored as an integer (1.x).
+
+``stop_duration`` scheduling, a preprocessor in departure mode and
+``drop_and_cleanup`` are not supported yet.
 
 Two seams, both with the same results as 1.x:
 
@@ -58,11 +69,16 @@ import pandas as pd
 
 from ..component import Component, MissingInputError, StepContext
 from ..seams import register
-from ..spec.legacy import find_config_file, read_settings
+from ..spec.legacy import find_config_file, load_global_constants, load_top_settings, read_settings
+from ..spec.translate import INDEX
+from . import annotate
+from .runtime import TableLookup, plain
 
 STEP = "trip_scheduling"
 CHANNEL = "trips"
 JOIN_COLUMNS = ["primary_purpose", "outbound", "tour_hour", "trip_num"]  # 1.x: departure mode
+RELATIVE_JOIN_COLUMNS = ["outbound", "periods_left"]  # 1.x: relative mode
+MADE_COLUMNS = ["earliest", "latest", "tour_hour", "stop_num"]  # worked out by the step (set_tour_hour ...)
 NO_TRIP_ID = 0
 TRIP_COLUMNS = ["tour_id", "person_id", "primary_purpose", "outbound", "trip_num", "trip_count"]
 TOUR_COLUMNS = ["start", "end", "primary_purpose", "tour_num", "tour_count", "parent_tour_id"]
@@ -72,10 +88,9 @@ def trip_scheduling(configs_dirs: Sequence[str | Path], settings_file: str = "tr
     configs_dirs = [Path(d) for d in configs_dirs]
     settings = read_settings(configs_dirs, settings_file)
     mode = settings.get("scheduling_mode", "departure")
-    if mode != "departure":
+    if mode not in ("departure", "relative"):
         raise NotImplementedError(f"{settings_file}: scheduling_mode '{mode}' is not supported yet")
-    if settings.get("preprocessor"):
-        raise NotImplementedError(f"{settings_file}: a trip scheduling preprocessor is not supported yet")
+    relative = mode == "relative"
     failfix = settings.get("FAILFIX", "choose_most_initial")
     if failfix != "choose_most_initial":
         raise NotImplementedError(f"{settings_file}: FAILFIX '{failfix}' is not supported yet")
@@ -87,7 +102,16 @@ def trip_scheduling(configs_dirs: Sequence[str | Path], settings_file: str = "tr
         logic_version = 1  # 1.x's default (it warns that it may change)
     if logic_version not in (1, 2):
         raise ValueError(f"{settings_file}: bad logic_version {logic_version}")
-    join_cols = list(settings.get("probs_join_cols") or JOIN_COLUMNS)
+    if relative and logic_version == 1:
+        raise ValueError(f"{settings_file}: 1.x can't use logic_version 1 with 'relative' scheduling mode")
+    top = load_top_settings(configs_dirs)
+    constants = dict(load_global_constants(configs_dirs))
+    constants.update(settings.get("CONSTANTS") or {})
+    pre_spec, pre_tables = annotate.load_preprocessor(configs_dirs, settings.get("preprocessor"), constants, top,
+                                                      STEP, "preprocessor")
+    if pre_spec is not None and not relative:
+        raise NotImplementedError(f"{settings_file}: a preprocessor with departure scheduling is not supported yet")
+    join_cols = list(settings.get("probs_join_cols") or (RELATIVE_JOIN_COLUMNS if relative else JOIN_COLUMNS))
     base = int(settings.get("DEPART_ALT_BASE", 5))
     max_iterations = int(settings.get("MAX_ITERATIONS", 1))
     if max_iterations < 1:
@@ -99,32 +123,69 @@ def trip_scheduling(configs_dirs: Sequence[str | Path], settings_file: str = "tr
         raise ValueError(f"{settings_file}: the probabilities table lacks {missing}")
     info: dict = {}
 
+    resolved: dict = {}
+
     def resolve_needs(available):
         for table, cols in (("trips", TRIP_COLUMNS), ("tours", TOUR_COLUMNS)):
             missing = [c for c in cols if c not in available.get(table, set())]
             if missing:
                 raise MissingInputError(f"{table} lack {missing}")
-        extra = [c for c in join_cols if c not in JOIN_COLUMNS and c not in available["trips"]]
+        trip_cols = set(available["trips"])
+        needs = {"trips": set(TRIP_COLUMNS), "tours": set(TOUR_COLUMNS)}
+        made = set(MADE_COLUMNS)
+        resolved["bound"] = None
+        if pre_spec is not None:  # 1.x: run on the leg's trips before each round
+            bound = pre_spec.bind(trip_cols | made, {t: available.get(t, set()) for t in pre_tables})
+            if bound.n_random or bound.skim_uses():
+                raise NotImplementedError(f"{STEP}: a preprocessor with random draws or skims")
+            needs["trips"] |= bound.columns_used() - {INDEX} - made
+            for t, c in bound.tables_used():
+                needs.setdefault(t, set()).add(c)
+            made |= set(bound.targets)
+            resolved["bound"] = bound
+        extra = [c for c in join_cols if c not in made and c not in trip_cols]
         if extra:
             raise MissingInputError(f"trips lack the probability join columns {extra}")
-        return {"trips": sorted(set(TRIP_COLUMNS) | {c for c in join_cols if c not in JOIN_COLUMNS}),
-                "tours": sorted(TOUR_COLUMNS)}
+        needs["trips"] |= {c for c in join_cols if c not in made}
+        # school escorting: the escort model's trips keep its departures (1.x: split_out_school_escorting_trips)
+        resolved["escort"] = "school_escort_trips" in available
+        if resolved["escort"]:
+            if "depart" not in available["school_escort_trips"]:
+                raise MissingInputError("school escorting: school_escort_trips lacks depart")
+            needs["school_escort_trips"] = {"depart"}
+        return {t: sorted(c) for t, c in needs.items()}
 
     def run(ctx: StepContext):
         trips = ctx.table_frame("trips")
         tours = ctx.table_frame("tours")
+        escort = (np.isin(trips.index.to_numpy(), ctx.ids("school_escort_trips")) if resolved["escort"]
+                  else np.zeros(len(trips), dtype=bool))
+        modelled = trips[~escort] if escort.any() else trips
         stats = info["stats"] = {"iterations": 0, "coerced": 0}
-        attempts = ctx.engine.trip_attempts(ctx, trips, tours, probs_spec, join_cols, base, logic_version, stats)
-        depart = schedule_attempts(ctx, attempts, max_iterations, logic_version, stats)
+        if relative:
+            depart = relative_departures(ctx, modelled, tours, probs_spec, join_cols, base, max_iterations,
+                                         resolved["bound"], stats)
+        else:
+            attempts = ctx.engine.trip_attempts(ctx, modelled, tours, probs_spec, join_cols, base, logic_version,
+                                                stats)
+            depart = schedule_attempts(ctx, attempts, max_iterations, logic_version, stats)
         if np.isnan(depart).any():
             raise ValueError(f"{STEP}: {int(np.isnan(depart).sum())} trips could not be scheduled "
                              f"(1.x's drop_and_cleanup is not supported yet)")
+        if resolved["escort"]:  # 1.x: the escort model's departures, then every departure as an integer
+            full = np.empty(len(trips))
+            full[~escort] = depart
+            full[escort] = (pd.Series(ctx.column("school_escort_trips", "depart"), index=ctx.ids("school_escort_trips"))
+                            .reindex(trips.index[escort]).to_numpy())
+            depart = full.astype(np.int64)
         return {"trips": {"depart": depart}}
 
     component = Component(
         STEP, run, provides={"trips": ["depart"]}, resolve_needs=resolve_needs,
-        description=f"trip departure periods drawn within each tour ({len(probs_spec)} probability rows, "
-                    f"up to {max_iterations} attempts)",
+        description=(f"trip departure periods drawn as offsets from each trip's earliest ({len(probs_spec)} "
+                     f"probability rows)" if relative else
+                     f"trip departure periods drawn within each tour ({len(probs_spec)} probability rows, "
+                     f"up to {max_iterations} attempts)"),
     )
     info.update(trace_table="trips", probs_spec=probs_spec)
     component.info = info
@@ -466,3 +527,100 @@ def scheduling_choices(ctx, nth, probs_spec, join_cols, base, first_in_leg) -> p
     if not ((choices >= nth.earliest[~failed]).all() and (choices <= nth.latest[~failed]).all()):
         raise ValueError(f"{STEP}: departures outside the trips' windows")
     return choices
+
+
+# --- relative mode (1.x's scheduling_mode: relative) ------------------------------
+
+
+def relative_departures(ctx, trips, tours, probs_spec, join_cols, base, max_iterations, bound, stats) -> np.ndarray:
+    """
+    1.x's trip_scheduling in relative mode: departures in the trips' order.
+    Each trip draws an offset from its earliest period (no window is cut
+    from the probabilities, so a trip can only fail by a rounding error,
+    which 1.x makes an error), so one attempt is all there is; with
+    ``MAX_ITERATIONS`` 1 it is also the last (``choose_most_initial``).
+    """
+    last = max_iterations == 1
+    t = trips.copy()
+    set_tour_hour(t, tours)
+    set_stop_num(t)
+    results = []
+    if t.outbound.any():
+        out = relative_leg(ctx, True, t[t.outbound], probs_spec, join_cols, base, last, bound, stats)
+        results.append(out)
+        update_tour_earliest(t, out, 2)
+    if (~t.outbound).any():
+        results.append(relative_leg(ctx, False, t[~t.outbound], probs_spec, join_cols, base, last, bound, stats))
+    stats["iterations"] = 1
+    depart = _concat(results).reindex(trips.index)
+    if depart.isna().any():
+        raise ValueError(f"{STEP}: {int(depart.isna().sum())} trips failed with relative scheduling mode "
+                         f"(an error in 1.x too)")
+    return depart.to_numpy(dtype=np.float64)
+
+
+def relative_leg(ctx, outbound, trips, probs_spec, join_cols, base, last, bound, stats) -> pd.Series:
+    """1.x's schedule_trips_in_leg in relative mode: departures for one direction's trips."""
+    to_from_origin = (trips.trip_num == 1) if outbound else (trips.trip_num == trips.trip_count)
+    do_not_schedule = to_from_origin | (trips.primary_purpose == "atwork")
+    choices = trips.tour_hour[do_not_schedule]
+    if do_not_schedule.all():
+        return choices
+    results = [choices]
+    trips = trips[~do_not_schedule].sort_index()
+    if outbound:
+        trips["next_trip_id"] = np.roll(trips.index, -1)
+        is_final = trips.trip_num == trips.trip_count
+        adjust = "earliest"
+    else:  # as 1.x: each choice sets the previous trip's latest (already scheduled: no effect on choices)
+        trips["next_trip_id"] = np.roll(trips.index, 1)
+        is_final = trips.trip_num == 1
+        adjust = "latest"
+    trips.next_trip_id = trips.next_trip_id.where(~is_final, NO_TRIP_ID)
+    for i in range(trips.trip_num.min(), trips.trip_num.max() + 1):
+        if bound is not None:
+            _preprocess(ctx, bound, trips)
+        nth = trips[trips.trip_num == i]  # both directions in trip number order
+        choices = relative_choices(ctx, nth, probs_spec, join_cols, base)
+        if last:  # choose_most_initial
+            choices = choices.reindex(nth.index)
+            stats["coerced"] += int(choices.isna().sum())
+            choices = choices.fillna(trips[adjust])
+        choices = nth.earliest + choices  # offsets from the trip's earliest period
+        update_tour_earliest(trips, choices, 2)  # inbound: the tour's later trips leave no earlier
+        has_next = nth.next_trip_id != NO_TRIP_ID
+        if has_next.any():
+            next_ids = nth.next_trip_id[has_next]
+            trips.loc[next_ids, adjust] = choices.reindex(next_ids.index).fillna(trips[adjust]).values
+        results.append(choices)
+    return _concat(results)
+
+
+def relative_choices(ctx, nth, probs_spec, join_cols, base) -> pd.Series:
+    """1.x's make_scheduling_choices in relative mode: offsets, without the trips that failed."""
+    choosers = pd.merge(nth.reset_index(), probs_spec, on=join_cols, how="left").set_index(nth.index.name)
+    probs_cols = [c for c in probs_spec.columns if c not in join_cols and str(c).isnumeric()]
+    probs = choosers.loc[:, probs_cols]
+    probs = probs.div(probs.sum(axis=1), axis=0)
+    if probs.isna().values.any():
+        raise ValueError(f"{STEP}: trips with no row in the probabilities table, "
+                         f"e.g. {probs.index[probs.isna().any(axis=1)][:5].tolist()}")
+    probs["fail"] = 1 - probs.sum(axis=1).clip(0, 1)
+    p = probs.to_numpy(dtype=np.float64)
+    bad = np.abs(p.sum(axis=1) - 1) > 0.001  # 1.x's make_choices check
+    if bad.any():
+        raise ValueError(f"{STEP}: probabilities that don't add up to 1, e.g. trips {probs.index[bad][:5].tolist()}")
+    raw = ctx.engine.choose(p, ctx.random.uniform(CHANNEL, probs.index.to_numpy()))
+    failed = raw == probs.columns.get_loc("fail")
+    return pd.Series(raw + base, index=probs.index)[~failed]
+
+
+def _preprocess(ctx, bound, trips: pd.DataFrame) -> None:
+    """1.x's annotate_preprocessors on the leg's trips (in place)."""
+    c = {k: np.asarray(plain(trips[k].to_numpy())) for k in bound.columns_used() - {INDEX}}
+    c[INDEX] = trips.index.to_numpy()
+    with np.errstate(all="ignore"):  # 1.x logs numpy warnings and carries on
+        v = bound.function(c, None, len(trips), TableLookup(ctx), None, {})
+    for target in bound.targets:
+        trips[target] = annotate._update(trips[target].to_numpy() if target in trips else None,
+                                         np.asarray(v[target]))
