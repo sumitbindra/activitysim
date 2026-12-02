@@ -373,7 +373,7 @@ def test_skim_access_and_lookup_options_give_the_same_values(tmp_path):
 
 
 def test_flipped_skims_give_the_same_values_and_are_built_once(tmp_path, monkeypatch):
-    """'flipped': a period's skims for a set of zone pairs read at once at the second skim asked for;
+    """'flipped': a period's skims for a set of zone pairs read at once at the first skim asked for;
     the values are the skim cache's, bit for bit, both ways round, for subsets and skims without a period;
     the flipped files are built once, next to the cache, and reused."""
     from asim_core.skim_access import FlippedSkims
@@ -395,29 +395,27 @@ def test_flipped_skims_give_the_same_values_and_are_built_once(tmp_path, monkeyp
     built = {f.name: f.stat().st_mtime_ns for f in (store.path / "flipped").glob("*.npy")}
     assert sorted(built) == ["AM.npy", "MD.npy", "_no_period.npy"]
     for zp in (pairs, pairs.reversed(), sub):
-        assert held.values_at("S0__AM", zp) is None  # the first skim: looked up as usual
         for name in ["S1__AM", "S2__AM", "S0__AM", "S3__AM"]:
             got = held.values_at(name, zp)
             assert got.flags.c_contiguous and got.dtype == np.float32
             assert np.array_equal(got, store[name][zp.orig, zp.dest]), name
-    assert held.values_at("DIST", pairs) is None
     assert np.array_equal(held.values_at("DIST", pairs), store["DIST"][o, d])
     assert held.values_at("NOT_A_SKIM", pairs) is None
-    assert held.blocks_read == 4
+    assert held.blocks_read == 5  # MD; AM both ways and a subset; skims without a period
     # a period the step declares few skims of, or pairs covering most zone pairs: looked up as usual
     monkeypatch.setattr(FlippedSkims, "MIN_DECLARED", 3)
     few = FlippedSkims(store, ["S0__AM", "S1__AM", "S0__MD", "S1__MD", "S2__MD"])
     assert few.values_at("S0__AM", pairs) is None and few.values_at("S1__AM", pairs) is None
-    assert few.values_at("S0__MD", pairs) is None and few.values_at("S1__MD", pairs) is not None
+    assert few.values_at("S0__MD", pairs) is not None
     monkeypatch.setattr(FlippedSkims, "MIN_DECLARED", 1)
     monkeypatch.setattr(FlippedSkims, "DENSE_SHARE", 0.25)
     dense = FlippedSkims(store, list(mats))
-    assert dense.values_at("S0__MD", pairs) is None and dense.values_at("S1__MD", pairs) is None  # 500 > 225
+    assert dense.values_at("S0__MD", pairs) is None  # 500 pairs > a quarter of 900
     monkeypatch.setattr(FlippedSkims, "DENSE_SHARE", 1.0)
     # too big a block: looked up as usual
     small = FlippedSkims(store, list(mats))
     small.BLOCK_BYTES = 100
-    assert small.values_at("S1__MD", pairs) is None and small.values_at("S2__MD", pairs) is None
+    assert small.values_at("S1__MD", pairs) is None
     # the files are reused, not rebuilt
     again = FlippedSkims(store, list(mats))
     again.values_at("S0__AM", pairs)
