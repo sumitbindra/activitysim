@@ -7,9 +7,10 @@ layered on `prototype_mtc/configs`, with `data_1`: 90 zones (IDs 3093 to
 3849, renumbered from 0 on reading), 48,769 households, 136,477 persons,
 826 skims with SANDAG's periods (`EA` twice, then `AM`, `MD`, `PM`, `EV`).
 None of asim_core was written or checked against it before, so it is an
-out-of-sample test of the ported steps. The two-zone setup (`configs_2_zone`
-on PSRC's model files, with zones inside zones) needs two-zone systems,
-which asim_core doesn't have yet.
+out-of-sample test of the ported steps. Its two-zone setup (`configs_2_zone`,
+on PSRC's model files) hasn't been run; asim_core's two-zone system was
+built and checked on SANDAG's own ABM3 example instead
+([sandag_two_zone.md](sandag_two_zone.md)).
 
 ## Summary
 

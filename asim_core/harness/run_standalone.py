@@ -78,7 +78,7 @@ def main(argv=None) -> int:
         print(f"'{args.through}' is not a step of the 1.x run ({st.steps})")
         return 2
     steps = st.steps[: st.steps.index(args.through) + 1]
-    components = {c.name: c for c in build_components(configs, args.asim1_out)}
+    components = {c.name: c for c in build_components(configs, args.asim1_out, data_dirs=[example / d for d in args.data])}
     missing = [s for s in steps if s not in components]
     if missing:
         why = {s: NOT_BUILT.get(s, "not ported") for s in missing}
