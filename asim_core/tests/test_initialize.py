@@ -148,7 +148,7 @@ def _region(tmp: Path, sample_size: int):
         ,is_adult,persons.age >= ADULT_AGE
         ,has_other_adult,"other_than(persons.household_id, persons.age >= ADULT_AGE)"
         ,age_top,"persons.age.where(persons.age < 80, 80)"
-        ,log_vot,"rng.lognormal_for_df(df, mu=np.log(10), sigma=0.5, broadcast=False)"
+        ,log_vot,"rng.lognormal_for_df(persons, mu=np.log(10), sigma=0.5)"
     """))
     (configs / "annotate_households.csv").write_text(dedent("""\
         Description,Target,Expression

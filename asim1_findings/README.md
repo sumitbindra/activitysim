@@ -956,6 +956,42 @@ summation whose order doesn't depend on threads.
 
 ---
 
+## 25. A formula's random draws depend on what it calls the table
+
+**What happens.** `assign_variables` (`activitysim/core/assign.py`) finds
+random draws in preprocessors and annotations by text: an expression
+containing `rng.lognormal_for_df(df,` is rewritten to use draws made for
+all such rows at once, before the rows run (`normal_for_df(df,
+broadcast=True, size=n)`). Written with another name for the same table,
+e.g. `rng.lognormal_for_df(persons, ...)` (SANDAG's `annotate_persons.csv`,
+with `DF: persons`), the text doesn't match, so the formula calls the random
+manager itself: one draw per row per call, as the row runs.
+
+The two give the same first draw for each row but different later ones:
+reseeding per call moves each row's stream on by one uniform number, while
+the draws made at once take NumPy's second normal from the same pair. For
+10,000 persons with two draws each, the second draw differed for every
+person, and the two sets of second draws were unrelated (correlation 0.035).
+
+- **Renaming the table in a formula changes the results.** Changing SANDAG's
+  `persons` to `df` (the same table) would change every person's
+  non-work time factor.
+- **`broadcast=False` with `df` fails.** The rewritten call asserts
+  `broadcast`, so `rng.lognormal_for_df(df, ..., broadcast=False)` (the
+  random manager's default) stops the run, while the same with `persons`
+  runs.
+- **`rng.random_for_df(...)` is never rewritten**, so uniform draws in
+  formulas are always one call at a time (SANDAG's e-bike ownership).
+
+asim_core does the same as 1.x: draws written with `df` are made all at
+once; with another name, one call at a time, in the rows' order (each
+lognormal through NumPy's own `lognormal`, with C's `exp`).
+
+**Suggested change.** Recognise the draw by the call, not the text (any name
+for the table), and choose one way to draw.
+
+---
+
 ## Not issues, but worth knowing
 
 - **Legacy and sharrow runs give the same choices on MTC, but stored
