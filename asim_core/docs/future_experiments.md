@@ -68,11 +68,13 @@ a new cache; two processes building the same cache at once.
 
 **What it is.** For a region whose skim file doesn't fit in memory, a step
 would read each skim it needs in one plain read, look up all its rows in
-it, and let it go before the next. That is a `skim_access` alternative,
-next to `memory_map` (today's), `prefault` and `in_memory`. `in_memory`
-copies all of a step's skims at once, which for SANDAG would be 34 GB or
-more per step. Each step must look up each skim for all its rows at once,
-as the skim reuse alternative already arranges.
+it, and let it go before the next. The reading part exists as the
+`skim_access` alternative `whole` (each skim read whole when first needed,
+the most recently used kept up to 1 GB). What doesn't exist yet: steps
+asking for each skim once for all their rows. Today they ask in every
+batch, and skim reuse (`once`) shares a skim only within a batch.
+`in_memory` copies all of a step's skims at once, which for SANDAG would be
+34 GB or more per step.
 
 **Why.** SANDAG's full-scale skims are 172 GB (1,755 matrices of 4,947
 zones), and 1.x as SANDAG runs it needs a 1 TB server. On a 32 GB Windows
@@ -86,7 +88,10 @@ from disk:
 | work location logsums | 5.3 min | 1.4 min |
 
 From memory the order flips (0.015 s per skim today, against 0.038 s), so
-today's way stays the default for regions whose skims fit.
+today's way stays the default for regions whose skims fit. Measured on full
+MTC (skims in memory, `skim_experiments.md`, follow-up 3): with `whole`
+the run takes 2.5 times as long (307 to 315 s against 121 s; 1.x 582 s),
+mostly skims read again in each batch (trip destination 35 → 152 s).
 
 **Choosing.** It could be picked by a setting, or automatically when the
 skim file is bigger than the memory available. The values are the same

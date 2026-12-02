@@ -363,13 +363,31 @@ def test_skim_access_and_lookup_options_give_the_same_values(tmp_path):
     o, d = rng.integers(0, 40, 5000), rng.integers(0, 40, 5000)
     names = ["S1__AM", "S3__MD", "S4__AM"]
     ref = {n: store[n][o, d] for n in names}
-    for access in ("memory_map", "prefault", "in_memory"):
+    for access in ("memory_map", "prefault", "in_memory", "whole"):
         for lookup in ("index_2d", "flat_take"):
             e = Engine({"skim_access": access, "skim_lookup": lookup})
             held = e.skim_access(store, names)
             for n in names:
                 assert np.array_equal(e.skim_lookup(held[n], o, d), ref[n]), (access, lookup, n)
             assert np.array_equal(held.positions(np.arange(5)), store.positions(np.arange(5)))
+
+
+def test_whole_skims_keep_the_most_recently_used_within_their_budget(tmp_path):
+    """'whole' reads a skim once while it stays within the budget, again once let go; same values."""
+    from asim_core.skim_access import WholeSkims
+
+    rng = np.random.default_rng(2)
+    mats = {f"S{k}": rng.random((30, 30)).astype(np.float32) for k in range(4)}
+    write_omx(tmp_path / "s.omx", mats)
+    store = import_omx(tmp_path / "s.omx", tmp_path / "cache")
+    one = 30 * 30 * 4
+    held = WholeSkims(store, list(mats), budget=2 * one)  # room for two
+    for name in ["S0", "S1", "S0", "S2", "S0", "S1"]:
+        assert np.array_equal(held[name], store[name])
+    # S0, S1 read; S0 kept (used again); S2 read, S1 let go; S0 kept; S1 read again
+    assert held.reads == 4
+    with pytest.raises(KeyError):
+        held["MISSING"]
 
 
 def test_prefault_without_madvise_reads_the_pages(tmp_path, monkeypatch):

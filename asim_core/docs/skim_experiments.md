@@ -302,6 +302,60 @@ runs' spread. Memory is unchanged.
 the 8 steps in one process); per step in fresh processes, faster in
 mandatory scheduling and not measurably different elsewhere.
 
+## Follow-up 3: each skim read whole (`whole`)
+
+**Why.** SANDAG's full-scale skims are 172 GB. On a 32 GB laptop, where
+they can't stay in memory, reading each skim whole (one plain read) was
+about 8 times faster than the memory map (`probes/sandag_full`: trip mode
+choice 2.6 against 21.9 min of skim reading at 100,000 households). The
+question here: what would that way cost a region whose skims fit in memory,
+if it were the default?
+
+**What it does.** `skim_access: whole` reads a skim whole from the skim file
+the first time a lookup asks for it, and keeps the most recently used ones
+up to 1 GB (about 120 of full MTC's skims, 10 of SANDAG's). The steps
+themselves are unchanged: they ask for skims as their formulas and batches
+need them, and a skim let go is read again when asked for again.
+
+**Full MTC** (1,475 zones, 826 skims, 7.2 GB, all in memory), 50,000
+households, one process, `initialize_landuse` through `trip_mode_choice`.
+Two runs each, alternating, skim file warmed first; 2 December 2026.
+
+| | asim_core default (`memory_map`) | `whole` | 1.x |
+|---|---|---|---|
+| all these steps | 120.5, 122.3 s | 306.9, 315.1 s (2.5 to 2.6 times) | 582 s (603 s with the output steps) |
+| own memory, highest | 1.26 GB | 2.22 GB | |
+| results | 219 of 219 columns 1.x's | 219 of 219 columns 1.x's | |
+
+Where the time goes (seconds, faster of the two runs; 1.x from its full run,
+`profiles_by_step.md`):
+
+| Step | default | `whole` | 1.x |
+|---|---|---|---|
+| trip_destination | 35.5 | 152.4 | 165.0 |
+| mandatory_tour_scheduling | 12.8 | 43.0 | 72.0 |
+| trip_mode_choice | 4.8 | 19.7 | 18.6 |
+| tour_mode_choice_simulate | 2.1 | 15.2 | 10.5 |
+| workplace_location | 17.4 | 24.1 | 82.3 |
+| school_location | 5.8 | 8.7 | 32.0 |
+| non_mandatory_tour_destination | 15.3 | 17.5 | 74.8 |
+
+- **As a default it would give back most of the gain on regions whose
+  skims fit:** 2.5 times slower than today's default, still about 1.9
+  times faster than 1.x; slower than 1.x in the two mode choice steps.
+- **Most of the cost is skims read again.** A step asks for a skim in each
+  batch (trip destination: per purpose, sample and leg), and the 1 GB kept
+  doesn't hold a step's skims, so each batch reads them whole again: trip
+  destination 35.5 → 152.4 s. The memory map reads only the pages the
+  lookups touch, and they stay in the system's cache.
+- **For skims bigger than memory, the same holds.** The probe's 8 times
+  assumed each skim read once per step. With today's batches, a step would
+  read some skims several times. To get the probe's gain, a step would
+  have to look each skim up for all its rows at once.
+- **So `memory_map` stays the default; `whole` is an experiment** for skim
+  files bigger than memory, and is only worth using together with that
+  restructuring.
+
 ## Reproducing
 
 ```bash
