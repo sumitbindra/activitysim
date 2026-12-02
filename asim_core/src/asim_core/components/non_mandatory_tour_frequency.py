@@ -139,6 +139,7 @@ def non_mandatory_tour_frequency(configs_dirs: Sequence[str | Path],
         made = {"persons": {OUTPUT}, "tours": set(TOUR_COLUMNS) | set(available.get("tours", set()))}
         bound_ann, ann_needs, _ = annotate.bind(annotations, available, made)
         resolved["annotations"] = bound_ann
+        resolved["escort"] = "school_escort_tours" in available
         needs = {t: set(c) for t, c in resolved["view_needs"].items()}
         if "tours" in available:
             needs["tours"] = set(available["tours"])  # added to, as 1.x
@@ -221,7 +222,10 @@ def non_mandatory_tour_frequency(configs_dirs: Sequence[str | Path],
         tours = set_tour_index(tours, channels)
         tours["tour_type"] = tours["tour_type"].astype(tour_type)
         old = ctx.table_frame("tours") if ctx.has("tours") else None
-        tours_table = Table.from_pandas("tours", extend_table(old, tours[TOUR_COLUMNS]))
+        all_tours = extend_table(old, tours[TOUR_COLUMNS])
+        if resolved["escort"]:  # 1.x: the tour counts again, the school escort tours among them
+            all_tours = recompute_tour_count_statistics(all_tours)
+        tours_table = Table.from_pandas("tours", all_tours)
         ctx.create_table(tours_table)
 
         made = {"persons": {OUTPUT: frequency}}
@@ -250,6 +254,21 @@ def _interaction_rows(ch: dict, batch: np.ndarray, alt_values: dict, used: set) 
         if name in used or c in used:
             rows[name] = np.repeat(np.asarray(v)[batch], n_alts) if np.ndim(v) else v
     return rows
+
+
+def recompute_tour_count_statistics(tours: pd.DataFrame) -> pd.DataFrame:
+    """1.x's recompute_tour_count_statistics (school escorting): each person's tours numbered again,
+    by type and in all, in the table's order, as 8-bit integers."""
+    tours = tours.copy()
+    grouped = tours.groupby(["person_id", "tour_type"])
+    tours["tour_type_num"] = grouped.cumcount() + 1
+    tours["tour_type_count"] = tours["tour_type_num"] + grouped.cumcount(ascending=False)
+    grouped = tours.groupby("person_id")
+    tours["tour_num"] = grouped.cumcount() + 1
+    tours["tour_count"] = tours["tour_num"] + grouped.cumcount(ascending=False)
+    for c in ("tour_count", "tour_num", "tour_type_num", "tour_type_count"):
+        tours[c] = tours[c].astype("int8")
+    return tours
 
 
 def extend_tour_counts(ctx: StepContext, persons: pd.DataFrame, tour_counts: pd.DataFrame,

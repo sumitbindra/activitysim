@@ -25,12 +25,19 @@ As 1.x does it:
 5. ``persons.cdap_activity`` (a category with '', M, N, H), then the
    settings' ``annotate_persons`` and ``annotate_households``.
 
+**Joint tours** (``ADD_JOINT_TOUR_UTILITY``, SANDAG): for households of two
+or more, each pattern with at least two members out of home also comes as a
+joint tour pattern (``'MNJ'``), whose utility adds terms built from
+``JOINT_TOUR_COEFFICIENTS`` (1.x's build_cdap_joint_spec: household terms,
+and terms per member that depend on the member's activity, on the members'
+``JOINT_TOUR_USEFUL_COLUMNS``). ``households.has_joint_tour`` is 1 for a
+household choosing one.
+
 The interaction spec, the chooser table per household size and the
 interaction codes (``p1_p3 == 13``: members 1 and 3 have person types 1
 and 3, in either order) follow 1.x's code, with pandas where 1.x's results
 depend on pandas' sorting and merging.
 
-Not supported yet: ``ADD_JOINT_TOUR_UTILITY`` (none of the examples uses it).
 """
 
 from __future__ import annotations
@@ -48,10 +55,10 @@ from ..component import Component, MissingInputError, StepContext
 from ..logit import FormulaValues
 from ..spec.definition import ChoiceModelDefinition, Term
 from ..spec.legacy import find_config_file, load_choice_model, load_top_settings, read_settings
-from ..spec.translate import INDEX
+from ..spec.translate import INDEX, build_function, compile_function, translate
 from . import annotate
 from .runtime import TableLookup
-from .simple_choice import ChooserView
+from .simple_choice import PERSONS_MERGED
 
 STEP = "cdap_simulate"
 OUTPUT = "cdap_activity"
@@ -59,12 +66,7 @@ CATEGORIES = ["", "M", "N", "H"]  # 1.x's category for cdap_activity
 ACTIVITIES = ["M", "N", "H"]
 MAX_HHSIZE = 5
 MAX_INTERACTION_CARDINALITY = 3
-# 1.x's persons_merged
-VIEW = ChooserView("persons", [
-    ("households", "household_id"),
-    ("land_use", "home_zone_id"),
-    ("accessibility", "home_zone_id"),
-])
+VIEW = PERSONS_MERGED  # 1.x's persons_merged
 BASE_COLUMNS = {"household_id", "ptype", "age", "hhsize"}
 HANDLED = ["preprocessor", "annotate_persons", "annotate_households"]
 
@@ -84,8 +86,8 @@ def cdap_simulate(configs_dirs: Sequence[str | Path], settings_file: str = "cdap
     configs_dirs = [Path(d) for d in configs_dirs]
     settings = read_settings(configs_dirs, settings_file)
     top = load_top_settings(configs_dirs)
-    if settings.get("ADD_JOINT_TOUR_UTILITY"):
-        raise NotImplementedError(f"{settings_file}: ADD_JOINT_TOUR_UTILITY")
+    add_joint = bool(settings.get("ADD_JOINT_TOUR_UTILITY"))
+    useful = list(settings.get("JOINT_TOUR_USEFUL_COLUMNS") or [])  # members' columns for the joint terms
     person_type_map = settings.get("PERSON_TYPE_MAP") or {}
     if not {"WORKER", "CHILD"} <= set(person_type_map):
         raise ValueError(f"{settings_file}: PERSON_TYPE_MAP needs WORKER and CHILD")
@@ -106,7 +108,21 @@ def cdap_simulate(configs_dirs: Sequence[str | Path], settings_file: str = "cdap
                                                         "cdap_interaction_coefficients.csv"))),
         {k: c.value for k, c in indiv.coefficients.items()})
     build = SPEC_BUILDERS[interaction_specs]
-    specs = {k: build(interaction, k) for k in range(2, MAX_HHSIZE + 1)}
+    specs = {k: build(interaction, k, joint_tour_alt=add_joint) for k in range(2, MAX_HHSIZE + 1)}
+    joint_models = {}
+    if add_joint:  # the joint tour terms, by household size: (function, matrix, alternatives, columns)
+        joint_coefficients = pd.read_csv(find_config_file(configs_dirs, str(settings.get(
+            "JOINT_TOUR_COEFFICIENTS", "cdap_joint_tour_coefficients.csv"))), comment="#")
+        for k in range(2, MAX_HHSIZE + 1):
+            joint_spec = build_cdap_joint_spec(joint_coefficients, k)
+            if list(joint_spec.columns) != list(specs[k].columns):
+                raise ValueError(f"CDAP joint tour spec for {k} members: other alternatives than the household spec")
+            items = [(f"joint_{i + 1}", translate(e.split(" # (")[0], indiv.constants))
+                     for i, e in enumerate(joint_spec.index)]
+            name = f"cdap_joint_{k}"
+            source = build_function(name, items)
+            joint_models[k] = (compile_function(source, name), joint_spec.astype(np.float64).values,
+                               set().union(*(t.columns for _, t in items)), source)
     hh_models = {k: (list(spec.index), spec.astype(np.float64).values, list(spec.columns))
                  for k, spec in specs.items()}
 
@@ -132,7 +148,7 @@ def cdap_simulate(configs_dirs: Sequence[str | Path], settings_file: str = "cdap
     resolved: dict = {}
 
     def resolve_needs(available):
-        wanted = set(BASE_COLUMNS) | indiv_columns | fixed_columns
+        wanted = set(BASE_COLUMNS) | indiv_columns | fixed_columns | set(useful)
         extra: dict[str, set[str]] = {}
         if pre_spec is not None:
             bound = pre_spec.bind(VIEW.columns(available), {t: available.get(t, set()) for t in pre_tables})
@@ -146,13 +162,16 @@ def cdap_simulate(configs_dirs: Sequence[str | Path], settings_file: str = "cdap
         if missing:
             raise MissingInputError(f"persons (with households) lack {missing}")
         resolved["view_needs"] = view_needs = VIEW.resolve(wanted, available)
-        bound_ann, ann_needs, ann_provides = annotate.bind(annotations, available, {"persons": {OUTPUT}})
+        made_cols = {"persons": {OUTPUT}, **({"households": {"has_joint_tour"}} if add_joint else {})}
+        bound_ann, ann_needs, ann_provides = annotate.bind(annotations, available, made_cols)
         resolved["annotations"] = bound_ann
         needs = {t: set(c) for t, c in view_needs.items()}
         for src in (extra, ann_needs):
             for t, c in src.items():
                 needs[t] = needs.get(t, set()) | set(c)
         needs.setdefault("persons", set()).add("household_id")
+        if add_joint:
+            needs.setdefault("households", set())
         return {t: sorted(c) for t, c in needs.items()}
 
     def run(ctx: StepContext):
@@ -187,6 +206,8 @@ def cdap_simulate(configs_dirs: Sequence[str | Path], settings_file: str = "cdap
         indiv_df["ptype"] = np.asarray(cols["ptype"])[ranked]
         indiv_df["cdap_rank"] = rank[ranked]
         indiv_df["hhsize"] = hhsize[ranked]
+        for c in useful:  # 1.x: JOINT_TOUR_USEFUL_COLUMNS, each member's, for the joint tour terms
+            indiv_df[c] = np.asarray(cols[c])[ranked]
 
         # 3. one joint choice per household, by household size
         patterns = []
@@ -196,13 +217,18 @@ def cdap_simulate(configs_dirs: Sequence[str | Path], settings_file: str = "cdap
                 hh_ids = one.household_id.to_numpy()
                 utils, alts = one[ACTIVITIES].to_numpy(), ACTIVITIES
             else:
-                choosers = hh_choosers(indiv_df, k)
+                choosers = hh_choosers(indiv_df, k, useful)
                 hh_ids = choosers.index.to_numpy()
                 if len(hh_ids) == 0:
                     continue
                 exprs, matrix, alts = hh_models[k]
                 terms = [_spec_term(choosers, e) for e in exprs]
                 utils = ctx.engine.utilities(terms, matrix, len(choosers))
+                if add_joint:  # plus the joint tour terms (1.x: utils.add(joint_tour_utils))
+                    fn, joint_matrix, joint_cols, _ = joint_models[k]
+                    c = {name: choosers[name].to_numpy() for name in joint_cols}
+                    with np.errstate(all="ignore"):
+                        utils = utils + ctx.engine.utilities(FormulaValues(fn, c), joint_matrix, len(choosers))
             if len(hh_ids) == 0:
                 continue
             probs, bad = ctx.engine.probabilities(utils, shift=shift)
@@ -239,10 +265,15 @@ def cdap_simulate(configs_dirs: Sequence[str | Path], settings_file: str = "cdap
 
         # 5. annotations
         made = {"persons": {OUTPUT: result}}
+        if add_joint:  # 1.x: 1 for a household choosing a joint tour pattern; reindexed to the households
+            flag = pattern.apply(lambda x: 1 if "J" in x else 0) if len(pattern) else pd.Series(dtype=np.int64)
+            made["households"] = {"has_joint_tour": flag.reindex(ctx.ids("households")).to_numpy()}
         annotate.run(ctx, resolved["annotations"], made)
         return {t: dict(v) for t, v in made.items()}
 
     provides = {"persons": [OUTPUT]}
+    if add_joint:
+        provides["households"] = ["has_joint_tour"]
     for a in annotations:
         for target in a.spec.targets:
             if target not in provides.setdefault(a.table, []):
@@ -336,11 +367,21 @@ def read_interaction_coefficients(path, coefficient_values: dict) -> pd.DataFram
     return df
 
 
-def build_cdap_spec(interaction: pd.DataFrame, hhsize: int) -> pd.DataFrame:
-    """1.x's build_cdap_spec (without joint tours): rows carrying each member's individual
-    utilities, then the interaction rows; the coefficients put in for their slugs."""
-    hhsize = min(hhsize, MAX_HHSIZE)
+def _alternatives(hhsize: int, joint_tour_alt: bool) -> list[str]:
+    """1.x's patterns for a household size; with joint tours, also each pattern with at least two
+    members out of home, with 'J' added."""
     alternatives = ["".join(t) for t in itertools.product("HMN", repeat=hhsize)]
+    if joint_tour_alt:
+        alternatives += ["".join(t) + "J" for t in itertools.product("HMN", repeat=hhsize)
+                         if t.count("M") + t.count("N") >= 2]
+    return alternatives
+
+
+def build_cdap_spec(interaction: pd.DataFrame, hhsize: int, joint_tour_alt: bool = False) -> pd.DataFrame:
+    """1.x's build_cdap_spec: rows carrying each member's individual utilities, then the
+    interaction rows; the coefficients put in for their slugs."""
+    hhsize = min(hhsize, MAX_HHSIZE)
+    alternatives = _alternatives(hhsize, joint_tour_alt)
     spec = pd.DataFrame(columns=["Expression"] + alternatives)
     for pnum in range(1, hhsize + 1):
         for activity in ACTIVITIES:
@@ -375,7 +416,7 @@ def build_cdap_spec(interaction: pd.DataFrame, hhsize: int) -> pd.DataFrame:
     return spec
 
 
-def build_cdap_spec_numpy(interaction: pd.DataFrame, hhsize: int) -> pd.DataFrame:
+def build_cdap_spec_numpy(interaction: pd.DataFrame, hhsize: int, joint_tour_alt: bool = False) -> pd.DataFrame:
     """
     The same table as ``build_cdap_spec`` (1.x's algorithm, kept as the
     reference), built on NumPy arrays instead of one pandas row at a time:
@@ -384,8 +425,8 @@ def build_cdap_spec_numpy(interaction: pd.DataFrame, hhsize: int) -> pd.DataFram
     and memory layout for every example's coefficients.
     """
     hhsize = min(hhsize, MAX_HHSIZE)
-    alternatives = ["".join(t) for t in itertools.product("HMN", repeat=hhsize)]
-    letters = np.array([list(a) for a in alternatives])  # (alternatives, members)
+    alternatives = _alternatives(hhsize, joint_tour_alt)
+    letters = np.array([list(a[:hhsize]) for a in alternatives])  # (alternatives, members)
     expressions: list[str] = []
     cells: list[np.ndarray] = []  # per row: 1, a slug, or None (empty), per alternative
     where: dict[str, int] = {}
@@ -428,10 +469,75 @@ def build_cdap_spec_numpy(interaction: pd.DataFrame, hhsize: int) -> pd.DataFram
     return spec
 
 
-def hh_choosers(indiv: pd.DataFrame, hhsize: int) -> pd.DataFrame:
+def build_cdap_joint_spec(joint_tour_coefficients: pd.DataFrame, hhsize: int) -> pd.DataFrame:
+    """
+    1.x's build_cdap_joint_spec, step by step: the joint tour terms for the
+    household size's patterns (counted for the joint tour patterns only).
+    A coefficient row without a ``dependency`` applies to every pattern; one
+    with a dependency (``M_px``: member x's activity is M) gets a row per
+    member, for the patterns where that member has that activity; one whose
+    expression has ``_pxprod`` (conditions joined by ``|``) gets a row per
+    combination of the conditions over the members, for the patterns where
+    every member meeting the first condition has the activity.
+    """
+    hhsize = min(hhsize, MAX_HHSIZE)
+    expression_name = "Expression"
+    alternatives = _alternatives(hhsize, True)
+    spec = pd.DataFrame(columns=[expression_name] + alternatives)
+    for pnum in range(1, hhsize + 1):
+        for activity in ["M", "N", "H"]:
+            new_row_index = len(spec)
+            spec.loc[new_row_index, expression_name] = f"{activity}_p{pnum}"
+            spec.loc[new_row_index, [alt for alt in alternatives if alt[pnum - 1] == activity]] = 1
+    for row in joint_tour_coefficients.itertuples():
+        if row.dependency is np.nan:
+            new_row_index = len(spec)
+            spec.loc[new_row_index, expression_name] = row.Expression
+            spec.loc[new_row_index, alternatives] = row.coefficient
+            continue
+        dependency_name, expression, coefficient = row.dependency, row.Expression, row.coefficient
+        if dependency_name not in ["M_px", "N_px", "H_px"]:
+            continue  # 1.x ignores other dependencies
+        if "_pxprod" in expression:
+            prod_conds = [j.strip() for j in row.Expression.split("|")]
+            for expression_tup in itertools.product(range(len(prod_conds)), repeat=hhsize):
+                expression_list, dependency_list = [], []
+                for counter in range(len(expression_tup)):
+                    expression_list.append(prod_conds[expression_tup[counter]].replace("xprod", str(counter + 1)))
+                    if expression_tup[counter] == 0:
+                        dependency_list.append(dependency_name.replace("x", str(counter + 1)))
+                expression_value = "&".join(expression_list)
+                dependency_value = pd.Series(np.ones(len(alternatives)), index=alternatives)
+                for dependency in dependency_list:
+                    dependency_value *= spec.loc[spec[expression_name] == dependency, alternatives].squeeze().fillna(0)
+                new_row_index = len(spec)
+                spec.loc[new_row_index] = dependency_value
+                spec.loc[new_row_index, expression_name] = expression_value
+                spec.loc[new_row_index, alternatives] = spec.loc[new_row_index, alternatives] * coefficient
+        elif "_px" in expression:
+            for pnum in range(1, hhsize + 1):
+                dependency_name = row.dependency.replace("x", str(pnum))
+                expression = row.Expression.replace("x", str(pnum))  # 1.x replaces every x
+                new_row_index = len(spec)
+                spec.loc[new_row_index] = spec.loc[spec[expression_name] == dependency_name].squeeze()
+                spec.loc[new_row_index, expression_name] = expression
+                spec.loc[new_row_index, alternatives] = spec.loc[new_row_index, alternatives] * coefficient
+    spec = spec[~spec[expression_name].str.startswith(("M_p", "N_p", "H_p"))]  # the dependency rows go
+    spec.set_index(expression_name, inplace=True)
+    for c in spec.columns:
+        spec[c] = spec[c].fillna(0)
+    _uniquify_index(spec)
+    for c in alternatives:  # the terms count for the joint tour patterns only
+        if not c.endswith("J"):
+            spec[c] = 0
+    return spec
+
+
+def hh_choosers(indiv: pd.DataFrame, hhsize: int, useful: Sequence[str] = ()) -> pd.DataFrame:
     """1.x's hh_choosers: one row per household of this size (5: five or more), each ranked
-    member's utilities and person type, and the interaction codes (p1_p3 == 13)."""
-    merge_cols = ["household_id", "ptype", "M", "N", "H"]
+    member's utilities and person type (and ``useful`` columns, for joint tours), and the
+    interaction codes (p1_p3 == 13)."""
+    merge_cols = ["household_id", "ptype", "M", "N", "H", *useful]
     include = indiv.hhsize == hhsize if hhsize < MAX_HHSIZE else indiv.hhsize >= MAX_HHSIZE
 
     def add_pn(cols, pnum):
