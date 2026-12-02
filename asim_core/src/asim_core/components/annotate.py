@@ -142,9 +142,11 @@ def run(ctx: StepContext, bound: Sequence[BoundAnnotation], made: dict[str, dict
         draws = None
         if ba.bound.n_random:
             # rng.lognormal_for_df on the table's own stream (its index names the channel)
-            if ba.bound.draws_per_call:  # one draw per row per call, as 1.x's broadcast=False
-                draws = np.column_stack([np.asarray(ctx.random.normal(a.table, ids, 1)).reshape(len(ids))
-                                         for _ in range(ba.bound.n_random)])
+            if ba.bound.draws_per_call:  # one draw per row per call, in the rows' order (as 1.x)
+                draws = np.column_stack([
+                    np.asarray(ctx.random.uniform(a.table, ids, 1) if kind == "uniform"
+                               else ctx.random.normal(a.table, ids, 1)).reshape(len(ids))
+                    for kind in ba.bound.draw_kinds])
             else:
                 draws = np.asarray(ctx.random.normal(a.table, ids, ba.bound.n_random)).reshape(len(ids), -1)
         with np.errstate(all="ignore"):  # 1.x logs numpy warnings and carries on

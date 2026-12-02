@@ -78,7 +78,7 @@ NP_VALUES = {"inf", "nan", "pi"}  # np.inf, np.nan, np.pi
 ASTYPE_NAMES = {"int", "float", "bool"}  # .astype(int) etc.
 # 1.x's time-window functions formulas may call (components/overlap.py)
 WINDOW_FUNCTIONS = {"hh_time_window_overlap", "person_time_window_overlap", "person_max_window"}
-ASTYPE_STRINGS = {"int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
+ASTYPE_STRINGS = {"int", "float", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
                   "float32", "float64", "bool"}
 
 _BINOPS = {
@@ -105,8 +105,10 @@ class Translated:
     coefficients: set[str] = field(default_factory=set)  # used as k['name']
     tables: set[tuple[str, str]] = field(default_factory=set)  # (table, column) looked up by ID
     random_draws: bool = False
-    # rng.lognormal_for_df's broadcast: True (all of a spec's draws at once), False (one per call)
+    # True: drawn with the spec's other draws, all at once (1.x: rng.lognormal_for_df(df, ...));
+    # False: one draw per row per call (rng.lognormal_for_df(persons, ...), rng.random_for_df(...))
     random_broadcast: bool | None = None
+    random_kind: str | None = None  # 'normal' (lognormal draws) or 'uniform' (rng.random_for_df)
     # asim_core's language: (table role, column) for each column read, e.g. ('person', 'age')
     qualified: set[tuple[str, str]] = field(default_factory=set)
 
@@ -260,6 +262,7 @@ class _Translator:
         # name -> key column: lambdas counting another table's rows per key (person_count)
         self.count_functions = dict(count_functions or {})
         self.random_broadcast: bool | None = None
+        self.random_kind: str | None = None
         self.constants = constants
         self.python_mode = python_mode
         self.assigned = assigned
@@ -493,6 +496,10 @@ class _Translator:
                 self.fail(node, "df[...] needs a column name or a condition on the rows")
             if isinstance(node.value, ast.Name) and node.value.id in self.skim_accessors:
                 return self.skim(node)
+            if (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
+                    and isinstance(node.value.func.value, ast.Name) and node.value.func.value.id == "rng"
+                    and node.value.func.attr == "random_for_df"):
+                return self.uniform(node)
             if isinstance(node.value, ast.Name) and node.value.id in self.table_columns:
                 name = self.fold(node.slice)
                 if isinstance(name, str):
@@ -518,9 +525,14 @@ class _Translator:
                 if names and names <= set(self.coefficient_names) | set(self.constants):
                     return (f"({self.visit(node.body)} if bool({self.visit(node.test)}) "
                             f"else {self.visit(node.orelse)})")
+                if self._whole_column_test(node.test):
+                    # a test of whole columns, e.g. all(_naics_code != 0): decided when the rows run,
+                    # as in 1.x; both branches' columns are read
+                    return (f"({self.visit(node.body)} if bool({self.visit(node.test)}) "
+                            f"else {self.visit(node.orelse)})")
                 self.fail(node, "the condition of 'x if condition else y' must be decided "
-                                "when the model loads (constants and column names only), or depend "
-                                "on coefficients only")
+                                "when the model loads (constants and column names only), depend "
+                                "on coefficients only, or test whole columns with all() or any()")
             return self.visit(node.body if test else node.orelse)
 
         if isinstance(node, ast.BinOp):
@@ -553,6 +565,17 @@ class _Translator:
             return self.call(node)
 
         self.fail(node, f"unsupported syntax ({type(node).__name__})")
+
+    @staticmethod
+    def _whole_column_test(node: ast.AST) -> bool:
+        """all(...) or any(...) (or not, and, or of them): one True or False for the whole table."""
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("all", "any"):
+            return True
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return _Translator._whole_column_test(node.operand)
+        if isinstance(node, ast.BoolOp):
+            return all(_Translator._whole_column_test(v) for v in node.values)
+        return False
 
     def compare(self, node: ast.Compare) -> str:
         member = self.membership(node)
@@ -661,6 +684,11 @@ class _Translator:
         if (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
                 and func.value.id in self.skim_accessors and func.attr == "lookup"):
             return self.skim_lookup(node, func.value.id)
+        # Python's all()/any() over a column: whether every (some) value is true
+        if isinstance(func, ast.Name) and func.id in ("all", "any") and func.id not in self.functions:
+            if len(node.args) != 1 or node.keywords:
+                self.fail(node, f"{func.id}() takes one column")
+            return f"{func.id}(np.asarray({self.visit(node.args[0])}).ravel())"
         # Python's abs() on a column is NumPy's absolute value (pandas Series.__abs__)
         if isinstance(func, ast.Name) and func.id == "abs" and func.id not in self.functions:
             if len(node.args) != 1 or node.keywords:
@@ -1178,6 +1206,17 @@ class _Translator:
             # the rows' own column, looked up by their IDs: reindex(df.selected_vehicle, df.parent_tour_id)
             return f"_series_reindex(pd.Series({self.visit(first)}, index={self.column(INDEX)}), " \
                    f"{self.visit(node.args[1])})"
+        # how many of the rows have each key, looked up by a column: reindex(df.groupby('zone').size(), df.zone)
+        if (isinstance(first, ast.Call) and isinstance(first.func, ast.Attribute) and first.func.attr == "size"
+                and not first.args and isinstance(first.func.value, ast.Call)
+                and isinstance(first.func.value.func, ast.Attribute) and first.func.value.func.attr == "groupby"
+                and isinstance(first.func.value.func.value, ast.Name)
+                and first.func.value.func.value.id in self.df_names
+                and len(first.func.value.args) == 1 and not first.func.value.keywords):
+            col = self.fold(first.func.value.args[0])
+            if not isinstance(col, str):
+                self.fail(node, "groupby() needs a column name in quotes")
+            return f"_series_reindex(_group_size({self.column(col)}), {self.visit(node.args[1])})"
         mean = self.group_mean(first)
         if mean is not None:
             table, key, col = mean
@@ -1336,29 +1375,59 @@ class _Translator:
             self.fail(node, "pd.cut() is supported as pd.cut(x, bins=[...], labels=[...])")
         return f"_cut({self.visit(node.args[0])}, {self.visit(kw['bins'])}, {self.visit(kw['labels'])})"
 
+    def uniform(self, node: ast.Subscript) -> str:
+        """rng.random_for_df(df)[:, 0]: a uniform draw for each row, from its stream (1.x: one per row
+        per call, made when the row runs)."""
+        call = node.value
+        if self.random_index is None:
+            self.fail(node, "random draws are only available in assignment specs")
+        if not (len(call.args) == 1 and not call.keywords and isinstance(call.args[0], ast.Name)
+                and call.args[0].id in self.df_names):
+            self.fail(node, "rng.random_for_df() must draw one number for the table's rows (df)")
+        key = node.slice
+        if not (isinstance(key, ast.Tuple) and len(key.elts) == 2 and isinstance(key.elts[0], ast.Slice)
+                and key.elts[0].lower is None and key.elts[0].upper is None and key.elts[0].step is None
+                and self.fold(key.elts[1]) == 0):
+            self.fail(node, "rng.random_for_df(df) is supported as rng.random_for_df(df)[:, 0]")
+        self.random_draws = True
+        self.random_broadcast = False
+        self.random_kind = "uniform"
+        return f"r[:, {self.random_index}]"
+
     def lognormal(self, node: ast.Call) -> str:
         func = node.func
         if func.attr != "lognormal_for_df":
             self.fail(node, f"rng.{func.attr}() is not supported (only rng.lognormal_for_df)")
         if self.random_index is None:
             self.fail(node, "random draws are only available in assignment specs")
-        if not (len(node.args) == 1 and isinstance(node.args[0], ast.Name) and node.args[0].id == "df"):
-            self.fail(node, "lognormal_for_df() must draw for df")
+        if not (len(node.args) == 1 and isinstance(node.args[0], ast.Name) and node.args[0].id in self.df_names):
+            self.fail(node, "lognormal_for_df() must draw for the table's rows (df)")
         kw = {k.arg: k.value for k in node.keywords}
         if not {"mu", "sigma"} <= set(kw) or set(kw) - {"mu", "sigma", "broadcast", "scale"}:
             self.fail(node, "lognormal_for_df() takes mu, sigma, broadcast and scale")
-        broadcast = self.fold(kw["broadcast"]) if "broadcast" in kw else False
-        if not isinstance(broadcast, bool):
+        broadcast = self.fold(kw["broadcast"]) if "broadcast" in kw else None
+        if broadcast is not None and not isinstance(broadcast, bool):
             self.fail(node, "broadcast must be True or False")
-        # broadcast=True: 1.x draws all of a spec's lognormals in one call; False: one draw per
-        # row per call, from each row's stream (the caller draws accordingly)
-        self.random_broadcast = broadcast
+        # 1.x's assign_variables draws a spec's rng.lognormal_for_df(df, ...) all at once, before
+        # its rows run (whatever broadcast says; broadcast=False makes 1.x fail). Written with
+        # another name for the table (rng.lognormal_for_df(persons, ...)), 1.x calls the random
+        # manager instead: one draw per row per call, through NumPy's lognormal unless broadcast=True.
+        own_exp = False
+        if node.args[0].id == "df":
+            if broadcast is False:
+                self.fail(node, "rng.lognormal_for_df(df, ..., broadcast=False) fails in 1.x (its draws for "
+                                "df are made all at once)")
+            self.random_broadcast = True
+        else:
+            self.random_broadcast = False
+            own_exp = not broadcast
         scale = self.fold(kw["scale"]) if "scale" in kw else False
         if not isinstance(scale, bool):
             self.fail(node, "scale must be True or False")
         self.random_draws = True
+        self.random_kind = "normal"
         return (f"_lognormal(r[:, {self.random_index}], {self.visit(kw['mu'])}, "
-                f"{self.visit(kw['sigma'])}, scale={scale})")
+                f"{self.visit(kw['sigma'])}, scale={scale}{', c_exp=True' if own_exp else ''})")
 
 
 def translate(
@@ -1432,7 +1501,8 @@ def translate(
     return Translated(formula=formula, source=source, columns=t.columns,
                       constants=t.used_constants, skims=t.skims, names=t.names,
                       skim_uses=t.skim_uses, coefficients=t.coefficients, tables=t.tables,
-                      random_draws=t.random_draws, random_broadcast=t.random_broadcast)
+                      random_draws=t.random_draws, random_broadcast=t.random_broadcast,
+                      random_kind=t.random_kind)
 
 
 _ARITHMETIC = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)
@@ -1523,16 +1593,24 @@ def _astype(x, dtype):
     return np.asarray(x.astype(dtype))
 
 
-def _lognormal(draws, mu, sigma, scale=False):
+def _lognormal(draws, mu, sigma, scale=False, c_exp=False):
     """
     Lognormal values from standard normal draws, as 1.x's assign_variables
     does for rng.lognormal_for_df (scale=True: mu and sigma are the mean and
-    standard deviation of the lognormal distribution itself).
+    standard deviation of the lognormal distribution itself). ``c_exp``: as
+    NumPy's RandomState.lognormal works them out (1.x's draws one call at a
+    time): exp(mu + sigma * draw) with C's exp, which NumPy's np.exp can
+    differ from in the last digit.
     """
     if scale:
         x = 1 + ((sigma * sigma) / (mu * mu))
         mu = np.log(mu / (np.sqrt(x)))
         sigma = np.sqrt(np.log(x))
+    if c_exp:
+        import math
+
+        values = np.broadcast_to(mu + sigma * np.asarray(draws, dtype=np.float64), np.shape(draws))
+        return np.fromiter((math.exp(v) for v in values), dtype=np.float64, count=values.size).reshape(values.shape)
     return np.exp(draws * sigma + mu)
 
 

@@ -106,18 +106,40 @@ def test_undecidable_condition_is_rejected():
         translate("df.a if df.b > 0 else 1", {}, python_mode=True, df_columns={"a", "b"})
 
 
-def test_lognormal_broadcast_modes():
+def test_random_draw_modes():
     def bound(*formulas):
-        return AssignmentSpec(name="r", assignments=[
+        return AssignmentSpec(name="r", df_names=["persons"], assignments=[
             Assignment(target=f"a{i}", formula=f) for i, f in enumerate(formulas)]).bind(set())
 
-    # 1.x's default (broadcast=False): one draw per row per call, from each row's stream
-    b = bound("rng.lognormal_for_df(df, mu=1, sigma=0)", "rng.lognormal_for_df(df, mu=2, sigma=1)")
-    assert b.n_random == 2 and b.draws_per_call
-    assert not bound("rng.lognormal_for_df(df, mu=1, sigma=0, broadcast=True)").draws_per_call
-    with pytest.raises(ValueError, match="mixes lognormal draws"):
-        bound("rng.lognormal_for_df(df, mu=1, sigma=0, broadcast=True)",
-              "rng.lognormal_for_df(df, mu=1, sigma=0)").draws_per_call
+    # rng.lognormal_for_df(df, ...): 1.x's assign_variables draws them all at once, broadcast or not
+    b = bound("rng.lognormal_for_df(df, mu=1, sigma=0)", "rng.lognormal_for_df(df, mu=2, sigma=1, broadcast=True)")
+    assert b.n_random == 2 and not b.draws_per_call and b.draw_kinds == ["normal", "normal"]
+    with pytest.raises(ValueError, match="fails in 1.x"):
+        bound("rng.lognormal_for_df(df, mu=1, sigma=0, broadcast=False)")
+    # another name for the table: 1.x calls the random manager, one draw per row per call
+    b = bound("rng.lognormal_for_df(persons, mu=1, sigma=0.5, scale=True)", "rng.random_for_df(persons)[:,0] < 0.3")
+    assert b.n_random == 2 and b.draws_per_call and b.draw_kinds == ["normal", "uniform"]
+    assert "c_exp=True" in b.source  # NumPy's own lognormal (C's exp)
+    assert "c_exp" not in bound("rng.lognormal_for_df(persons, mu=1, sigma=0.5, broadcast=True)").source
+    with pytest.raises(ValueError, match="mixes random draws"):
+        bound("rng.lognormal_for_df(df, mu=1, sigma=0)", "rng.random_for_df(persons)[:,0]").draws_per_call
+
+
+def test_lognormal_one_call_at_a_time_is_numpys():
+    """1.x's per-call lognormal is RandomState.lognormal: exp(mu + sigma * gauss) with C's exp."""
+    mu, sigma = np.array([0.3, -1.2, 2.5, 0.0]), np.array([0.8, 0.1, 1.7, 2.2])
+    want = [np.random.RandomState(9 + i).lognormal(mean=mu[i], sigma=sigma[i]) for i in range(4)]
+    draws = np.array([np.random.RandomState(9 + i).standard_normal() for i in range(4)])
+    assert _lognormal(draws, mu, sigma, c_exp=True).tolist() == want
+
+
+def test_whole_column_condition_is_decided_when_the_rows_run():
+    s = AssignmentSpec(name="r", assignments=[Assignment(target="_code", formula="df.code"),
+                                              Assignment(target="code", formula="_code.astype('int') if all(_code!=0) else 0")])
+    b = s.bind({"code"})
+    for codes, want in [(np.array([3, "42"], dtype=object), [3, 42]), (np.array([3, 0], dtype=object), [0, 0])]:
+        v = b.function({"code": codes}, None, 2)
+        assert np.asarray(v["code"]).tolist() == want
 
 
 def test_constant_items_and_mapping_by_a_tables_column_match_python_eval():

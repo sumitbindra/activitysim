@@ -515,7 +515,7 @@ class InteractionModelDefinition(BaseModel):
         return compile_function(source, func_name, f"<{func_name}>"), term_coefs, source
 
 
-RANDOM_MARKER = "rng.lognormal_for_df(df,"  # as 1.x's assign_variables looks for it
+RANDOM_MARKERS = ("rng.lognormal_for_df(", "rng.random_for_df(")  # rows that draw random numbers
 
 
 _NOT_A_VIEW = object()
@@ -659,7 +659,7 @@ class BoundAssignments:
     function: Any
     source: str
     targets: list[str]
-    n_random: int  # random draws per row (rng.lognormal_for_df)
+    n_random: int  # random draws per row (rng.lognormal_for_df, rng.random_for_df)
 
     @property
     def translated(self) -> list[Translated]:
@@ -667,13 +667,19 @@ class BoundAssignments:
 
     @property
     def draws_per_call(self) -> bool:
-        """True if the random draws are made one call at a time (rng.lognormal_for_df with
-        broadcast=False: each call takes the next draw of each row's stream), False if all
-        of them at once (broadcast=True)."""
+        """True if the random draws are made one call at a time, each call taking the next draw of
+        each row's stream (1.x: rng.lognormal_for_df(persons, ...), rng.random_for_df(...)); False
+        if all of them at once, before the rows run (1.x: rng.lognormal_for_df(df, ...))."""
         modes = {t.random_broadcast for t in self.translated if t.random_draws}
         if len(modes) > 1:
-            raise ValueError(f"'{self.spec_name}' mixes lognormal draws with and without broadcast")
+            raise ValueError(f"'{self.spec_name}' mixes random draws made all at once (rng.lognormal_for_df(df, "
+                             f"...)) with draws made one call at a time")
         return modes == {False}
+
+    @property
+    def draw_kinds(self) -> list[str]:
+        """Each random draw's kind ('normal' or 'uniform'), in order (r[:, i])."""
+        return [t.random_kind for t in self.translated if t.random_draws]
 
     def columns_used(self) -> set[str]:
         return set().union(set(), *(t.columns for t in self.translated))
@@ -781,7 +787,7 @@ class AssignmentSpec(BaseModel):
         kw["views"] = views  # temporaries holding some rows of a table, filled as found
         for i, a in enumerate(self.assignments):
             random_index = None
-            if RANDOM_MARKER in a.formula:
+            if any(m in a.formula for m in RANDOM_MARKERS):
                 random_index = n_random
                 n_random += 1
             key = counting_lambda(a.formula)
