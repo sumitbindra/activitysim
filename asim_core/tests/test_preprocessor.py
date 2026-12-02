@@ -342,3 +342,21 @@ def test_logic_with_text_matches_pandas():
         ref = eval(formula, {"np": np}, {"df": df})
         got = pd.Series(np.asarray(v[target]))
         assert got.equals(pd.Series(np.asarray(ref))), (target, got.tolist(), list(ref))
+
+
+def test_text_methods_match_pandas():
+    """SANDAG's vehicle preprocessors: .values, astype(str), str.len(), str.contains(..., na=False), as pandas."""
+    rows = [("v", "df.n.values * 2"),
+            ("s", "df.t.astype(str)"),
+            ("age", "df.t.astype(str).str.split('_').str[1].fillna(0).astype(int)"),
+            ("ln", "df.t.str.len()"),
+            ("van", "df.t.str.contains('Van', na=False)")]
+    s = AssignmentSpec(name="r", assignments=[Assignment(target=t, formula=f) for t, f in rows])
+    t = np.array(["Van_3_Gas", np.nan, "Car_10_BEV", "", "SUV"], dtype=object)
+    n = np.array([1, 2, 3, 4, 5])
+    v = s.bind({"t", "n"}).function({"t": t, "n": n}, None, len(t))
+    df = pd.DataFrame({"t": t, "n": n})
+    for target, formula in rows:
+        ref = eval(formula, {"np": np}, {"df": df})
+        got = pd.Series(np.asarray(v[target]))
+        assert got.equals(pd.Series(np.asarray(ref))), (target, got.tolist(), list(ref))

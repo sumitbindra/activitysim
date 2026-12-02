@@ -14,6 +14,8 @@ from pathlib import Path
 
 from .component import Component
 from .components import (
+    adjust_auto_operating_cost,
+    av_ownership,
     atwork_subtour_destination,
     atwork_subtour_frequency,
     atwork_subtour_mode_choice,
@@ -21,6 +23,9 @@ from .components import (
     auto_ownership,
     cdap_simulate,
     compute_accessibility,
+    external_joint_tour_identification,
+    external_non_mandatory_identification,
+    external_worker_identification,
     free_parking,
     initialize_households,
     initialize_landuse,
@@ -37,9 +42,11 @@ from .components import (
     school_location,
     stop_frequency,
     telecommute_frequency,
+    telecommute_status,
     tour_mode_choice,
     transit_pass_ownership,
     transit_pass_subsidy,
+    transponder_ownership,
     trip_departure_choice,
     trip_destination,
     trip_mode_choice,
@@ -47,6 +54,8 @@ from .components import (
     trip_purpose_and_destination,
     trip_scheduling,
     trip_scheduling_choice,
+    vehicle_allocation,
+    vehicle_type_choice,
     work_from_home,
     workplace_location,
 )
@@ -56,13 +65,14 @@ from .components.trip_matrices import write_trip_matrices
 from .spec.translate import FormulaError
 
 # every step asim_core can run, as factories taking the example's configs folders
-STEPS = [initialize_landuse, initialize_households, compute_accessibility, school_location,
-         workplace_location, work_from_home, transit_pass_subsidy, transit_pass_ownership, auto_ownership,
-         free_parking, telecommute_frequency, cdap_simulate, mandatory_tour_frequency,
+STEPS = [initialize_landuse, initialize_households, compute_accessibility, av_ownership, school_location,
+         workplace_location, work_from_home, external_worker_identification, transit_pass_subsidy, transit_pass_ownership, auto_ownership,
+         vehicle_type_choice, adjust_auto_operating_cost, transponder_ownership,
+         free_parking, telecommute_frequency, telecommute_status, cdap_simulate, mandatory_tour_frequency,
          mandatory_tour_scheduling, joint_tour_frequency, joint_tour_composition,
-         joint_tour_participation, joint_tour_destination, joint_tour_scheduling,
-         non_mandatory_tour_frequency, non_mandatory_tour_destination,
-         non_mandatory_tour_scheduling, tour_mode_choice, atwork_subtour_frequency,
+         external_joint_tour_identification, joint_tour_participation, joint_tour_destination, joint_tour_scheduling,
+         non_mandatory_tour_frequency, external_non_mandatory_identification, non_mandatory_tour_destination,
+         non_mandatory_tour_scheduling, vehicle_allocation, tour_mode_choice, atwork_subtour_frequency,
          atwork_subtour_destination, atwork_subtour_scheduling, atwork_subtour_mode_choice,
          stop_frequency, trip_purpose, trip_destination, trip_purpose_and_destination, trip_scheduling,
          trip_scheduling_choice, trip_departure_choice, trip_mode_choice,

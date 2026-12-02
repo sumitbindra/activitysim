@@ -568,6 +568,8 @@ class _Translator:
                 self.view_column(node, self.views[node.value.id], node.attr)  # checks it, records it as read
                 self.names.add(node.value.id)
                 return f"v[{node.value.id!r}].col({node.attr!r})"
+            if node.attr == "values":  # a column's values as an array (pandas' .values)
+                return f"np.asarray({self.visit(node.value)})"
             self.fail(node, "unsupported attribute")
 
         if isinstance(node, ast.Subscript):
@@ -805,13 +807,20 @@ class _Translator:
         if (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
                 and func.value.id in self.df_names and func.attr == "get"):
             return self.df_get(node)
-        # X.str.contains('text'): pandas' text search, on each value
+        # X.str.contains('text'): pandas' text search, on each value (na: the result for missing values)
         if (isinstance(func, ast.Attribute) and func.attr == "contains" and isinstance(func.value, ast.Attribute)
                 and func.value.attr == "str"):
-            pattern = self.fold(node.args[0]) if len(node.args) == 1 and not node.keywords else None
-            if not isinstance(pattern, str):
-                self.fail(node, "str.contains() takes one text in quotes")
+            kw = {k.arg: self.fold(k.value) for k in node.keywords}
+            pattern = self.fold(node.args[0]) if len(node.args) == 1 and set(kw) <= {"na"} else None
+            if not isinstance(pattern, str) or not isinstance(kw.get("na", False), bool):
+                self.fail(node, "str.contains() takes one text in quotes (and na=True or False)")
+            if "na" in kw:
+                return f"_str_contains({self.visit(func.value.value)}, {pattern!r}, {kw['na']!r})"
             return f"_str_contains({self.visit(func.value.value)}, {pattern!r})"
+        # X.str.len(): each text's length (missing for missing values), as pandas
+        if (isinstance(func, ast.Attribute) and func.attr == "len" and isinstance(func.value, ast.Attribute)
+                and func.value.attr == "str" and not node.args and not node.keywords):
+            return f"_str_len({self.visit(func.value.value)})"
         # bare functions made available by the model, e.g. exp(...) -> np.exp(...)
         if isinstance(func, ast.Name) and func.id in self.functions:
             if node.keywords:
@@ -994,6 +1003,8 @@ class _Translator:
                 if len(node.args) != 1 or kw:
                     self.fail(node, "astype() takes one type")
                 a = node.args[0]
+                if (isinstance(a, ast.Name) and a.id == "str") or (isinstance(a, ast.Constant) and a.value == "str"):
+                    return f"_astype_str({target})"  # pandas: every value through str(), missing ones too
                 if isinstance(a, ast.Name) and a.id in ASTYPE_NAMES:
                     return f"_astype({target}, {a.id})"
                 if isinstance(a, ast.Constant) and a.value in ASTYPE_STRINGS:
@@ -1741,15 +1752,26 @@ def _isnull(x):
     return np.asarray(pd.isna(np.asarray(x)))
 
 
+def _astype_str(x):
+    """pandas' Series.astype(str): every value through str() (a missing value becomes 'nan')."""
+    return pd.Series(np.asarray(x, dtype=object)).astype(str).to_numpy()
+
+
 def _as_str(x):
     """pandas' pd.Series(x, dtype='str'): the values as text, missing values kept missing."""
     return pd.Series(x, dtype="str").to_numpy()
 
 
-def _str_contains(x, pattern):
+def _str_contains(x, pattern, na=None):
     """pandas' Series.str.contains(pattern): whether each text has the pattern (a regular expression);
-    missing for missing values, as pandas gives them."""
-    return pd.Series(np.asarray(x, dtype=object)).str.contains(pattern).to_numpy()
+    missing for missing values, as pandas gives them (or ``na``)."""
+    s = pd.Series(np.asarray(x, dtype=object))
+    return (s.str.contains(pattern) if na is None else s.str.contains(pattern, na=na)).to_numpy()
+
+
+def _str_len(x):
+    """pandas' Series.str.len(): each text's length, missing for missing values."""
+    return pd.Series(np.asarray(x, dtype=object)).str.len().to_numpy()
 
 
 def _textop(a, b, op):
@@ -1981,7 +2003,7 @@ RUNTIME_NAMESPACE = {"np": np, "_clip": _clip, "_fillna": _fillna, "_map": _map,
                      "_other_than": _other_than, "_where": _where, "_column_of": _column_of,
                      "_reindex_columns": _reindex_columns, "_series_reindex": _series_reindex,
                      "_reindex_i": _reindex_i, "_DfView": _DfView, "_isnull": _isnull, "_get_cols": _get_cols,
-                     "_as_str": _as_str, "_str_contains": _str_contains, "_str_split_part": _str_split_part, "_textop": _textop,
+                     "_as_str": _as_str, "_astype_str": _astype_str, "_str_contains": _str_contains, "_str_len": _str_len, "_str_split_part": _str_split_part, "_textop": _textop,
                      "_replace": _replace,
                      "_group_size": _group_size, "pd": pd, "_group_transform": _group_transform, "_apply": _apply, "_period_label": _period_label}
 
