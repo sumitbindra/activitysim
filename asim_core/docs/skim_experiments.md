@@ -471,6 +471,26 @@ the rest of the run; flipped opens the flipped files afresh in each step.
 SANDAG one-zone: 86.4 and 87.6 s with flipped, 87.3 and 91.8 s with the
 default.
 
+**Filtered flipped files.** The runner now notes every skim the run's
+steps declare (`SkimStore.declared`), and the flipped files hold only
+those, per period. Each file's name carries a fingerprint of its skims,
+so a model declaring other skims gets files of its own. A skim the files
+don't hold is looked up as usual, so nothing can fail. The four regions
+are exact again. Full MTC's steps declare 751 of its 826 skims (152 of
+167 per period), so its files shrink by 9% only: 6.5 GB instead of 7.2.
+Time and memory are the same within the runs' spread:
+
+| Full MTC, 50,000 households | Default | Flipped, all skims | Flipped, declared skims |
+|---|---|---|---|
+| sum of step times | 154.0 s | 160.9 s | 164.6 s |
+| own memory and skim pieces, highest step | 7.46 GB | 6.30 GB | 6.45 GB |
+
+Filtering matters where a model reads a smaller share of its skims:
+SANDAG's resident model reads 215 of its 353 skims, so its rows would be
+about 40% shorter. The laptop probe's flipped file
+(`probes/sandag_full/flip_test.py`) already held only trip mode choice's
+209 skims, so its numbers are for filtered rows.
+
 **So.** The results are always exactly the default's.
 - **It helps** steps that read most of a period's skims for their pairs:
   mode choice, scheduling and trip destination.

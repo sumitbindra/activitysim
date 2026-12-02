@@ -393,7 +393,7 @@ def test_flipped_skims_give_the_same_values_and_are_built_once(tmp_path, monkeyp
     sub = pairs.subset(("period", "AM"), np.arange(0, 500, 3))
     held.values_at("S0__MD", pairs)
     built = {f.name: f.stat().st_mtime_ns for f in (store.path / "flipped").glob("*.npy")}
-    assert sorted(built) == ["AM.npy", "MD.npy", "_no_period.npy"]
+    assert sorted(n.split("-")[0] for n in built) == ["AM", "MD", "_no_period"]  # all skims: none declared
     for zp in (pairs, pairs.reversed(), sub):
         for name in ["S1__AM", "S2__AM", "S0__AM", "S3__AM"]:
             got = held.values_at(name, zp)
@@ -429,6 +429,40 @@ def test_flipped_skims_give_the_same_values_and_are_built_once(tmp_path, monkeyp
     again.values_at("S0__AM", pairs)
     again.values_at("S1__AM", pairs)
     assert {f.name: f.stat().st_mtime_ns for f in (store.path / "flipped").glob("*.npy")} == built
+
+
+def test_flipped_files_hold_only_the_declared_skims(tmp_path, monkeypatch):
+    """With the model's declared skims noted on the store, the flipped files hold only those (per period);
+    any other skim is looked up as usual; other declared skims give files of their own; the same are reused."""
+    from asim_core.skim_access import FlippedSkims
+    from asim_core.skims import ZonePairs
+
+    monkeypatch.setattr(FlippedSkims, "MIN_DECLARED", 1)
+    monkeypatch.setattr(FlippedSkims, "DENSE_SHARE", 1.0)
+    rng = np.random.default_rng(4)
+    mats = {f"S{k}__{p}": rng.random((20, 20)).astype(np.float32) for k in range(4) for p in ("AM", "MD")}
+    mats["DIST"] = rng.random((20, 20)).astype(np.float32)
+    write_omx(tmp_path / "s.omx", mats)
+    store = import_omx(tmp_path / "s.omx", tmp_path / "cache")
+    store.declared = frozenset({"S0__AM", "S2__AM", "S3__AM", "DIST"})
+    held = FlippedSkims(store, list(mats))
+    pairs = ZonePairs(rng.integers(0, 20, 300), rng.integers(0, 20, 300), 20)
+    for name in ["S2__AM", "S0__AM", "S3__AM", "DIST"]:
+        assert np.array_equal(held.values_at(name, pairs), store[name][pairs.orig, pairs.dest]), name
+    assert held.values_at("S1__AM", pairs) is None  # not declared: looked up as usual
+    assert held.values_at("S0__MD", pairs) is None  # no MD skim declared: no MD file
+    files = {f.name: f.stat().st_mtime_ns for f in (store.path / "flipped").glob("*.npy")}
+    assert sorted(n.split("-")[0] for n in files) == ["AM", "_no_period"]
+    am = next(n for n in files if n.startswith("AM"))
+    assert np.load(store.path / "flipped" / am, mmap_mode="r").shape == (20, 20, 3)
+    # other declared skims: files of their own; the same ones again: reused
+    store.declared = frozenset({"S0__AM", "S1__AM"})
+    other = FlippedSkims(store, list(mats))
+    assert np.array_equal(other.values_at("S1__AM", pairs), store["S1__AM"][pairs.orig, pairs.dest])
+    assert len(list((store.path / "flipped").glob("AM-*.npy"))) == 2
+    store.declared = frozenset({"S0__AM", "S2__AM", "S3__AM", "DIST"})
+    FlippedSkims(store, list(mats)).values_at("S0__AM", pairs)
+    assert (store.path / "flipped" / am).stat().st_mtime_ns == files[am]
 
 
 def test_whole_skims_keep_the_most_recently_used_within_their_budget(tmp_path):
