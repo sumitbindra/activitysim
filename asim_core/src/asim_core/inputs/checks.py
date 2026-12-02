@@ -440,9 +440,11 @@ class _Checker:
                          used_by=src)
 
     def check_skims(self, omx_paths: Sequence[Path], zones_recoded: bool = False,
-                    labels: Sequence[str] | None = None, refs=None, store=None) -> int:
+                    labels: Sequence[str] | None = None, refs=None, store=None, zone_column=None) -> int:
         """
-        ``store``: a skim cache made from these OMX files (``skims.SkimStore``).
+        ``zone_column``: the land use column naming each zone's skim zone, when the land use zones
+        aren't the skims' own (two-zone models: ``TAZ``); its distinct values are checked against the
+        skims. ``store``: a skim cache made from these OMX files (``skims.SkimStore``).
         Its matrices are then checked instead of decompressing the OMX files a
         second time: the 32-bit values the model uses, as 64-bit for the
         statistics. Skims in more than one file, and any the cache left out,
@@ -467,8 +469,11 @@ class _Checker:
         zones = ids = None
         if "land_use" in self.tables:
             spec = self.specs.get("land_use")
-            if spec and spec.id_column in self.tables["land_use"].column_names:
-                ids = self.values("land_use", spec.id_column)
+            column = zone_column or (spec.id_column if spec else None)
+            if column and column in self.tables["land_use"].column_names:
+                ids = self.values("land_use", column)
+                if zone_column:  # each skim zone once
+                    ids = np.unique(ids)
                 zones = np.sort(ids)
         skim_defs = self.defs.skims
         order = skim_defs.zone_order
@@ -821,6 +826,10 @@ def check_inputs(
     specs = input_tables_from_settings(configs_dirs)
     size_terms = _find(configs_dirs, SIZE_TERMS_FILE)
     omx = omx_files_from_settings(configs_dirs, data_dirs) if skims else []
+    # two-zone skims (by MAZ) are TAZ skims underneath: those are what the files hold
+    two_zone = bool(getattr(skim_store, "two_zone", False))
+    if two_zone:
+        skim_store = skim_store.taz
     store = skim_store if skim_values == "cache" and _store_matches(skim_store, omx) else None
 
     key = ""
@@ -850,7 +859,8 @@ def check_inputs(
     previous_pool = pa.default_memory_pool()
     pa.set_memory_pool(pa.system_memory_pool())
     try:
-        report = _check(configs_dirs, data_dirs, defs, specs, size_terms, omx, store, key, t0)
+        report = _check(configs_dirs, data_dirs, defs, specs, size_terms, omx, store, key, t0,
+                    zone_column="TAZ" if two_zone else None)
     finally:
         pa.set_memory_pool(previous_pool)
     from ..memory import release_freed_memory
@@ -862,7 +872,7 @@ def check_inputs(
     return report
 
 
-def _check(configs_dirs, data_dirs, defs, specs, size_terms, omx, store, key, t0) -> Report:
+def _check(configs_dirs, data_dirs, defs, specs, size_terms, omx, store, key, t0, zone_column=None) -> Report:
     tables, _, specs = read_tables(configs_dirs, data_dirs)
     checker = _Checker(defs, tables, specs, _ConfigIndex(configs_dirs))
     checker.run()
@@ -870,7 +880,8 @@ def _check(configs_dirs, data_dirs, defs, specs, size_terms, omx, store, key, t0
     from ..skims import land_use_zones_recoded, skim_period_labels
 
     n_skims = checker.check_skims(omx, land_use_zones_recoded(configs_dirs), skim_period_labels(configs_dirs),
-                                  skim_references(configs_dirs, skip=NOT_MODEL_FILES), store=store) if omx else 0
+                                  skim_references(configs_dirs, skip=NOT_MODEL_FILES), store=store,
+                                  zone_column=zone_column) if omx else 0
 
     undefined = {}
     for tname, table in tables.items():
