@@ -162,6 +162,51 @@ If the best estimate for trip mode choice is under 45 minutes, it then
 times that whole step for real. The report also gives the disk's own speed
 (the whole file read in order) and how low the memory available got.
 
+## Flipped skims: `flip_test.py`
+
+The skim file holds one skim after another, so a trip's values sit in as
+many places as it reads skims (209 for SANDAG's trip mode choice in a
+period, `trip_mode_choice_skims.txt`). A flipped file holds, for each zone
+pair, those skims side by side (`probes/skim_layout` has the idea and the
+full MTC results).
+
+`flip_test.py` builds the flipped file for one period, midday by default
+(about 20 GB), from the skim file. It then times the reads of that period's
+trip mode choice trips four ways: the skim file a skim at a time (the
+default), each skim read whole, the flipped file, and the flipped file in
+file order. Each is timed from disk and then from memory, and it checks
+that every way gives the same values.
+
+```bash
+python probes/sandag_full/flip_test.py --data C:/sandag_full/data-full
+```
+
+It writes `flip_report.md` and `flip_results.json`; the flipped file stays
+in `work/flipped` (delete it when done). On Windows, "from disk" means
+after reading 1.5 times the computer's memory of other skims first; on
+Linux, the files are dropped from the system's cache.
+
+Tried here on a made-up skim file at SANDAG's zone size (4,947 zones, 100
+of the 209 skims, random values, 430,174 random midday trips on a 17 GB
+Linux machine), with the same values every way:
+
+| Way | From disk | From memory |
+|---|---|---|
+| the default | 19.9 s | 1.59 s |
+| each skim read whole | 4.8 s | 3.40 s |
+| flipped file | 32.2 s | 0.60 s |
+| flipped file, file order | 22.4 s | 0.86 s |
+
+- **From disk, the flipped file was slowest.** Linux reads 128 KB around
+  each piece a lookup asks for, and with random trips those reads covered
+  nearly the whole file (the process held 9 GB of the 9.8 GB file) in
+  scattered order.
+- **From memory, it was fastest.**
+- **Windows reads smaller pieces around each one, so it may come out
+  differently.** The test's trips are drawn at random (origins by
+  households, destinations by households and jobs), not short like real
+  trips.
+
 ## What it doesn't tell
 
 - **The model's own computing.** Only skim reads are timed.
