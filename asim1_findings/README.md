@@ -360,6 +360,16 @@ From reading the code; low priority.
   but no work tours (an empty segment is skipped before its preprocessor
   runs), the school segment would fail with a KeyError. asim_core does the
   same as 1.x.
+- **Non-mandatory tour destination puts the school escort tours back by
+  position.** It sets school escorting's pure escort tours aside (their
+  destination is the school), chooses the others, then puts the two back
+  together with `pd.concat([pure_escort_tours, others]).set_index(index)`:
+  `set_index` gives the rows the original tour IDs in order, it doesn't
+  reorder them. That is right only while the escort tours come first among
+  the non-mandatory tours, which they do today (school escorting adds them
+  before non-mandatory tour frequency adds the others). Run in another
+  order, tours would get each other's destinations without an error.
+  asim_core keeps the escort tours' destinations by tour ID.
 - **With school escorting, trip purpose turns `purpose` and
   `primary_purpose` into plain text.** It sets the escort trips aside,
   models the others (adding 'home' to their primary purpose's categories),

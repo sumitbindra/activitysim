@@ -80,6 +80,10 @@ class TwoZoneSkims:
         """MAZ positions for MAZ IDs."""
         return self._rows(zone_ids)
 
+    def taz_of(self, maz_ids) -> np.ndarray:
+        """Each MAZ's TAZ ID (1.x's network_los.map_maz_to_taz)."""
+        return self.taz.zone_ids[self.taz_positions[self.positions(maz_ids)]]
+
     def __repr__(self) -> str:
         return (f"TwoZoneSkims({len(self.zone_ids):,} MAZs on {self.taz!r}; "
                 f"{len(self._keys):,} MAZ pairs in the MAZ-to-MAZ tables: {sorted(self.sparse)})")

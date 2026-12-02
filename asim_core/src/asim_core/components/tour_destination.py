@@ -26,9 +26,18 @@ Tours are processed in batches of at most ``max_rows`` tour × zone rows;
 a tour's sample, logsums and choice depend only on its own rows and random
 stream, so the batch size doesn't change any result.
 
-Not supported yet (the loader says so): preprocessors, two- and three-zone
-systems (presampling), sampling methods other than 1.x's default, saving
-the sample table, estimation.
+**Two-zone models** (zones are MAZs; 1.x's destination presampling, on
+unless ``want_dest_choice_presampling`` is off): the sample is drawn by TAZ
+first (each TAZ's size the sum of its MAZs', the TAZ skims read from the
+origin's TAZ), then each TAZ drawn gets one of its MAZs, drawn by size with
+the tour's next random numbers (``_presample``, ``maz_for_taz``). Logsums
+and the choice are by MAZ. With school escorting, non-mandatory tour
+destination leaves school escorting's pure escort tours out: their
+destination is the school.
+
+Not supported yet (the loader says so): preprocessors, three-zone systems,
+sampling methods other than 1.x's default, saving the sample table,
+estimation.
 """
 
 from __future__ import annotations
@@ -150,6 +159,9 @@ def tour_destination_component(
     model, periods_for = cfg.model, cfg.periods_for
     new_format = cfg.language == "asim_core"
     max_rows = cfg.max_rows or max_rows
+    from .location_choice import wants_presampling
+
+    presample = wants_presampling(configs_dirs)  # two-zone models: sampled by TAZ, then MAZ
 
     sample_cols = {alt_col, "prob", "pick_count", chooser_id}
     ls_added = {"in_period", "out_period", "duration"}
@@ -168,6 +180,13 @@ def tour_destination_component(
         }
         tour_cols = available.get("tours", set())
         needs["tours"] |= {c for c in ("destination", logsum_column) if c and c in tour_cols}
+        # 1.x's non-mandatory tour destination: school escorting's pure escort tours keep theirs
+        resolved["pure_escort"] = CATEGORY == "non_mandatory" and "school_escort_tours" in available
+        if resolved["pure_escort"]:
+            lacking = [c for c in ("school_esc_outbound", "school_esc_inbound", "destination") if c not in tour_cols]
+            if lacking:
+                raise MissingInputError(f"school escorting: tours lack {lacking}")
+            needs["tours"] |= {"school_esc_outbound", "school_esc_inbound", "destination"}
         skims: set[str] = set()
         temps = {t.target for d in [*sample_defs.values(), *choice_defs.values()] for t in d.terms if t.target}
         columns = {orig_col}
@@ -218,6 +237,11 @@ def tour_destination_component(
         ids = ctx.ids("tours")
         cat = np.asarray(plain(ctx.column("tours", "tour_category")))
         rows_all = np.flatnonzero(cat == CATEGORY)
+        if resolved.get("pure_escort"):  # their destination is the school (1.x leaves them out)
+            pure = np.zeros(len(ids), dtype=bool)
+            for c in ("school_esc_outbound", "school_esc_inbound"):
+                pure |= np.asarray(plain(ctx.column("tours", c)), dtype=object) == "pure_escort"
+            rows_all = rows_all[~pure[rows_all]]
         rows_all = rows_all[np.argsort(ids[rows_all], kind="stable")]  # 1.x sorts by tour ID
         cols = {c: v[rows_all] for c, v in TOURS_VIEW.gather(ctx, resolved["tours_view"]).items()}
         for c in ("tour_category", chooser_id) + ((segment_col,) if segment_col else ()):
@@ -242,9 +266,13 @@ def tour_destination_component(
             alt_size = size[size > 0]
             if not len(alt_zones):
                 raise ValueError(f"{STEP}: no zone has a size for segment '{seg}'")
-            # 2. sample
-            sample = _sample(ctx, sel, tour_ids, cols, orig_pos, alt_zones, alt_size,
-                             sample_fns[seg], sample_size, shift, max_rows, step=STEP)
+            # 2. sample (two-zone models: by TAZ first, then MAZs within them)
+            if presample:
+                sample = _presample(ctx, sel, tour_ids, cols, np.asarray(cols[orig_col]), alt_zones, alt_size,
+                                    sample_fns[seg], sample_size, shift, max_rows, step=STEP)
+            else:
+                sample = _sample(ctx, sel, tour_ids, cols, orig_pos, alt_zones, alt_size,
+                                 sample_fns[seg], sample_size, shift, max_rows, step=STEP)
             # 3. logsums
             if model is not None:
                 sample["mode_choice_logsum"] = _logsums(
@@ -297,6 +325,21 @@ def _size_terms(ctx, size_weights, size_columns):
     return zones[order], sizes
 
 
+class _TazSkims:
+    """``s('skims', key)``: two-zone models' TAZ skims, from each row's origin TAZ to its destination TAZ (by ID)."""
+
+    def __init__(self, ctx, orig_taz, dest_taz):
+        self.ctx = ctx
+        self.pairs = ctx.taz_pairs(orig_taz, dest_taz)
+
+    def __call__(self, accessor, key, how="get"):
+        if how == "reverse":
+            return self.ctx.taz_skim(key, self.pairs.reversed())
+        if how == "max":
+            return np.maximum(self.ctx.taz_skim(key, self.pairs.reversed()), self.ctx.taz_skim(key, self.pairs))
+        return self.ctx.taz_skim(key, self.pairs)
+
+
 class _ZoneSkims:
     """``s('skims', key)``: skims from each row's origin to its destination zone positions."""
 
@@ -345,11 +388,6 @@ def _load_legacy(configs_dirs, settings_file, step=STEP, defaults=None) -> _Conf
             settings[key] = value
     top = load_top_settings(configs_dirs)
     unsupported = [f"{k} ({why})" for k, why in _UNSUPPORTED.items() if settings.get(k)]
-    from .location_choice import presampling_unsupported
-
-    presample = presampling_unsupported(configs_dirs, top)
-    if presample:
-        unsupported.append(presample)
     method = (settings.get("compute_settings") or {}).get("sample_method") or top.get("sample_method")
     if method not in (None, "inverse_cdf"):
         unsupported.append(f"sample_method: {method}")
@@ -537,18 +575,20 @@ def _load_model_file(path, configs_dirs) -> _Config:
 
 
 def _sample(ctx, sel, tour_ids, cols, orig_pos, alt_zones, alt_size, terms, sample_size, shift, max_rows,
-            channel=CHANNEL, step=STEP, alt_values=None):
+            channel=CHANNEL, step=STEP, alt_values=None, taz=False):
     """
     Sampled zones per chooser (tour, or person in location choice): rows
     (chooser position, zone, prob as float32, pick_count). ``alt_values``:
-    more columns of the alternatives, the same for every zone (location
-    choice's shadow price adjustments).
+    more columns of the alternatives, one value for every zone or one per zone
+    (location choice's shadow price adjustments). ``taz``: the zones are a
+    two-zone model's TAZs and ``orig_pos`` the choosers' origin TAZ IDs (the
+    TAZ skims are read; destination presampling).
     """
     terms_fn, coefs, _ = terms
     n_alts = len(alt_zones)
     # 1.x caps the number of draws at the number of zones that can be chosen
     sample_size = min(sample_size, n_alts)
-    dest_pos_alts = ctx.skim_positions(alt_zones)
+    dest_pos_alts = alt_zones if taz else ctx.skim_positions(alt_zones)
     per_batch = max(1, max_rows // n_alts)
     parts = []
     for b in range(0, len(sel), per_batch):
@@ -557,11 +597,11 @@ def _sample(ctx, sel, tour_ids, cols, orig_pos, alt_zones, alt_size, terms, samp
         rows = np.repeat(batch, n_alts)
         c = {"zone_id": np.tile(alt_zones, n_b), "size_term": np.tile(alt_size, n_b)}
         for name, value in (alt_values or {}).items():
-            c[name] = np.full(n_b * n_alts, value)
+            c[name] = np.tile(value, n_b) if np.ndim(value) else np.full(n_b * n_alts, value)
         for name, values in cols.items():
             if name not in c:
                 c[name] = values[rows]
-        s = _ZoneSkims(ctx, orig_pos[rows], np.tile(dest_pos_alts, n_b))
+        s = (_TazSkims if taz else _ZoneSkims)(ctx, orig_pos[rows], np.tile(dest_pos_alts, n_b))
         s = ctx.engine.skim_reuse(s, [getattr(terms_fn, "_asim_source", None)])
         n = n_b * n_alts
         with np.errstate(all="ignore"):
@@ -574,6 +614,102 @@ def _sample(ctx, sel, tour_ids, cols, orig_pos, alt_zones, alt_size, terms, samp
         picks, picked_probs = ctx.engine.sample(probs, rands)
         parts.append(_dedupe(batch, picks, picked_probs, alt_zones))
     return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+
+
+DEST_TAZ = "dest_TAZ"  # 1.x's name for the TAZ in presampling
+
+
+def _presample(ctx, sel, tour_ids, cols, orig_zones, alt_zones, alt_size, terms, sample_size, shift, max_rows,
+               channel=CHANNEL, step=STEP, alt_values=None):
+    """
+    1.x's destination presampling for two-zone models (``destination_presample``,
+    ``location_presample``): the zones are sampled by TAZ first, each TAZ's size
+    the sum of its MAZs' and the TAZ skims read from the origin's TAZ; then
+    each TAZ drawn gets one of its MAZs, drawn by MAZ size with the chooser's
+    next random numbers (``choose_MAZ_for_TAZ``). Returns the sample by MAZ, as
+    ``_sample`` does: rows (chooser position, MAZ, prob, pick_count), prob the
+    TAZ's sampling probability times the MAZ's (64-bit, as 1.x's).
+    ``orig_zones``: the choosers' origin MAZ IDs; ``alt_zones``/``alt_size``:
+    the MAZs that can be chosen and their sizes; ``alt_values``: location
+    choice's shadow price adjustments (one value each), averaged over each
+    TAZ's MAZs weighted by size, as 1.x does.
+    """
+    # 1.x's aggregate_size_terms: each TAZ's size and its MAZs, by TAZ and then MAZ
+    maz = pd.DataFrame({"zone_id": alt_zones, DEST_TAZ: ctx.taz_of(alt_zones), "size_term": alt_size})
+    taz_values = None
+    if alt_values is not None:  # location choice: the adjustments, weighted by size
+        for k, v in alt_values.items():
+            maz[k] = v * maz["size_term"]
+        maz["avail_MAZ"] = np.where((maz.size_term > 0) & (alt_values["shadow_price_utility_adjustment"] > -999), 1, 0)
+        agg = {"size_term": "sum", **{k: "sum" for k in alt_values}, "avail_MAZ": "sum"}
+        taz_table = maz.groupby(DEST_TAZ).agg(agg)
+        for k in alt_values:
+            taz_table[k] /= taz_table["size_term"]
+        taz_values = {k: taz_table[k].to_numpy() for k in [*alt_values, "avail_MAZ"]}
+    else:
+        taz_table = maz.groupby(DEST_TAZ).agg({"size_term": "sum"})
+    taz_ids = taz_table.index.to_numpy()
+    maz = maz[["zone_id", DEST_TAZ, "size_term"]].sort_values([DEST_TAZ, "zone_id"]).reset_index(drop=True)
+
+    # TAZs sampled from the origin's TAZ
+    orig_taz = ctx.taz_of(orig_zones)
+    taz_sample = _sample(ctx, sel, tour_ids, cols, orig_taz, taz_ids, taz_table["size_term"].to_numpy(), terms,
+                         sample_size, shift, max_rows, channel=channel, step=step, alt_values=taz_values, taz=True)
+
+    # a row per draw (pick_count repeats a TAZ drawn more than once), chooser by chooser
+    reps = taz_sample["pick_count"].astype(np.int64)
+    row_tour = np.repeat(taz_sample["tour"], reps)
+    # one random number per row, from the chooser's stream after its TAZ draws (1.x: draw_maz_rands)
+    tours, per_tour = np.unique(row_tour, return_counts=True)
+    most = int(per_tour.max())
+    rands = np.asarray(ctx.random.uniform(channel, tour_ids[tours], most))
+    rands = rands[np.arange(most) < per_tour[:, None]]
+    return maz_for_taz(row_tour, np.repeat(taz_sample["zone"], reps), np.repeat(taz_sample["prob"], reps), rands,
+                       maz, max_rows, step)
+
+
+def maz_for_taz(row_tour, row_taz, row_taz_prob, rands, maz: pd.DataFrame, max_rows: int = 1_000_000,
+                step: str = STEP) -> dict:
+    """
+    1.x's choose_MAZ_for_TAZ: for each TAZ drawn (a row per draw, chooser by
+    chooser), one of its MAZs drawn by size with the row's random number;
+    then one row per (chooser, MAZ) with the largest probability (TAZ's times
+    MAZ's) and how many draws gave it. ``maz``: the MAZs that can be chosen
+    (zone_id, dest_TAZ, size_term), sorted by TAZ and then MAZ. As 1.x, each
+    row's MAZ sizes are padded to the most MAZs of any TAZ drawn before they
+    are added up (the sum's last digit depends on it); done here in pieces of
+    about ``max_rows`` values.
+    """
+    cand_taz = maz[DEST_TAZ].to_numpy()
+    uniq, first, counts = np.unique(cand_taz, return_index=True, return_counts=True)
+    k = np.searchsorted(uniq, row_taz)
+    if (k >= len(uniq)).any() or (uniq[np.minimum(k, len(uniq) - 1)] != row_taz).any():
+        raise ValueError(f"{step}: a TAZ was drawn that has no MAZ to choose")
+    start, n_cand = first[k], counts[k]
+    width = int(n_cand.max())
+    cand_zone, cand_size = maz["zone_id"].to_numpy(), maz["size_term"].to_numpy(dtype=np.float64)
+    chosen = np.empty(len(row_tour), dtype=cand_zone.dtype)
+    maz_prob = np.empty(len(row_tour), dtype=np.float64)
+    cols_w = np.arange(width)
+    per_batch = max(1, max_rows // width)
+    for b in range(0, len(row_tour), per_batch):
+        r = slice(b, b + per_batch)
+        valid = cols_w < n_cand[r][:, None]
+        padded = np.zeros((len(n_cand[r]), width), dtype=np.float64)
+        padded[valid] = cand_size[(start[r][:, None] + cols_w)[valid]]
+        row_sums = padded.sum(axis=1)
+        probs = np.divide(padded, row_sums.reshape(-1, 1))
+        pos = np.argmax((probs.cumsum(axis=1) - np.asarray(rands[r]).reshape(-1, 1)) > 0.0, axis=1)
+        if not (pos < n_cand[r]).all():
+            raise ValueError(f"{step}: a MAZ draw fell past a TAZ's MAZs")
+        chosen[r] = cand_zone[start[r] + pos]
+        maz_prob[r] = probs[np.arange(len(pos)), pos]
+
+    # one row per (chooser, MAZ): the largest probability, and how many draws gave it (1.x's groupby)
+    df = pd.DataFrame({"tour": row_tour, "zone": chosen, "prob": np.asarray(row_taz_prob) * maz_prob})
+    out = df.groupby(["tour", "zone"]).agg(prob=("prob", "max"), pick_count=("prob", "count")).reset_index()
+    return {"tour": out["tour"].to_numpy(), "zone": out["zone"].to_numpy(), "prob": out["prob"].to_numpy(),
+            "pick_count": out["pick_count"].to_numpy()}
 
 
 def _dedupe(batch, picks, picked_probs, alt_zones):

@@ -255,8 +255,12 @@ class _Translator:
         objects: Mapping[str, set[str]] | None = None,
         count_functions: Mapping[str, str] | None = None,
         views: Mapping[str, str] | None = None,
+        df_get_reads: bool = False,
     ):
         self.formula = formula
+        # df.get('column', default) without the chooser's columns known: read the column (a model's
+        # terms, translated when it loads; a chooser table without it stops the step's startup check)
+        self.df_get_reads = df_get_reads
         # temporaries holding some rows of a table (1.x: tours[tours.tour_category == 'joint'])
         self.views = dict(views or {})
         # name -> key column: lambdas counting another table's rows per key (person_count)
@@ -376,6 +380,12 @@ class _Translator:
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id == "setting":
                 return self.setting(node)
+            if (isinstance(node.func, ast.Name) and node.func.id in ("float", "int", "str", "bool")
+                    and node.func.id not in self.functions and len(node.args) == 1 and not node.keywords):
+                value = self.fold(node.args[0])  # Python's conversion of a constant: float(0.0)
+                if value is _NOT_CONSTANT:
+                    return value
+                return {"float": float, "int": int, "str": str, "bool": bool}[node.func.id](value)
             if (isinstance(node.func, ast.Name) and self.python_mode and not node.keywords
                     and isinstance(self.constants.get(node.func.id), StringLambda)):
                 args = [self.fold(a) for a in node.args]
@@ -631,6 +641,11 @@ class _Translator:
         func = node.func
         if isinstance(func, ast.Name) and func.id == "setting":
             return _literal(self.setting(node))
+        if isinstance(func, ast.Name) and func.id in ("float", "int", "str", "bool") and func.id not in self.functions:
+            value = self.fold(node)  # Python's conversion of a constant: float(0.0)
+            if value is _NOT_CONSTANT:
+                self.fail(node, f"{func.id}() of a column is not supported (use .astype({func.id}))")
+            return _literal(value)
         if isinstance(func, ast.Name) and func.id == "reindex":
             return self.reindex(node)
         if isinstance(func, ast.Name) and func.id == "reindex_i":
@@ -882,6 +897,8 @@ class _Translator:
         if kw or len(args) > 2 or not isinstance(name, str):
             self.fail(node, "df.get() takes a column name in quotes and a default")
         if self.df_columns is None:
+            if self.df_get_reads:
+                return self.column(name)
             raise NeedsColumns(f"formula {self.formula!r}: df.get() needs the chooser's columns")
         if name in self.df_columns:
             return self.column(name)
@@ -1448,6 +1465,7 @@ def translate(
     objects: Mapping[str, set[str]] | None = None,
     count_functions: Mapping[str, str] | None = None,
     views: Mapping[str, str] | None = None,
+    df_get_reads: bool = False,
 ) -> Translated:
     """
     Translate one spec formula to a NumPy expression over column arrays ``c``.
@@ -1492,7 +1510,7 @@ def translate(
         raise FormulaError(f"formula {formula!r} is not valid syntax: {getattr(err, 'msg', err)}") from None
     t = _Translator(formula, constants or {}, python_mode, assigned, functions, skim_accessors,
                     coefficients, df_columns, tables, settings, random_index,
-                    pandas_locals, df_names, objects, count_functions, views)
+                    pandas_locals, df_names, objects, count_functions, views, df_get_reads)
     source = t.visit(tree)
     if not python_mode and _has_arithmetic(tree):
         names = sorted({n.id for n in ast.walk(tree) if isinstance(n, ast.Name)})

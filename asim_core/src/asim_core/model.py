@@ -103,5 +103,5 @@ def build_steps(configs: Sequence[str | Path], data_dirs: Sequence[str | Path],
                 out.append(make(configs))
         except (NotImplementedError, FormulaError, ValueError, FileNotFoundError) as err:
             if not_built is not None:
-                not_built[make.__name__] = str(err).splitlines()[0][:300]
+                not_built[make.__name__] = str(err)  # the whole message (e.g. every problem found)
     return out

@@ -215,7 +215,7 @@ class ChoiceModelDefinition(BaseModel):
                         term.formula, (self.scope or LanguageScope()).make(self.constants, coefs)))
                 else:
                     translated.append(translate(term.formula, self.constants, coefficients=coefs,
-                                                skim_accessors=set(self.skim_accessors)))
+                                                skim_accessors=set(self.skim_accessors), df_get_reads=True))
             except FormulaError as err:
                 problems.append(f"{where}: {err}")
                 translated.append(None)
@@ -445,7 +445,7 @@ class InteractionModelDefinition(BaseModel):
                     translated.append(translate(
                         term.formula, self.constants, assigned=assigned, pandas_locals=True,
                         objects=objects, python_mode=True if term.target else None,
-                        skim_accessors=set(self.skim_accessors),
+                        skim_accessors=set(self.skim_accessors), df_get_reads=True,
                     ))
             except FormulaError as err:
                 problems.append(f"{where}: {err}")

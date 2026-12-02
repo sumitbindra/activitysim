@@ -130,3 +130,43 @@ def test_a_two_zone_store_without_maz_tables(two_zone):
     skims = TwoZoneSkims(taz, list(MAZ_TAZ), list(MAZ_TAZ.values()))
     pairs = ZonePairs(skims.positions(np.array([101])), skims.positions(np.array([301])), 6)
     assert skims.values_at("DIST", pairs)[0] == np.asarray(taz["DIST"])[0, 2]
+
+
+# --- destination presampling: a MAZ for each TAZ drawn ----------------------------
+
+def test_maz_for_taz_is_1x(monkeypatch):
+    """asim_core's MAZ-within-TAZ draw against 1.x's choose_MAZ_for_TAZ, given the same random numbers
+    (padding to the widest TAZ, the 64-bit probabilities and the (chooser, MAZ) rows included)."""
+    pytest.importorskip("activitysim")
+    from types import SimpleNamespace
+
+    from activitysim.abm.models.util import tour_destination as td1
+
+    from asim_core.components.tour_destination import DEST_TAZ, maz_for_taz
+
+    rng = np.random.default_rng(11)
+    n_taz = 40
+    maz_taz = np.sort(rng.integers(1, n_taz + 1, 300))  # MAZs per TAZ: 0 to about 20
+    maz = pd.DataFrame({"zone_id": np.arange(1000, 1000 + len(maz_taz)), DEST_TAZ: maz_taz,
+                        "size_term": rng.random(len(maz_taz)) * 30})
+    maz = maz.sort_values([DEST_TAZ, "zone_id"]).reset_index(drop=True)
+    tazs = np.unique(maz_taz)
+    rows = []
+    for person in range(500, 560):  # each chooser's TAZ sample: 8 draws over a few TAZs
+        picks = rng.choice(tazs, 8)
+        u, c = np.unique(picks, return_counts=True)
+        rows += [(person, t, np.float32(rng.random() / 10), k) for t, k in zip(u, c)]
+    taz_sample = pd.DataFrame(rows, columns=["person_id", DEST_TAZ, "prob", "pick_count"]).set_index("person_id")
+    rands = rng.random((len(taz_sample.index.unique()), 8)).reshape(-1, 1)
+    monkeypatch.setattr(td1, "draw_maz_rands", lambda **kw: rands)
+    state = SimpleNamespace(settings=SimpleNamespace(trace_hh_id=None))
+    want = td1.choose_MAZ_for_TAZ(state, taz_sample, maz.copy(), "test", None)
+
+    reps = taz_sample.pick_count.to_numpy()
+    for max_rows in (1_000_000, 50):  # in pieces or not, the same
+        got = maz_for_taz(np.repeat(taz_sample.index.to_numpy(), reps), np.repeat(taz_sample[DEST_TAZ].to_numpy(), reps),
+                          np.repeat(taz_sample.prob.to_numpy(), reps), rands.ravel(), maz, max_rows)
+        assert got["tour"].tolist() == want.index.tolist()
+        assert got["zone"].tolist() == want.dest_MAZ.tolist()
+        assert got["prob"].dtype == want.prob.dtype and np.array_equal(got["prob"], want.prob.to_numpy())
+        assert got["pick_count"].tolist() == want.pick_count.tolist()
