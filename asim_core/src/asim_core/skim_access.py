@@ -15,6 +15,11 @@ Alternatives, all giving exactly the same values:
   ``MADV_POPULATE_READ``), instead of one page fault at a time.
 * ``in_memory``: before the step, read the skims it declares from the file
   into memory (as 1.x holds all of its skims), and look up from the copies.
+* ``whole``: read a skim whole from the file (one plain read) when a lookup
+  first asks for it, and keep the most recently used ones up to a memory
+  budget (1 GB). Meant for skim files several times bigger than memory
+  (SANDAG at full scale, ``probes/sandag_full``), where a memory map reads
+  scattered pages from disk.
 
 The time this takes is part of the step's time.
 """
@@ -22,6 +27,7 @@ The time this takes is part of the step's time.
 from __future__ import annotations
 
 import mmap
+from collections import OrderedDict
 from collections.abc import Iterable
 
 import numpy as np
@@ -129,3 +135,47 @@ class InMemorySkims:
           description="copy the step's skims into memory before it runs (as 1.x holds its skims)")
 def in_memory(store, names: Iterable[str]):
     return InMemorySkims(store, names)
+
+
+class WholeSkims:
+    """Each skim read whole from the file when first asked for; the most recently used kept up to
+    ``budget`` bytes, the rest let go. Anything else is asked of the store."""
+
+    BUDGET = 1 << 30  # 1 GB: about 10 of SANDAG's full-scale skims, 120 of full MTC's
+
+    def __init__(self, store, names: Iterable[str], budget: int | None = None):
+        self._store = store
+        self._budget = self.BUDGET if budget is None else budget
+        self._held: OrderedDict[str, np.ndarray] = OrderedDict()
+        self._bytes = 0
+        self.reads = 0  # skims read from the file (for measuring)
+
+    def __getitem__(self, name: str) -> np.ndarray:
+        held = self._held.get(name)
+        if held is not None:
+            self._held.move_to_end(name)
+            return held
+        if name not in self._store:
+            return self._store[name]  # the store's own error
+        values = _read_copy(self._store, name)
+        self.reads += 1
+        if values.nbytes <= self._budget:
+            self._held[name] = values
+            self._bytes += values.nbytes
+            while self._bytes > self._budget:
+                _, old = self._held.popitem(last=False)
+                self._bytes -= old.nbytes
+        return values
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._store
+
+    def __getattr__(self, attr):
+        return getattr(self._store, attr)
+
+
+@register("skim_access", "whole", agreement="exact",
+          description="each skim read whole from the file when first needed, the most recently used kept "
+                      "up to 1 GB (for skim files bigger than memory)")
+def whole(store, names: Iterable[str]):
+    return WholeSkims(store, names)
