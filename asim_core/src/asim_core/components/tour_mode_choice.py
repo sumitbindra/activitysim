@@ -111,12 +111,10 @@ VIEW = ChooserView("tours", [
 
 _UNSUPPORTED = {
     "COMPUTE_TRIP_MODE_CHOICE_LOGSUMS": "trip mode choice logsums inside tour mode choice",
-    "annotate_tours": "annotation after the model",
-    "annotate_persons": "annotation after the model",
-    "annotate_households": "annotation after the model",
-    "annotate_trips": "annotation after the model",
     "include_pnr_for_logsums": "park-and-ride",
 }
+# annotate_<table> settings: run by the tour mode choice steps after their choices (1.x's annotate_tables),
+# not when other steps compute mode choice logsums with the model
 
 
 # asim_core's language: skim.NAME[from, to(, period)] -> the lookups above
@@ -300,7 +298,8 @@ class TourModeChoiceModel:
         names = self.names(self.default_dest, self.default_orig)
         self.definition = load_choice_model(
             configs_dirs, settings_file, name=self.model_name,
-            handled=["preprocessor", "nontour_preprocessor"],
+            handled=["preprocessor", "nontour_preprocessor",  # the annotations: run by the steps after choosing
+                     "annotate_tours", "annotate_persons", "annotate_households", "annotate_trips"],
             formulas_see_coefficients=True, skim_accessors=list(self.skim_wrappers),
             extra_constants=names,
         )
@@ -513,6 +512,33 @@ def atwork_subtour_mode_choice(configs_dirs: Sequence[str | Path],
                                       orig=ATWORK_ORIG, purpose="atwork")
 
 
+def escortee_tour_modes(modes, tour_ids, school_tour_ids, chauf_tour_id) -> np.ndarray:
+    """
+    1.x's force_escortee_tour_modes_to_match_chauffeur: each escort bundle's
+    school tours (``school_tour_ids``, joined by '_') take the tour mode of
+    the bundle's chauffeur tour. A school tour in two bundles (outbound and
+    inbound, different chauffeurs) gets the later bundle's, as in 1.x. Done
+    with 1.x's own pandas steps, so the result is the same.
+    """
+    if len(school_tour_ids) == 0:
+        return modes
+    tours = pd.DataFrame({"tour_mode": np.asarray(modes, dtype=object)}, index=pd.Index(tour_ids))
+    se = pd.DataFrame({"school_tour_ids": np.asarray(plain(school_tour_ids), dtype=object),
+                       "chauf_tour_id": np.asarray(chauf_tour_id)})
+    mode = tours.tour_mode.reindex(se.chauf_tour_id)  # 1.x: reindex(tours.tour_mode, se.chauf_tour_id)
+    mode.index = se.index
+    se["tour_mode"] = mode
+    se["school_tour_ids"] = se.school_tour_ids.str.split("_")
+    se = se.explode(["school_tour_ids"])
+    se["school_tour_ids"] = se["school_tour_ids"].astype("int64")
+    mapping = se.set_index("school_tour_ids")["tour_mode"]
+    tours.loc[mapping.index, "tour_mode"] = mapping
+    if tours.tour_mode.isna().any():
+        raise ValueError(f"school escorting: no tour mode for tours "
+                         f"{tours.index[tours.tour_mode.isna()][:5].tolist()} (their chauffeur's tour is missing)")
+    return tours.tour_mode.to_numpy()
+
+
 def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file: str = "tour_mode_choice.yaml",
                                step: str = STEP, category: str | None = None, orig: str = ORIG,
                                purpose: str | None = None) -> Component:
@@ -524,6 +550,17 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
     model = TourModeChoiceModel(configs_dirs, settings_file)
     alternatives = model.alternatives
     categories = sorted([""] + alternatives)  # as the tours table holds them after 1.x's step
+    annotations = []
+    if model.language != "asim_core":  # 1.x's annotate_tours (etc.): the whole table, after the choices
+        from . import annotate
+        from ..spec.legacy import load_top_settings
+
+        annotations = annotate.legacy_annotations(configs_dirs, read_settings(configs_dirs, settings_file),
+                                                  load_top_settings(configs_dirs), step)
+    made_columns = [model.choice_column] + ([model.logsum_column] if model.logsum_column else [])
+    # 1.x: with school escorting, escorted children's school tours take their chauffeur's tour mode
+    force_escortee_mode = category is None and bool(
+        read_settings(configs_dirs, settings_file).get("FORCE_ESCORTEE_CHAUFFEUR_MODE_MATCH", True))
     periods = model.periods
     added = set(ADDED) if purpose is None else {"out_period", "in_period"}
     resolved: dict = {}
@@ -562,6 +599,20 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         for t, c in bound.tables:
             needs.setdefault(t, set()).add(c)
         needs[SKIMS] = set(bound.skims)
+        resolved["escort"] = force_escortee_mode and "school_escort_tours" in available
+        if resolved["escort"]:
+            if not {"school_tour_ids", "chauf_tour_id"} <= set(available.get("escort_bundles", ())):
+                raise MissingInputError("school escorting: the escort_bundles table (school_tour_ids, "
+                                        "chauf_tour_id) is needed to give escorted children their "
+                                        "chauffeur's tour mode")
+            needs.setdefault("escort_bundles", set()).update({"school_tour_ids", "chauf_tour_id"})
+        if annotations:
+            from . import annotate
+
+            bound_ann, ann_needs, _ = annotate.bind(annotations, available, {"tours": set(made_columns)})
+            resolved["annotations"] = bound_ann
+            for t, c in ann_needs.items():
+                needs.setdefault(t, set()).update(c)
         resolved["needs"] = {t: sorted(c) for t, c in needs.items()}
         resolved["bound"] = bound
         resolved["view_needs"] = VIEW.resolve(columns, available)
@@ -608,10 +659,13 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
 
         chosen = np.asarray(alternatives, dtype=object)[choices]
         if category is None:
+            if resolved.get("escort"):
+                chosen = escortee_tour_modes(chosen, ids, ctx.column("escort_bundles", "school_tour_ids"),
+                                             ctx.column("escort_bundles", "chauf_tour_id"))
             out = {model.choice_column: pd.Categorical(chosen, categories=categories)}
             if model.logsum_column:
                 out[model.logsum_column] = logsums
-            return {"tours": out}
+            return _annotated(ctx, out)
         # the other tours keep theirs; categories: both sets, sorted (1.x's assign_in_place)
         current = ctx.column("tours", model.choice_column)
         current = current if isinstance(current, pd.Categorical) else pd.Categorical(np.asarray(current, dtype=object))
@@ -626,12 +680,28 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
                 lv = np.full(len(all_ids), np.nan)
             lv[table_rows] = logsums
             out[model.logsum_column] = lv
-        return {"tours": out}
+        return _annotated(ctx, out)
+
+    def _annotated(ctx, out):
+        """The step's columns, and the annotations' (1.x's annotate_tables, on the whole tours table)."""
+        if not annotations:
+            return {"tours": out}
+        from . import annotate
+
+        made = {"tours": dict(out)}
+        annotate.run(ctx, resolved["annotations"], made)
+        return made
+
+    provides = {"tours": list(made_columns)}
+    for a in annotations:
+        for target in a.spec.targets:
+            if target not in provides.setdefault(a.table, []):
+                provides[a.table].append(target)
 
     return Component(
         name=step,
         run=run,
-        provides={"tours": [model.choice_column] + ([model.logsum_column] if model.logsum_column else [])},
+        provides=provides,
         resolve_needs=resolve_needs,
         description=(f"tour mode choice: nested logit over {len(alternatives)} modes, "
                      + (f"{len(model.segments)} purpose segments" if purpose is None

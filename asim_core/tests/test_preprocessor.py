@@ -144,3 +144,105 @@ def test_constant_items_and_mapping_by_a_tables_column_match_python_eval():
         ours, ref = np.asarray(v[target]), np.asarray(loc[target])
         np.testing.assert_array_equal(ours, ref)
         assert ours.dtype == ref.dtype, target
+
+
+# --- SANDAG's mode choice and scheduling formulas ---------------------------------
+
+SANDAG_ROWS = [
+    ("_parent_veh", "reindex(df.selected_vehicle, df.parent_tour_id) if 'selected_vehicle' in df.columns else np.nan"),
+    ("is_atwork", "df.tour_category == 'atwork'"),
+    ("sov_veh", "np.where(is_atwork, _parent_veh, df.get('vehicle_occup_1', np.nan))"),
+    ("sr2_veh", "np.where(is_atwork, _parent_veh, df.get('vehicle_occup_2', np.nan))"),  # a column df lacks
+    ("sov_av", "np.where(pd.notna(df.get('vehicle_occup_1', np.nan)), "
+               "pd.Series(sov_veh, dtype = 'str').str.contains('AV'), False)"),
+    ("sr2_av", "np.where(pd.notna(df.get('vehicle_occup_2', np.nan)), "
+               "pd.Series(sr2_veh, dtype = 'str').str.contains('AV'), False)"),
+    ("ivt_factor", "np.where(sov_av, 0.75, 1.0)"),
+    ("tour_type", "df.get('tour_type', default='work')"),
+    ("sov_cost", "reindex(vehicles.groupby('vehicle_type')['auto_operating_cost'].mean(), "
+                 "pd.Series(sov_veh, df.index)) if 'vehicle_occup_1' in df.columns else np.nan"),
+    ("sov_cost", "np.where(sov_cost.isna() | (pd.Series(sov_veh, df.index) == 'non_hh_veh'), 12.5, sov_cost)"),
+    ("cost_sensitivity", "np.maximum(df.income,1000).pow(0.6)"),
+    ("xfers", "np.clip(df.xfers + 1, a_min=None,a_max=4)"),
+    ("num_tours", "reindex_i(df.groupby('person_id').size(), df.person_id)"),
+    ("outbound_escort", "df.index.isin(school_escort_tours[school_escort_tours['school_escort_direction'] == "
+                        "'outbound'].index)"),
+]
+
+
+class _Ctx:
+    """The little of a StepContext that TableLookup uses."""
+
+    def __init__(self, tables):
+        self.tables = tables
+
+    def ids(self, table):
+        return self.tables[table].index.to_numpy()
+
+    def column(self, table, column):
+        return self.tables[table][column].to_numpy()
+
+    def positions(self, table, ids):
+        return self.tables[table].index.get_indexer(ids)
+
+    def column_at(self, table, column, positions):
+        if (positions < 0).any():
+            raise KeyError(column)
+        return self.tables[table][column].to_numpy()[positions]
+
+
+def test_sandag_formulas_match_python_eval():
+    from activitysim.core.util import reindex, reindex_i  # noqa: F401  (1.x's own functions)
+
+    from asim_core.components.runtime import TableLookup
+
+    rng = np.random.default_rng(7)
+    n = 60
+    ids = np.arange(100, 100 + n)
+    vehicle_types = np.array(["Car_ICE_5", "Car_AV_10", "SUV_BEV_2", "non_hh_veh"], dtype=object)
+    category = rng.choice(["mandatory", "atwork", "joint"], n)
+    df = pd.DataFrame({
+        "tour_category": category,
+        "parent_tour_id": np.where(category == "atwork", rng.choice(ids, n), np.nan),
+        "selected_vehicle": np.where(rng.random(n) < 0.3, np.nan, rng.choice(vehicle_types, n)).astype(object),
+        "vehicle_occup_1": np.where(rng.random(n) < 0.2, np.nan, rng.choice(vehicle_types, n)).astype(object),
+        "income": rng.integers(0, 200_000, n), "xfers": rng.integers(0, 6, n).astype(np.float32),
+        "person_id": rng.integers(1, 15, n),
+    }, index=pd.Index(ids, name="tour_id"))
+    vehicles = pd.DataFrame({"vehicle_type": rng.choice(vehicle_types[:3], 25),
+                             "auto_operating_cost": rng.random(25) * 20}, index=np.arange(1, 26))
+    escort = pd.DataFrame({"school_escort_direction": rng.choice(["outbound", "inbound"], 20)},
+                          index=rng.choice(ids, 20, replace=False))
+    s = AssignmentSpec(name="pre", assignments=[Assignment(target=t, formula=f) for t, f in SANDAG_ROWS],
+                       tables=["vehicles", "school_escort_tours"])
+    b = s.bind(set(df.columns), {"vehicles": set(vehicles.columns),
+                                 "school_escort_tours": set(escort.columns)})
+    code = "\n".join(line for line in b.source.splitlines() if not line.strip().startswith("#"))
+    assert "vehicle_occup_2" not in code  # df.get of a column df lacks: its default, decided when bound
+    assert b.tables_used() == {("vehicles", "vehicle_type"), ("vehicles", "auto_operating_cost"),
+                               ("school_escort_tours", "school_escort_direction")}
+    c = {col: df[col].to_numpy() for col in df.columns}
+    c["@index"] = ids
+    t = TableLookup(_Ctx({"vehicles": vehicles, "school_escort_tours": escort}))
+    v = b.function(c, None, n, t)
+
+    # 1.x: eval over pandas, scalar results made into Series (assign.py's to_series)
+    loc = {"df": df, "pd": pd, "np": np, "reindex": reindex, "reindex_i": reindex_i, "vehicles": vehicles,
+           "school_escort_tours": escort}
+    for target, formula in SANDAG_ROWS:
+        val = eval(formula, {}, loc)
+        if np.isscalar(val):
+            val = pd.Series(val, index=df.index)
+        loc[target] = val
+    for target in b.targets:
+        ours, ref = np.asarray(v[target]), np.asarray(loc[target])
+        assert ours.dtype == ref.dtype, target
+        assert pd.Series(ours).equals(pd.Series(ref)), target
+    # the AV test where 1.x's missing values count as true (np.where on an object array)
+    assert set(np.asarray(loc["sov_av"]).tolist()) >= {True, False}
+
+
+def test_df_get_needs_the_columns():
+    s = AssignmentSpec(name="pre", assignments=[Assignment(target="x", formula="df.get('a', 0)")])
+    assert "c['a']" in s.bind({"a"}).source
+    assert "v['x'] = _full(0, n)" in s.bind(set()).source

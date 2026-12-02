@@ -109,6 +109,15 @@ class _Config:
     size_terms_file: str = "destination_choice_size_terms.csv"
 
 
+def presampling_unsupported(configs_dirs, top) -> str | None:
+    """1.x samples a two-zone model's destinations by TAZ first, then MAZs within them, unless
+    want_dest_choice_presampling is off (on by default): not ported yet."""
+    los = read_settings(configs_dirs, "network_los.yaml")
+    if int(los.get("zone_system", 1)) != 1 and top.get("want_dest_choice_presampling", True):
+        return "destination presampling for two- and three-zone systems (want_dest_choice_presampling)"
+    return None
+
+
 def _load_legacy(configs_dirs, settings_file, step) -> _Config:
     """Today's settings, specs, coefficients and annotations."""
     settings = read_settings(configs_dirs, settings_file)
@@ -116,6 +125,9 @@ def _load_legacy(configs_dirs, settings_file, step) -> _Config:
     unsupported = [f"{k} ({why})" for k, why in _UNSUPPORTED.items() if settings.get(k)]
     if top.get("use_shadow_pricing"):
         unsupported.append("shadow pricing (use_shadow_pricing)")
+    presample = presampling_unsupported(configs_dirs, top)
+    if presample:
+        unsupported.append(presample)
     method = (settings.get("compute_settings") or {}).get("sample_method") or top.get("sample_method")
     if method not in (None, "inverse_cdf"):
         unsupported.append(f"sample_method: {method}")

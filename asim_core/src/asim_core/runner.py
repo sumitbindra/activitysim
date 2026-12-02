@@ -12,7 +12,8 @@ column each component needs is provided by the starting data or an earlier
 step. Problems are reported all at once, before any work is done.
 
 After each computed step, the columns it produced are saved as Parquet under
-``<out_dir>/state/<step>/<table>.parquet``. Every step is profiled.
+``<out_dir>/state/<step>/<table>.parquet`` (``.pickle.gz`` for a table Parquet
+can't hold). Every step is profiled.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from .compare import ColumnComparison, compare_column
 from .component import SKIMS, Component, ContractError, MissingInputError, StepContext, StepRecord, Tracer
 from .profiler import Profiler
 from .seams import Engine
-from .store import Store, Table
+from .store import Store, Table, write_frame
 
 COMPUTED = "computed"
 REPLAYED = "replayed"
@@ -217,7 +218,7 @@ class Runner:
         skims = None if self.skims is None else engine.skim_access(self.skims, needs.get(SKIMS, ()))
         ctx = StepContext(comp, store, needs, engine, self.tracer, self.base_seed, skims=skims,
                           warnings=warnings, output_dir=self.output_dir, history=self.history,
-                          skim_names=tuple(self.skims.names) if self.skims is not None else ())
+                          skim_names=_skim_file_names(self.skims))
         try:
             outputs = comp.run(ctx) or {}
         finally:
@@ -239,9 +240,7 @@ class Runner:
                 store[table].set_column(column, values)
                 computed_cols[table][column] = store[table].index.copy()
             if self.save_outputs:
-                path = self.out_dir / "state" / step / f"{table}.parquet"
-                path.parent.mkdir(parents=True, exist_ok=True)
-                store[table].to_pandas(list(cols)).to_parquet(path)
+                write_frame(store[table].to_pandas(list(cols)), self.out_dir / "state" / step, table)
         return list(outputs)  # the tables the step wrote
 
     def _replay_step(self, step, store: Store, computed_cols) -> list[ColumnComparison]:
@@ -302,6 +301,14 @@ class Runner:
         return comparisons
 
 
+def _skim_file_names(skims) -> tuple[str, ...]:
+    """The skim file's names (skim usage reports): for a two-zone model its TAZ skims, not the
+    MAZ-to-MAZ measures, which 1.x lists only when a step reads them."""
+    if skims is None:
+        return ()
+    return tuple(skims.taz.names if getattr(skims, "two_zone", False) else skims.names)
+
+
 def _take(values, mask):
     return values[np.asarray(mask)]
 
@@ -344,6 +351,10 @@ def _with_values(values, positions, ours):
         cats = values.categories if isinstance(values, pd.Categorical) else ours.categories
         if isinstance(ours, pd.Categorical) and isinstance(values, pd.Categorical):
             cats = values.categories.union(ours.categories)
+        mine = np.asarray(ours, dtype=object)
+        extra = pd.Index(pd.unique(mine[~pd.isna(mine)])).difference(cats)
+        if len(extra):  # values of ours 1.x's column doesn't have (they differ, as the comparison shows)
+            cats = cats.append(extra)
         out = pd.Categorical(np.asarray(values, dtype=object), categories=cats)
         out[positions] = np.asarray(ours, dtype=object)
         return out

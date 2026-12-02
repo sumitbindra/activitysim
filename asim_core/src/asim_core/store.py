@@ -10,6 +10,7 @@ with index lookups (``Table.positions``) instead of building merged copies.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -104,6 +105,36 @@ class Table:
 
     def __repr__(self) -> str:
         return f"Table({self.name!r}, rows={len(self)}, columns={len(self._columns)})"
+
+
+def write_frame(df: pd.DataFrame, folder: Path, name: str) -> Path:
+    """
+    A table saved as ``<name>.parquet``; one Parquet can't hold (a column of
+    mixed types or of lists, e.g. 1.x's school escort trips) as
+    ``<name>.pickle.gz`` instead, as 1.x saves such tables.
+    """
+    import pyarrow as pa
+
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{name}.parquet"
+    try:
+        df.to_parquet(path)
+        return path
+    except (pa.ArrowException, ValueError, TypeError):
+        if path.exists():
+            path.unlink()
+    path = folder / f"{name}.pickle.gz"
+    df.to_pickle(path)
+    return path
+
+
+def read_frame(folder: Path, name: str) -> pd.DataFrame:
+    """A table saved by ``write_frame``."""
+    path = Path(folder) / f"{name}.parquet"
+    if path.exists():
+        return pd.read_parquet(path)
+    return pd.read_pickle(Path(folder) / f"{name}.pickle.gz")
 
 
 class Store:

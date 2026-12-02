@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from ..component import SKIMS, StepContext
 from ..spec.definition import AssignmentSpec, BoundAssignments, LanguageScope
@@ -151,8 +152,30 @@ def run(ctx: StepContext, bound: Sequence[BoundAnnotation], made: dict[str, dict
         for target in ba.bound.targets:
             old = own.get(target)
             if old is None and target in ba.replaced:
-                old = plain(ctx.column(a.table, target))
-            own[target] = _update(old, np.asarray(v[target]))
+                old = ctx.column(a.table, target)
+            own[target] = _assigned(old, np.asarray(v[target]))
+
+
+def _assigned(old, new):
+    """
+    1.x's assign_in_place for one annotated column: a new text column becomes
+    categorical (its values, sorted, as categories); text for a categorical
+    column joins the two sets of categories (sorted), the new values replacing
+    the old except where they are missing; other columns as ``_update``.
+    """
+    if old is None:
+        return pd.Categorical(new) if new.dtype == object else new
+    if isinstance(old, pd.Categorical):
+        from pandas.api.types import union_categoricals
+
+        new_cat = new if isinstance(new, pd.Categorical) else pd.Categorical(new)
+        categories = union_categoricals([old, new_cat], sort_categories=True).categories
+        out = pd.Categorical(old, categories=categories)
+        new_cat = pd.Categorical(new_cat, categories=categories)
+        given = new_cat.codes >= 0
+        out[given] = new_cat[given]
+        return out
+    return _update(plain(old), new)
 
 
 def _update(old, new):
@@ -163,6 +186,10 @@ def _update(old, new):
         missing = np.isnan(new)
         if missing.any():
             new = np.where(missing, old, new)
+    elif new.dtype == object:  # missing text (NaN, None) keeps the old value too
+        missing = pd.isna(new)
+        if missing.any():
+            new = np.where(missing, np.asarray(old, dtype=object), new)
     return new
 
 

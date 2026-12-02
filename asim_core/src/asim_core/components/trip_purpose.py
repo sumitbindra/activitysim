@@ -80,6 +80,12 @@ def trip_purpose(configs_dirs: Sequence[str | Path], settings_file: str = "trip_
         if missing:
             raise MissingInputError(f"trips lack {missing} (made by neither the trips table nor the preprocessor)")
         needs["trips"] |= wanted
+        # school escorting: the escort model's trips keep its purposes (1.x: split_out_school_escorting_trips)
+        resolved["escort"] = "school_escort_trips" in available
+        if resolved["escort"]:
+            if "purpose" not in available["school_escort_trips"]:
+                raise MissingInputError("school escorting: school_escort_trips lacks purpose")
+            needs["school_escort_trips"] = {"purpose"}
         bound_ann, ann_needs, _ = annotate.bind(annotations, available, {"trips": {"purpose"}})
         for t, c in ann_needs.items():
             needs[t] = needs.get(t, set()) | set(c)
@@ -90,17 +96,20 @@ def trip_purpose(configs_dirs: Sequence[str | Path], settings_file: str = "trip_
         ids = ctx.ids("trips")
         primary = ctx.column("trips", "primary_purpose")
         primary = primary if isinstance(primary, pd.Categorical) else pd.Categorical(np.asarray(primary, dtype=object))
+        given_primary = primary
+        escort = (np.isin(ids, ctx.ids("school_escort_trips")) if resolved["escort"]
+                  else np.zeros(len(ids), dtype=bool))
         if "home" not in primary.categories:
             primary = primary.add_categories(["home"])
         trip_num = np.asarray(ctx.column("trips", "trip_num"))
         trip_count = np.asarray(ctx.column("trips", "trip_count"))
         outbound = np.asarray(ctx.column("trips", "outbound")).astype(bool)
-        last = trip_num == trip_count
+        last = (trip_num == trip_count) & ~escort
         purpose = np.asarray(primary.astype(object), dtype=object).copy()
         back = last & ~outbound
         purpose[back] = np.where(purpose[back] == "atwork", "work", "home")
 
-        rows = np.flatnonzero(~last)  # intermediate trips: drawn
+        rows = np.flatnonzero(~last & ~escort)  # intermediate trips: drawn
         if len(rows):
             cols = {c: np.asarray(plain(ctx.column("trips", c)))[rows] for c in resolved_columns(ctx)}
             cols["primary_purpose"] = np.asarray(primary.astype(object), dtype=object)[rows]
@@ -120,6 +129,8 @@ def trip_purpose(configs_dirs: Sequence[str | Path], settings_file: str = "trip_
         categories = list(primary.categories) + [p for p in purpose_cols if p not in primary.categories]
         # 1.x adds 'home' to the trips' primary purpose categories (in place), if it isn't one
         made = {"trips": {"purpose": pd.Categorical(purpose, categories=categories), "primary_purpose": primary}}
+        if resolved["escort"]:
+            made["trips"] = _with_escort_trips(ctx, ids, escort, made["trips"], given_primary)
         annotate.run(ctx, resolved["annotations"], made)
         return made
 
@@ -132,6 +143,25 @@ def trip_purpose(configs_dirs: Sequence[str | Path], settings_file: str = "trip_
                     f"probability rows ({len(purpose_cols)} purposes)",
         info={"trace_table": "trips", "probs_spec": probs_spec, "purpose_columns": purpose_cols},
     )
+
+
+def _with_escort_trips(ctx: StepContext, ids, escort, modelled: dict, given_primary) -> dict:
+    """
+    1.x with school escorting: the trips not from the escort model get the purposes worked out (their
+    primary purpose with 'home' added), the escort model's trips its purposes (and their primary
+    purpose as it was); the two parts are put together again as 1.x does (pd.concat, then the trips'
+    order), so the columns' types are 1.x's too (categories that differ make plain text).
+    """
+    escort_purpose = pd.Series(ctx.column("school_escort_trips", "purpose"), index=ctx.ids("school_escort_trips"))
+    a = pd.DataFrame({"purpose": modelled["purpose"][~escort], "primary_purpose": modelled["primary_purpose"][~escort]},
+                     index=pd.Index(ids[~escort]))
+    b = pd.DataFrame({"purpose": escort_purpose.reindex(ids[escort]).array,
+                      "primary_purpose": given_primary[escort]}, index=pd.Index(ids[escort]))
+    both = pd.concat([a, b]).reindex(ids)
+    if both.purpose.isna().any():
+        raise ValueError(f"{STEP}: trips without a purpose, e.g. {ids[both.purpose.isna().to_numpy()][:5].tolist()}")
+    return {c: (both[c].array if isinstance(both[c].dtype, pd.CategoricalDtype) else both[c].to_numpy())
+            for c in ("purpose", "primary_purpose")}
 
 
 def chooser_probs(trip_ids, cols, probs_spec, join_cols, purpose_cols, use_depart_time) -> np.ndarray:

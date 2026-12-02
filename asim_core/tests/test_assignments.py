@@ -77,3 +77,33 @@ def test_targets_and_evaluation_match_python():
         np.testing.assert_array_equal(np.asarray(v[t]), np.asarray(loc[t]))
         assert np.asarray(v[t]).dtype == np.asarray(loc[t]).dtype
     assert "def toy_assign(c, s, n, t=None, r=None, k=None):" in source
+
+
+def test_annotated_columns_take_1x_types():
+    """1.x's assign_in_place: new text columns become categorical; text for a categorical column
+    joins the categories (sorted); missing new values keep the old ones."""
+    pytest.importorskip("activitysim")
+    from activitysim.core.util import assign_in_place
+
+    from asim_core.components.annotate import _assigned
+
+    df = pd.DataFrame({"a": pd.Categorical(["x", "y", None, "y"]), "t": np.array(["p", "q", "r", None], dtype=object),
+                       "n": [1.0, 2.0, 3.0, 4.0]})
+    df2 = pd.DataFrame({"a": np.array([None, "z", "x", np.nan], dtype=object),
+                        "t": np.array([None, "s", np.nan, "u"], dtype=object),
+                        "n": [np.nan, 5.0, 6.0, np.nan],
+                        "new": np.array(["b", None, "a", "b"], dtype=object)})
+    ref = df.copy()
+    assign_in_place(ref, df2.copy())
+
+    def old(c):
+        if c not in df:
+            return None
+        return df[c].array if isinstance(df[c].dtype, pd.CategoricalDtype) else df[c].to_numpy()
+
+    got = {c: _assigned(old(c), df2[c].to_numpy()) for c in df2.columns}
+    for c in df2.columns:
+        if isinstance(ref[c].dtype, pd.CategoricalDtype):
+            assert isinstance(got[c], pd.Categorical), c
+            assert list(got[c].categories) == list(ref[c].cat.categories), c
+        assert pd.Series(np.asarray(got[c], dtype=object)).equals(pd.Series(ref[c].astype(object).to_numpy())), c

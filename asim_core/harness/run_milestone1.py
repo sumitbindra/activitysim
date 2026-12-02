@@ -115,7 +115,12 @@ def few_values(values, limit: int = 50) -> bool:
     """True for integer or categorical columns with few distinct values (shares make sense)."""
     arr = np.asarray(values)
     # pandas counts distinct values with missing ones (text columns can have None)
-    return arr.dtype.kind in "biuO" and pd.Series(arr).nunique(dropna=False) <= limit
+    if arr.dtype.kind not in "biuO":
+        return False
+    try:
+        return pd.Series(arr).nunique(dropna=False) <= limit
+    except TypeError:  # values that are arrays or lists (1.x's school escort orders): no shares
+        return False
 
 
 # settings needed to ask 1.x for its own utilities, per ported step
@@ -481,9 +486,19 @@ def main(argv=None) -> int:
         try:
             cmp, sh = step_check(comp, st, out / "step_check" / comp.name, base_seed, skims, ids)
         except Exception as err:  # noqa: BLE001  (a step the example's configs need more of: the others still checked)
-            why = f"failed in the step check: {type(err).__name__}: {str(err).splitlines()[0][:300]}"
+            text = str(err).splitlines() or [""]
+            why = f"failed in the step check: {type(err).__name__}: {text[0][:300]}"
             NOT_BUILT[comp.name] = why
             print(f"not ported for this example: {comp.name}: {why}")
+            for line in text[1:41]:  # the rest of the message (e.g. every problem a check found), in the log
+                print(f"    {line[:400]}")
+            import traceback
+
+            frames = traceback.extract_tb(err.__traceback__)
+            ours = [f for f in frames if "asim_core" in f.filename]
+            where = ours[-3:] + ([frames[-1]] if frames[-1] not in ours[-3:] else [])  # where it failed
+            for frame in where:
+                print(f"    at {Path(frame.filename).name}:{frame.lineno} {frame.name}: {frame.line}")
             continue
         checked.append(comp)
         step_cmp += cmp

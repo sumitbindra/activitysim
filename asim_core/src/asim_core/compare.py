@@ -40,6 +40,18 @@ def _values(x):
     return np.asarray(x)
 
 
+def _equal_by_value(a, b) -> np.ndarray:
+    """Row by row, for columns whose values are arrays or lists: the same items in the same order."""
+    seq = (list, tuple, np.ndarray)
+    out = np.zeros(len(a), dtype=bool)
+    for i, (x, y) in enumerate(zip(a, b)):
+        if isinstance(x, seq) or isinstance(y, seq):
+            out[i] = isinstance(x, seq) and isinstance(y, seq) and np.array_equal(np.asarray(x), np.asarray(y))
+        else:
+            out[i] = bool(x == y) or bool(pd.isna(x) and pd.isna(y))
+    return out
+
+
 def compare_column(
     step: str,
     table: Table,
@@ -76,7 +88,10 @@ def compare_column(
             status = "different"
     else:
         # missing text is missing whether NaN (pandas in memory) or None (after a Parquet round trip)
-        eq = (ours == ref) | (pd.isna(ours) & pd.isna(ref))
+        try:
+            eq = (ours == ref) | (pd.isna(ours) & pd.isna(ref))
+        except ValueError:  # values that are arrays or lists (1.x's school escort orders)
+            eq = _equal_by_value(ours, ref)
         mismatched = int((~eq).sum())
         max_diff = None
         status = "exact" if mismatched == 0 else "different"
