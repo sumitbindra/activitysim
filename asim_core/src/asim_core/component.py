@@ -268,13 +268,16 @@ class StepContext:
         # skim usage as 1.x's skim_dict records it: the name for a lookup by each row's period,
         # (name, period) for one period's skim named in full, the name for a skim without periods
         self.skims_read.add(by_period if by_period is not None else name)
+        # skims that give values for zone pairs themselves: two-zone skims (by MAZ), or skim access
+        # reading several skims for the same pairs at once (skim_access: flipped)
+        values_at = getattr(self._skims, "values_at", None)
         if isinstance(orig_positions, ZonePairs):
             pairs = orig_positions
-            # skim access that can read several skims for the same pairs at once (skim_access: flipped)
-            values_at = getattr(self._skims, "values_at", None)
             if values_at is not None:
                 values = values_at(name, pairs)
                 if values is not None:
                     return values
             return self.engine.skim_lookup(self._skims[name], pairs.orig, pairs.dest, pairs=pairs)
+        if getattr(self._skims, "two_zone", False):
+            return values_at(name, ZonePairs(orig_positions, dest_positions, self._skims.shape[1]))
         return self.engine.skim_lookup(self._skims[name], orig_positions, dest_positions)

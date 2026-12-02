@@ -74,6 +74,11 @@ def main(argv=None) -> int:
     p.add_argument("--resume-after", default=None,
                    help="start after this step, from the saved run already in --out (1.x's resume_after)")
     p.add_argument("--patch", nargs="*", default=[], help="optional changes to 1.x (see asim1_patches.py)")
+    p.add_argument("--ext", default=None,
+                   help="the example's extensions folder (its own model steps), inside the example (SANDAG: extensions)")
+    p.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
+                   help="settings.yaml values to override, e.g. use_shadow_pricing=False "
+                        "cleanup_pipeline_after_run=False")
     import _threads
 
     _threads.add_arguments(p)
@@ -111,6 +116,9 @@ def main(argv=None) -> int:
         overrides["trace_hh_id"] = args.trace_hh_id
     if args.resume_after:
         overrides["resume_after"] = args.resume_after
+    for item in args.set:
+        key, _, value = item.partition("=")
+        overrides[key.strip()] = value.strip()
     if args.stop_after:
         import yaml
 
@@ -126,6 +134,8 @@ def main(argv=None) -> int:
     for c in config_dirs:
         cli_args += ["-c", str(c)]
     cli_args += ["-d", str(example / args.data), "-o", str(out)]
+    if args.ext:
+        cli_args += ["--ext", str(example / args.ext)]
     if args.households is not None:
         cli_args += ["--households_sample_size", str(args.households)]
 
@@ -150,6 +160,8 @@ def main(argv=None) -> int:
         "households_sample_size": args.households,
         "trace_hh_id": args.trace_hh_id,
         "patches": args.patch,
+        "settings_overridden": args.set,
+        "extensions": args.ext,
         "threads": _threads.describe(),
         "exit_code": rc,
         "error": error,

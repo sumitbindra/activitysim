@@ -503,8 +503,19 @@ def prepare_skims_from_settings(
     cache_dir = Path(cache_dir) if cache_dir else Path(output_dir) / "cache"
     # zones renumbered from 0 (recode_columns): zone IDs are matrix positions.
     # Otherwise the original zone numbers are used, matched through the OMX lookup.
-    zone_ids = None if land_use_zones_recoded(configs_dirs) else "omx"
-    return prepare_skims(paths, cache_dir, reuse=reuse, zone_ids=zone_ids, periods=periods, tag=tag)
+    recoded = land_use_zones_recoded(configs_dirs)
+    zone_system = int(los.get("zone_system", 1))
+    if zone_system == 2 and recoded:
+        raise NotImplementedError("two-zone models with renumbered zones (recode_columns) are not supported yet")
+    if zone_system not in (1, 2):
+        raise NotImplementedError(f"zone_system {zone_system} is not supported yet")
+    store = prepare_skims(paths, cache_dir, reuse=reuse, zone_ids=None if recoded else "omx", periods=periods,
+                          tag=tag)
+    if zone_system == 2:  # lookups by MAZ on the TAZ skims, and the MAZ-to-MAZ tables
+        from .two_zone import two_zone_skims
+
+        return two_zone_skims(store, los, data_dirs)
+    return store
 
 
 def skim_period_labels(configs_dirs: Sequence[str | Path]) -> list[str] | None:
