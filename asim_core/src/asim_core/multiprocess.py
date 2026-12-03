@@ -190,7 +190,7 @@ def take_rows(table: Table, rows: np.ndarray | None) -> Table:
 def write_tables(store: Store, folder: Path) -> list[str]:
     folder.mkdir(parents=True, exist_ok=True)
     for name, t in store.tables.items():
-        write_frame(t.to_pandas(), folder, name)
+        write_frame(t.to_pandas(copy=False), folder, name)
     return list(store.tables)
 
 

@@ -95,11 +95,13 @@ class Table:
                 cols[str(c)] = s.to_numpy()
         return cls(name, df.index.to_numpy(), index_name, cols)
 
-    def to_pandas(self, columns: Iterable[str] | None = None) -> pd.DataFrame:
+    def to_pandas(self, columns: Iterable[str] | None = None, copy: bool = True) -> pd.DataFrame:
+        """The table as a pandas DataFrame. ``copy=False``: the frame's columns are the table's own
+        arrays, not merged by type into new blocks (for writing a file: no copy of the table)."""
         names = self.column_names if columns is None else list(columns)
         df = pd.DataFrame(
             {c: self._columns[c] for c in names},
-            index=pd.Index(self.index, name=self.index_name),
+            index=pd.Index(self.index, name=self.index_name), copy=copy,
         )
         return df
 

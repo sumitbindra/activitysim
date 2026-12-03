@@ -27,6 +27,25 @@ def test_pandas_round_trip_keeps_dtypes_and_categories():
     pd.testing.assert_frame_equal(back, df)
 
 
+def test_saving_without_a_copy_writes_the_same_file(tmp_path):
+    """The runner saves a step's columns with to_pandas(copy=False): the table's own arrays, the file
+    byte for byte the one a merged (copied) frame gives, as it reads back."""
+    from asim_core.store import read_frame, write_frame
+
+    n = 1000
+    rng = np.random.default_rng(0)
+    cols = {"i": rng.integers(0, 9, n), "f": rng.random(n), "j": rng.integers(0, 9, n),
+            "g": np.where(rng.random(n) < .1, np.nan, rng.random(n)), "b": rng.random(n) < .5,
+            "c": pd.Categorical(rng.choice(["x", "y"], n)), "s": rng.choice(["a", "bb"], n).astype(object)}
+    t = Table("trips", np.arange(n) * 3, "trip_id", cols)
+    shared = t.to_pandas(copy=False)
+    assert np.shares_memory(shared["i"].to_numpy(), cols["i"])
+    a = write_frame(t.to_pandas(), tmp_path / "copied", "trips")
+    b = write_frame(shared, tmp_path / "shared", "trips")
+    assert a.read_bytes() == b.read_bytes()
+    pd.testing.assert_frame_equal(read_frame(tmp_path / "shared", "trips"), t.to_pandas())
+
+
 def test_column_length_is_checked():
     t = Table("t", np.array([1, 2]), "id")
     with pytest.raises(ValueError, match="2 rows"):

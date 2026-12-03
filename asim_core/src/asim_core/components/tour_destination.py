@@ -283,7 +283,6 @@ def tour_destination_component(
             ctx.warn(problem)
 
         zones, sizes = _size_terms(ctx, size_weights, size_columns)
-        debug = info["samples"] = {}
         chosen = np.full(len(rows_all), np.nan)
         logsums = np.full(len(rows_all), np.nan)
         orig_pos = ctx.skim_positions(np.asarray(cols[orig_col]))
@@ -316,7 +315,6 @@ def tour_destination_component(
                                               choice_fns[seg], shift, max_rows, alt_col, chooser_id, step=STEP)
             chosen[sel] = seg_chosen
             logsums[sel] = seg_logsums
-            debug[seg] = {"tour_id": tour_ids[sample["tour"]], **{k: v for k, v in sample.items() if k != "tour"}}
 
         out = {}
         for name, values in (("destination", chosen), (logsum_column, logsums)):

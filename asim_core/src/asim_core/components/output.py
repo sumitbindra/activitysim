@@ -162,9 +162,113 @@ def checkpoint_table(history) -> pd.DataFrame:
     return frame
 
 
+# rows of a CSV written at a time: about this many bytes of values (8 per value)
+PIECE_BYTES = 64 << 20
+
+
 def write_table(ctx: StepContext, table: str, frame: pd.DataFrame | None, decode: Mapping[str, str], prefix: str,
                 file_type: str, period_labels, sort_by: list[str] | None = None) -> None:
-    """``sort_by``: the traceable tables' row ID names (``traceable_indexes``), to sort as 1.x."""
+    """``sort_by``: the traceable tables' row ID names (``traceable_indexes``), to sort as 1.x. A model
+    table written as CSV goes in pieces (``_write_csv_in_pieces``), never whole; Parquet files and
+    ``checkpoints`` are made whole."""
+    if frame is None and file_type == "csv":
+        _write_csv_in_pieces(ctx, table, decode, prefix, period_labels, sort_by)
+        return
+    _write_whole(ctx, table, frame, decode, prefix, file_type, period_labels, sort_by)
+
+
+def _write_csv_in_pieces(ctx: StepContext, table: str, decode: Mapping[str, str], prefix: str, period_labels,
+                         sort_by: list[str] | None) -> None:
+    """
+    ``_write_whole``'s CSV, the same bytes, without the table whole in memory (not in pandas, not in
+    PyArrow, not sorted): each column's PyArrow type as pa.Table.from_pandas gives it (worked out a
+    column at a time), the sort order from the ID columns alone, each decoded column made whole on its
+    own (as ``_decoded`` needs), then the rows written a piece at a time (``PIECE_BYTES``).
+    """
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    from pyarrow import csv
+
+    ids = np.asarray(ctx.ids(table))
+    index_name = ctx.index_name(table)
+    n = len(ids)
+
+    def values(c):  # a column of the table as it was (the row IDs are its last column)
+        return ids if c == index_name else ctx.column(table, c)
+
+    pool = pa.system_memory_pool()  # given back when freed (Arrow's default pool keeps it)
+
+    def arrow(c, rows=None, type_=None):  # as pa.Table.from_pandas converts the column
+        v = values(c)
+        return pa.array(pd.Series(v if rows is None else v[rows], copy=False), type=type_, from_pandas=True,
+                        memory_pool=pool)
+
+    names = ctx.column_names(table) + [index_name]
+    types = {}
+    for c in names:
+        v = values(c)
+        if isinstance(v, np.ndarray) and v.dtype != object:
+            types[c] = arrow(c, slice(0, 0)).type  # fixed by the dtype
+        else:
+            types[c] = arrow(c).type  # inferred from the values (text, categories)
+
+    order = None
+    if sort_by is not None:  # _sorted's order, from the key columns only
+        keys = [index_name] if index_name in sort_by else [c for c in sort_by if c in names] or [index_name]
+        key_table = pa.table({c: arrow(c, type_=types[c]) for c in keys})
+        order = pc.sort_indices(key_table, sort_keys=[(c, "ascending") for c in keys]).to_numpy()
+
+    # the output's columns: ("table", name) as stored, or ("made", name, array) for a decoded one (moved to the end)
+    out: list[tuple] = [("table", c) for c in names]
+
+    def current(c):  # a column of the output now, whole, in written (sorted) order
+        for entry in out:
+            if entry[1] == c:
+                if entry[0] == "made":
+                    return entry[2]
+                return arrow(c, order, types[c]) if order is not None else arrow(c, type_=types[c])
+        raise KeyError(c)
+
+    for colname, instruction in decode.items():
+        decode_filter, source = (s.strip() for s in instruction.split("|")) if "|" in instruction \
+            else (None, instruction.strip())
+        present = any(e[1] == colname for e in out)
+        if source == "time_period":
+            if present:
+                made = pa.array(_decoded(current(colname), period_labels, decode_filter))
+                out = [e for e in out if e[1] != colname] + [("made", colname, made)]
+            continue
+        if "." in source:
+            src_table, lookup_col = source.split(".")
+            name = f"_original_{lookup_col}" if f"_original_{lookup_col}" in ctx.column_names(src_table) \
+                else lookup_col
+            map_col = np.asarray(ctx.ids(src_table) if name == ctx.index_name(src_table)
+                                 else ctx.column(src_table, name))
+        else:
+            src_table, lookup_col = table, source
+            name = f"_original_{lookup_col}" if any(e[1] == f"_original_{lookup_col}" for e in out) else lookup_col
+            map_col = np.asarray(current(name))
+        if present:
+            made = pa.array(_decoded(current(colname), map_col, decode_filter))
+            out = [e for e in out if e[1] != colname] + [("made", colname, made)]
+        if src_table == table and any(e[1] == f"_original_{lookup_col}" for e in out):
+            out = [e for e in out if e[1] != f"_original_{lookup_col}"]  # 1.x: duplicates the decoded column
+
+    schema = pa.schema([pa.field(e[1], e[2].type if e[0] == "made" else types[e[1]]) for e in out])
+    step = max(1, PIECE_BYTES // (8 * max(1, len(out))))
+    with csv.CSVWriter(ctx.output_path(f"{prefix}{table}.csv"), schema) as writer:
+        for start in range(0, n, step):
+            rows = order[start:start + step] if order is not None else slice(start, start + step)
+            arrays = [e[2].slice(start, min(step, n - start)) if e[0] == "made"
+                      else arrow(e[1], rows, types[e[1]]) for e in out]
+            writer.write_table(pa.Table.from_arrays(arrays, schema=schema))
+        if n == 0:
+            writer.write_table(schema.empty_table())
+
+
+def _write_whole(ctx: StepContext, table: str, frame: pd.DataFrame | None, decode: Mapping[str, str], prefix: str,
+                 file_type: str, period_labels, sort_by: list[str] | None = None) -> None:
+    """A table made whole in pandas and PyArrow, then written (Parquet; ``checkpoints``)."""
     import pyarrow as pa
     from pyarrow import csv, parquet
 
@@ -279,12 +383,14 @@ def write_data_dictionary(configs_dirs: Sequence[str | Path],
 def data_dictionary(ctx: StepContext, tables: Sequence[str]):
     """({table: frame of table_name, column_name, dtype, checkpoint}, {table: shape}), as 1.x."""
     schema, shapes = {}, {}
-    for table in tables:
-        df = ctx.table_frame(table)
-        shapes[table] = df.shape
-        if df.index.name and df.index.name not in df.columns:
-            df = df.reset_index()
-        info = df.dtypes.astype(str).to_frame("dtype").reset_index().rename(columns={"index": "column_name"})
+    for table in tables:  # each column's dtype as pandas gives it, without making the table
+        columns = ctx.column_names(table)
+        index_name = ctx.index_name(table)
+        shapes[table] = (len(ctx.ids(table)), len(columns))
+        dtypes = [(c, str(pd.Series(ctx.column(table, c)[:0]).dtype)) for c in columns]
+        if index_name and index_name not in columns:
+            dtypes.insert(0, (index_name, str(pd.Index(ctx.ids(table)[:0]).dtype)))
+        info = pd.DataFrame(dtypes, columns=["column_name", "dtype"])
         info["checkpoint"] = ""
         info.insert(loc=0, column="table_name", value=table)
         schema[table] = info
