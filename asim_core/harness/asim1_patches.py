@@ -95,6 +95,17 @@ def no_numexpr() -> None:
     from pandas.core.computation import expressions
 
     expressions.set_use_numexpr(False)  # arithmetic: NumPy at any size
+    # and it stays off: a model's compute_settings (SANDAG's joint and non-mandatory tour scheduling:
+    # use_numexpr: true) set pandas' compute.use_numexpr option in a pd.option_context, whose callback
+    # turns numexpr on, and on leaving "restores" the option (True), turning it on for the rest of the run
+    if not getattr(expressions.set_use_numexpr, "_asim_core_patched", False):
+        set_use = expressions.set_use_numexpr
+
+        def keep_off(v=True):
+            set_use(False)
+
+        keep_off._asim_core_patched = True
+        expressions.set_use_numexpr = keep_off
     original = pandas_eval._check_engine
     if getattr(original, "_asim_core_patched", False):
         return

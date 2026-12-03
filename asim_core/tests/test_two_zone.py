@@ -120,9 +120,34 @@ def test_other_skim_access_options_refuse_two_zone_skims(two_zone):
 
     _, skims, _, _ = two_zone
     assert Engine({}).skim_access(skims, ["DIST"]) is skims
-    for access in ("prefault", "in_memory", "whole", "flipped"):
+    for access in ("prefault", "in_memory", "whole"):
         with pytest.raises(NotImplementedError, match="two-zone"):
             Engine({"skim_access": access}).skim_access(skims, ["DIST"])
+
+
+def test_flipped_two_zone_lookups_are_the_same_values(two_zone, monkeypatch):
+    """skim_access 'flipped' reads the TAZ skims for each batch's TAZ pairs from the flipped files; the
+    MAZ-to-MAZ tables still give their pairs' values. Every lookup is the memory_map lookup's value."""
+    from asim_core.seams import Engine
+    from asim_core.skim_access import FlippedSkims
+
+    taz, skims, _, _ = two_zone
+    monkeypatch.setattr(FlippedSkims, "MIN_DECLARED", 1)  # the test's few skims read flipped all the same
+    monkeypatch.setattr(FlippedSkims, "DENSE_SHARE", 100)
+    names = ["DIST", "SOV_TIME__AM", "BIKE_TIME", "DISTWALK"]
+    skims.declared = frozenset(names)
+    assert taz.declared == frozenset(["DIST", "SOV_TIME__AM", "BIKE_TIME"])  # the TAZ skims among them
+    flipped = Engine({"skim_access": "flipped"}).skim_access(skims, names)
+    assert flipped is not skims and flipped.two_zone
+    o_maz = np.array(list(MAZ_TAZ) * 6)
+    d_maz = np.repeat(np.array(list(MAZ_TAZ)), 6)
+    pairs = ZonePairs(skims.positions(o_maz), skims.positions(d_maz), len(MAZ_TAZ))
+    for name in names:
+        got = flipped.values_at(name, pairs)
+        assert got.dtype == skims.values_at(name, pairs).dtype
+        np.testing.assert_array_equal(got, skims.values_at(name, pairs))
+    assert flipped._taz_access.blocks_read >= 2  # two periods' files read: '' (DIST, BIKE_TIME) and AM
+    assert skims._taz_access is None  # the shared store itself is unchanged
 
 
 def test_a_two_zone_store_without_maz_tables(two_zone):

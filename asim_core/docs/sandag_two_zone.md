@@ -39,7 +39,45 @@ asim_core now runs the whole model, and matches 1.x exactly.
   step. Both were measured the same way, by the harness. 1.x's own memory
   log reports 2.5 GB at most: it reads memory only at the points it logs,
   so it can miss a peak inside a step.
+- **All 55,269 households, exactly 1.x's too**: 1,977 of 1,977 columns
+  (166 million values) and 39 of 39 output files. The steps take about
+  315 s against 1,601 s, 5.1 times faster. Own memory peaks at 2.2 GB in the
+  model steps and 5.1 GB in the output steps; 1.x peaks at 11.0 GB
+  (below).
 - MTC, ARC, MWCOG and SANDAG's one-zone model still match 1.x exactly.
+
+## All households, and what limits a larger sample
+
+The whole model from the input files with every household of the example
+(55,269), one process, one thread, the skim cache reused, two runs of each:
+
+| | 5,000 households | 55,269 households |
+|---|---|---|
+| asim_core, steps | 62 s | 312 to 316 s |
+| asim_core with `skim_access: flipped`, steps | 60 to 61 s | 315 to 317 s |
+| 1.x, steps (numexpr off) | 491 s | 1,601 to 1,605 s |
+| asim_core's own memory, highest model step | 1.2 GB (disaggregate accessibility) | 2.2 GB (trip destination) |
+| asim_core's own memory, highest output step | 1.0 GB | 5.1 GB (`write_tables`) |
+| asim_core's process, highest | 1.8 GB | 5.8 GB |
+| 1.x's process, highest | 6.4 GB (disaggregate accessibility) | 11.0 GB (mandatory tour scheduling) |
+
+- **Flipped skims change nothing here**: the example's TAZ skims (385
+  zones, about 1 GB) fit in memory either way. Where they don't, SANDAG's
+  full-scale 172 GB, is still to be measured
+  ([skim_experiments.md](skim_experiments.md), follow-up 6).
+- **The output steps are the highest**: `write_tables` and
+  `write_trip_matrices` (4.5 GB) build each table whole in pandas. 1.x's are
+  about the same (5.1 and 5.6 GB).
+- **The trips table is most of the data.** SANDAG keeps trip mode choice's
+  chooser columns and the trip matrices' columns on the trips: 361 columns,
+  830 MB for 331,254 trips at the end, of 1.1 GB for all tables.
+- **Memory grows with the households**, about 26 KB per household in the
+  model steps and about 80 KB in the output steps, between these two
+  samples. The full region has 1.28 million households, 23 times the
+  example's. Straight lines from here, which the full region's 4,947 TAZs
+  and its many more MAZs could bend, give about 34 GB for the model steps
+  and over 100 GB for the output steps in one process. So writing the
+  output tables in pieces is the first change for larger samples.
 
 ## What it took
 
@@ -59,6 +97,15 @@ accessibility in the last digits (up to 3.4e-7). No choice changed: the
 final persons, tours, trips and vehicles of the two 1.x runs are
 identical. asim_core follows NumPy's rules at any size, so it matches the
 run with the patch.
+
+The patch has to stay on for the whole run. SANDAG's joint and
+non-mandatory tour scheduling turn numexpr on for their step
+(`compute_settings: use_numexpr: true`), and leaving that step turned it on
+for the rest of the run. With all households, non-mandatory tour
+destination's arrays then pass 1 million elements, and 53,526 of its
+73,799 logsums came out of 1.x in other last digits. The patch now keeps
+numexpr off whatever the option says, and both references were rerun with
+it.
 
 The step checks run the numeric libraries on one thread, as 1.x's command
 line does: with four threads, four trips' logsums differed from 1.x's in the
@@ -104,8 +151,13 @@ directly (`StepContext.taz_skim`), as 1.x's presampling does.
   - sorted output tables.
 - **SANDAG's 17 steps that the other examples don't have**:
   - `initialize_proto_population` and `compute_disaggregate_accessibility`:
-    a made-up population in every zone, and its destination choice logsums
-    (workplace, school, non-mandatory tours), computed without the choice;
+    a made-up population in every origin zone, and its destination choice
+    logsums (workplace, school, non-mandatory tours), computed without the
+    choice. The origin zones are all of them in the example (874 MAZs,
+    fewer than `ORIGIN_SAMPLE_SIZE`, 5,000). With more MAZs than that, as at
+    full scale, they are 1.x's default sample, ported literally (pandas'
+    seeded samples: a MAZ in every TAZ by population, then TAZs and a MAZ
+    in each); it is checked against 1.x's own `zone_sampler`;
   - `av_ownership` (run towards a target share of households, as 1.x does),
     `transponder_ownership`, `adjust_auto_operating_cost`;
   - `vehicle_type_choice` (the vehicles table, about 900 body, age and fuel
@@ -158,7 +210,9 @@ might not expect. Each is in [the findings](../../asim1_findings/README.md):
 - **Three-zone models** (TAPs).
 - **Disaggregate accessibility options**:
   - proto tables from templates (`FROM_TEMPLATES`);
-  - an origin sample smaller than the zones;
+  - origin sample methods other than 1.x's default (`uniform` and
+    `uniform-taz` draw unseeded random numbers in 1.x; `kmeans` needs
+    scikit-learn);
   - unsampled destinations (`DESTINATION_SAMPLE_SIZE: 0`);
   - postprocessing tables other than the step's own.
 - **`land_use_taz` read from an input file.**
@@ -260,6 +314,15 @@ The whole model from the input files, with the time and memory table:
 ```bash
 python asim_core/harness/run_standalone.py --example-dir $EX --configs $PWD/asim_core/work/sandag_abm3/asim1_5k/_overlay_configs configs/common configs/resident --data data --asim1-out asim_core/work/sandag_abm3/asim1_5k --through write_tables --out asim_core/work/sandag_abm3/standalone
 ```
+
+All households: the same 1.x run with `--households 0 --out
+asim_core/work/sandag_abm3/asim1_all` (about 27 minutes, 11 GB), then:
+
+```bash
+python asim_core/harness/run_standalone.py --example-dir $EX --configs $PWD/asim_core/work/sandag_abm3/asim1_5k/_overlay_configs configs/common configs/resident --data data --asim1-out asim_core/work/sandag_abm3/asim1_all --through write_tables --read-skim-cache true --out asim_core/work/sandag_abm3/standalone_all
+```
+
+With flipped skims, add `--seams '{"skim_access": "flipped"}'`.
 
 The two-zone skims against 1.x's, and the tests, which use the example
 when it is in `/home/user/sandag/sandag-abm3-example` (otherwise they're

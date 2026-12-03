@@ -12,11 +12,16 @@ not in it get the TAZ skim of the same name, or 0 when there is none (1.x's
 
 ``TwoZoneSkims`` gives a step's lookups by MAZ through ``values_at`` (which
 ``StepContext.skim`` uses), so steps look skims up as in one-zone models.
-Zone positions are MAZ positions; ``zone_pairs`` are MAZ pairs.
+Zone positions are MAZ positions; ``zone_pairs`` are MAZ pairs. Each set of
+MAZ pairs becomes TAZ pairs once (``skims.ZonePairs``, shared by every
+lookup for them), which a skim access alternative can read the TAZ skims
+for (``with_taz_access``; e.g. ``flipped``: every skim of a period for the
+batch's TAZ pairs at once).
 """
 
 from __future__ import annotations
 
+import copy
 import warnings
 import weakref
 from collections.abc import Sequence
@@ -25,7 +30,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .skims import SkimStore, ZoneRows
+from .skims import SkimStore, ZonePairs, ZoneRows
 
 
 class TwoZoneSkims:
@@ -44,6 +49,7 @@ class TwoZoneSkims:
         self.manifest = taz.manifest
         self.omx_zone_numbers = None  # zone checks against the OMX lookup are for one-zone models
         self.declared = None
+        self._taz_access = None  # reads the TAZ skims for TAZ pairs (skim access alternatives), or None
         n = len(self.zone_ids)
         self._keys = np.empty(0, dtype=np.int64)  # MAZ pairs in the tables, as origin * MAZs + destination
         self.sparse: dict[str, np.ndarray] = {}
@@ -60,7 +66,26 @@ class TwoZoneSkims:
         base = {name.split("__")[0] for name in taz.names}
         self._base_keys = base
         self.names = list(taz.names) + [k for k in self.sparse if k not in set(taz.names)]
-        self._taz_flat: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+        self._taz_pairs: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # MAZ pairs -> TAZ pairs
+
+    @property
+    def declared(self) -> frozenset[str] | None:
+        """The skims the run's steps declare (the runner sets it); the TAZ skims among them go on to the
+        TAZ skim cache, whose flipped files hold just those."""
+        return self._declared
+
+    @declared.setter
+    def declared(self, names) -> None:
+        self._declared = names
+        self.taz.declared = None if names is None else frozenset(n for n in names if n in self.taz)
+
+    def with_taz_access(self, access) -> TwoZoneSkims:
+        """The same skims, with the TAZ skims read through ``access`` (``values_at(name, taz_pairs)``,
+        None where it leaves a lookup to the skim cache), for one step."""
+        view = copy.copy(self)
+        view._taz_access = access
+        view._taz_pairs = weakref.WeakKeyDictionary()
+        return view
 
     # --- what the runner and steps ask of a skim store ---------------------------
 
@@ -91,12 +116,15 @@ class TwoZoneSkims:
     # --- lookups -----------------------------------------------------------------
 
     def _taz_values(self, name: str, pairs) -> np.ndarray:
-        flat = self._taz_flat.get(pairs)
-        if flat is None:
-            zones = self.taz.shape[1]
-            flat = (self.taz_positions[pairs.orig].astype(np.intp) * zones + self.taz_positions[pairs.dest])
-            self._taz_flat[pairs] = flat
-        return self.taz[name].reshape(-1).take(flat)
+        taz_pairs = self._taz_pairs.get(pairs)  # the MAZ pairs' TAZs, once for all of their lookups
+        if taz_pairs is None:
+            taz_pairs = ZonePairs(self.taz_positions[pairs.orig], self.taz_positions[pairs.dest], self.taz.shape[1])
+            self._taz_pairs[pairs] = taz_pairs
+        if self._taz_access is not None:
+            values = self._taz_access.values_at(name, taz_pairs)
+            if values is not None:
+                return values
+        return self.taz[name].reshape(-1).take(taz_pairs.flat)
 
     def values_at(self, name: str, pairs) -> np.ndarray:
         """A skim's values for MAZ pairs (``skims.ZonePairs`` of MAZ positions)."""

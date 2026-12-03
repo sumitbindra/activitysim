@@ -193,6 +193,19 @@ at numexpr explicitly (`harness/asim1_patches.py`, `no_numexpr`). Possible
 cost: numexpr is multi-threaded, so very large arithmetic may be slower; not
 measured.
 
+And the change has to hold for the whole run. A model's `compute_settings`
+can turn numexpr on for its step (SANDAG's ABM3 example: `use_numexpr: true`
+in joint and non-mandatory tour scheduling), which 1.x does with
+`pd.option_context("compute.use_numexpr", ...)`. Leaving the context sets
+the option back to its previous value, `True` by default, and pandas'
+callback for the option then turns numexpr on for arithmetic again: off
+only through `set_use_numexpr(False)`, it stays on for the rest of the run.
+On SANDAG's example with all 55,269 households, that made the
+non-mandatory tour destination logsums of 53,526 of 73,799 tours differ in
+the last digits (about 1e-8), and one destination, from the same step run
+from its checkpoint with numexpr off. `no_numexpr` now keeps it off
+whatever the option says.
+
 **Seen on full-size zones.** MTC's full zone system (1,454 zones, 10,000
 sampled households, 1.x run to tour mode choice): arrays pass 1M elements
 everywhere (accessibility evaluates 1,454 × 1,454 zone pairs at once;
