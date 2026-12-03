@@ -7,8 +7,12 @@ origin zone it evaluates the formulas for every destination zone, adds the
 results up over destinations (in destination order) and takes log(1 + total),
 as ActivitySim 1.x does (activitysim/abm/models/accessibility.py).
 
-Origins can be processed in batches (``origins_per_batch``) to limit memory;
-results don't depend on the batch size.
+Origins are processed in batches, by default as many as make about
+``MAX_ROWS`` origin-destination pairs (``origins_per_batch`` to choose);
+results don't depend on the batch size (each origin's total is its own row).
+All origins at once would hold every array of the formulas for every pair:
+for SANDAG at full scale, 24,333 x 24,333 MAZs (592 million pairs), 2 to 5
+GB an array.
 """
 
 from __future__ import annotations
@@ -49,6 +53,9 @@ class Options(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     origins_per_batch: int | None = None  # origins evaluated at once (results don't depend on it)
+
+
+MAX_ROWS = 1_000_000  # origin-destination pairs evaluated at once, unless origins_per_batch is given
 
 
 class AccessibilityFile(ModelFile):
@@ -121,7 +128,7 @@ def compute_accessibility(
             raise ValueError(f"{STEP}: origins not in land use: {origins[at_origin < 0][:5].tolist()}")
         orig_land_use = {c: np.asarray(ctx.column("land_use", c))[at_origin] for c in orig_used}
         n_dest = len(dests)
-        batch = origins_per_batch or len(origins)
+        batch = origins_per_batch or max(1, MAX_ROWS // max(1, n_dest))
         out: dict[str, np.ndarray] = {}
         traced = ctx.tracer.targets("accessibility", origins)
 

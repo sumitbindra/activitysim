@@ -98,6 +98,13 @@ The whole model from the input files with every household of the example
   households, 23 times the example's. A straight line from here, which the
   full region's 4,947 TAZs and its many more MAZs could bend, gives about
   24 GB in one process.
+- **The first full-scale run** (a 32 GB laptop, `probes/sandag_full`)
+  stopped in \`compute_accessibility\`: with SANDAG's 1.x-format file it
+  evaluated every origin at once, 24,333 x 24,333 MAZs (592 million pairs,
+  2 to 5 GB an array). It now takes about 1 million pairs at a time by
+  default (\`origins_per_batch\` still chooses). Each origin's total is its
+  own row, so the values are the same: SANDAG's example in 16 and in 110
+  batches matches 1.x.
 
 ## What it took
 
