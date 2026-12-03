@@ -1,0 +1,461 @@
+#!/usr/bin/env python
+"""
+SANDAG's full-scale model (ABM3) in one asim_core process, at a ladder of
+household samples: time and memory per step, default skims against flipped.
+
+Each run (a rung) goes in its own process (the child). The parent watches it:
+if the system's available memory falls below --min-available-gb (1.5 GB),
+it stops the child, because Windows pages to disk rather than failing.
+
+    python probes/sandag_full/run_scale.py --households 1000 --skims default
+    python probes/sandag_full/run_scale.py --report        # rewrite scale_report.md only
+
+The child runs every step of SANDAG's model list from the input files
+(``Runner(save_outputs=False)``), on asim_core's skim cache built from the
+example's network_los.yaml (reused, never imported here: see --work).
+The only settings changed from SANDAG's: shadow pricing off and the sample
+size (an overlay settings.yaml with ``inherit_settings: True``). One thread.
+
+Each run is appended to scale_results.json and scale_report.md is rewritten
+(both next to this file). The run's output files are measured, then deleted.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+HARNESS = REPO / "asim_core" / "harness"
+RESULTS = HERE / "scale_results.json"
+REPORT = HERE / "scale_report.md"
+REGION_HOUSEHOLDS = 1_276_883
+MB = 1024.0 * 1024.0
+GB = 1024.0 * MB
+
+
+def default_example() -> Path:
+    return Path(os.environ.get("SANDAG_EXAMPLE", "C:/sandag_full/sandag-abm3-example"))
+
+
+def common_args(p):
+    p.add_argument("--example-dir", default=str(default_example()),
+                   help="clone of ActivitySim/sandag-abm3-example at 68b23d4 (configs/common, configs/resident)")
+    p.add_argument("--data", default="C:/sandag_full/data-full", help="the full-scale data folder (data-full)")
+    p.add_argument("--work", default=str(HERE / "work"),
+                   help="the probe's work folder: the skim cache is <work>/cache/asim_core_taz_<fingerprint> "
+                        "(on the laptop, a junction to <work>/skims, the probe's skim file); runs go in "
+                        "<work>/scale_runs")
+    p.add_argument("--households", type=int, help="households sample size (0: the whole region)")
+    p.add_argument("--skims", choices=["default", "flipped"], default="default")
+
+
+# --- the child: one run -------------------------------------------------------------------------
+
+
+def child(args) -> int:
+    sys.path.insert(0, str(HARNESS))
+    import _threads
+
+    _threads.limit_from_argv([])  # one thread, the harness's default (before NumPy loads)
+    sys.path.insert(0, str(REPO / "asim_core" / "src"))
+    import psutil
+
+    from asim_core.model import build_steps
+    from asim_core.profiler import Profiler
+    from asim_core.runner import Runner
+    from asim_core.seams import Engine
+    from asim_core.skims import fingerprint, omx_files_from_settings, prepare_skims_from_settings
+    from asim_core.spec.legacy import load_top_settings, read_settings
+    from asim_core.store import Store
+
+    run_dir = Path(args.run_dir)
+    events = Path(args.events)
+    if args.stack_every:  # where the child is, every so often, into its log (a diagnosis aid)
+        import faulthandler
+
+        faulthandler.dump_traceback_later(args.stack_every, repeat=True)
+
+    def event(**kw):
+        kw["t"] = time.strftime("%H:%M:%S")
+        with open(events, "a", encoding="utf-8") as f:
+            f.write(json.dumps(kw, default=str) + "\n")
+
+    example = Path(args.example_dir)
+    overlay = run_dir / "overlay"
+    overlay.mkdir(parents=True, exist_ok=True)
+    (overlay / "settings.yaml").write_text(
+        "inherit_settings: True\nuse_shadow_pricing: False\n"
+        f"households_sample_size: {args.households}\n", encoding="utf-8")
+    configs = [overlay, example / "configs" / "common", example / "configs" / "resident"]
+    data_dirs = [Path(args.data)]
+    settings = load_top_settings(configs)
+    steps = list(settings["models"])
+    seams = {"skim_access": "flipped"} if args.skims == "flipped" else {}
+
+    t0 = time.perf_counter()
+    # the skim cache must already exist: never import 172 GB here
+    los = read_settings(configs, "network_los.yaml")
+    fp = fingerprint(omx_files_from_settings(configs, data_dirs), "float32", "omx",
+                     (los.get("skim_time_periods") or {}).get("labels"))
+    cache = Path(args.work) / "cache" / f"asim_core_taz_{fp}"
+    if not (cache / "skims.json").exists():
+        event(kind="error", step="(skims)", error=f"no skim cache at {cache}; build it first (not done here)")
+        return 4
+    skims = prepare_skims_from_settings(configs, data_dirs, Path(args.work), read_skim_cache=True)
+    if Path(skims.taz.path).resolve() != cache.resolve():
+        event(kind="error", step="(skims)", error=f"skims prepared at {skims.taz.path}, not {cache}")
+        return 4
+    skims_s = time.perf_counter() - t0
+    t1 = time.perf_counter()
+    not_built: dict[str, str] = {}
+    components = {c.name: c for c in build_steps(configs, data_dirs, args.households, not_built)}
+    build_s = time.perf_counter() - t1
+    missing = [s for s in steps if s not in components]
+    if missing:
+        event(kind="error", step="(build)", error=f"steps asim_core can't build: "
+                                                   f"{ {s: not_built.get(s, 'not ported') for s in missing} }")
+        return 5
+    flipped_dir = Path(skims.taz.path) / "flipped"
+    flipped_before = {p.name for p in flipped_dir.glob("*.npy")} if flipped_dir.exists() else set()
+    event(kind="ready", skims_s=skims_s, build_s=build_s, steps=len(steps), mazs=len(skims.zone_ids),
+          tazs=int(skims.taz.shape[1]), skim_cache=str(cache))
+
+    class StepLog(Profiler):
+        """The Profiler's records, plus the system's lowest available memory, and a line per step."""
+
+        def step(self, name, mode="computed"):
+            from contextlib import contextmanager
+
+            @contextmanager
+            def wrapped():
+                lowest = [psutil.virtual_memory().available]
+                stop = threading.Event()
+
+                def watch():
+                    while not stop.wait(0.05):
+                        lowest[0] = min(lowest[0], psutil.virtual_memory().available)
+
+                th = threading.Thread(target=watch, daemon=True)
+                event(kind="start", step=name)
+                th.start()
+                n = len(self.records)
+                try:
+                    with Profiler.step(self, name, mode):
+                        yield
+                finally:
+                    stop.set()
+                    th.join()
+                    lowest[0] = min(lowest[0], psutil.virtual_memory().available)
+                    if len(self.records) > n:
+                        r = self.records[-1]
+                        event(kind="step", step=name, wall_s=r.wall_s, cpu_s=r.cpu_s, own_peak_mb=r.anon_peak_mb,
+                              process_peak_mb=r.peak_mb, min_available_mb=lowest[0] / MB)
+
+            return wrapped()
+
+    store = Store()
+    base_seed = int(settings.get("rng_base_seed") or 0)
+    runner = Runner([components[s] for s in steps], run_dir / "run", base_seed=base_seed, save_outputs=False,
+                    engine=Engine(seams), skims=skims, output_dir=run_dir / "output")
+    try:
+        runner.run(steps, store, StepLog(split_memory=True), start_note="input files only; every step computed")
+    except BaseException as err:  # noqa: BLE001
+        event(kind="error", error=f"{type(err).__name__}: {err}", traceback=traceback.format_exc())
+        return 3
+    rows = {t: len(store[t]) for t in ("households", "persons", "tours", "trips", "vehicles") if t in store}
+    built = sorted({p.name for p in flipped_dir.glob("*.npy")} - flipped_before) if flipped_dir.exists() else []
+    event(kind="done", rows=rows, declared_skims=len(getattr(skims, "declared", None) or getattr(skims.taz, "declared", None) or ()),
+          flipped_built=built,
+          flipped_gb=sum(p.stat().st_size for p in flipped_dir.glob("*.npy")) / GB if flipped_dir.exists() else 0)
+    return 0
+
+
+# --- the parent: watch, measure, record ---------------------------------------------------------
+
+
+def keep_awake(on: bool):
+    if sys.platform == "win32":
+        import ctypes
+
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+
+
+def read_events(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def load_results() -> list[dict]:
+    return json.loads(RESULTS.read_text(encoding="utf-8")) if RESULTS.exists() else []
+
+
+def hh(n: int) -> int:
+    return REGION_HOUSEHOLDS if n == 0 else n
+
+
+def project(results, households, skims):
+    """Peak process memory (MB) and steps' time (s) for this rung, straight from the two largest finished
+    rungs below it with the same skims (the default's, if flipped has fewer than two)."""
+    for which in (skims, "default"):
+        done = sorted({hh(r["households"]): r for r in results
+                       if r["status"] == "finished" and r["skims"] == which
+                       and hh(r["households"]) < hh(households)}.items())
+        if len(done) >= 2:
+            (x0, a), (x1, b) = done[-2], done[-1]
+            x = hh(households)
+
+            def line(k):
+                return a[k] + (b[k] - a[k]) * (x - x0) / (x1 - x0)
+
+            return {"from": [x0, x1], "skims": which, "process_peak_mb": line("process_peak_mb"),
+                    "own_peak_mb": line("own_peak_mb"), "steps_s": line("steps_s")}
+    return None
+
+
+def parent(args) -> int:
+    import psutil
+
+    work = Path(args.work)
+    label = f"{args.households or 'all'}_{args.skims}"
+    runs = work / "scale_runs"
+    run_dir = runs / label
+    if run_dir.exists():
+        shutil.rmtree(run_dir)
+    run_dir.mkdir(parents=True)
+    events = runs / f"{label}.events.jsonl"
+    events.unlink(missing_ok=True)
+    log = runs / f"{label}.log"
+
+    results = load_results()
+    proj = project(results, args.households, args.skims)
+    if proj:
+        print(f"projection from {proj['from']} ({proj['skims']}): process peak "
+              f"{proj['process_peak_mb'] / 1024:.1f} GB, own {proj['own_peak_mb'] / 1024:.1f} GB, "
+              f"steps {proj['steps_s'] / 3600:.2f} h")
+        if (proj["process_peak_mb"] > args.max_projected_gb * 1024 or proj["steps_s"] > args.max_projected_h * 3600) \
+                and not args.force:
+            print("over the limits: not started (--force to run anyway)")
+            return 6
+    battery = psutil.sensors_battery()
+    disk_free = shutil.disk_usage(work).free / GB
+    print(f"{time.strftime('%H:%M:%S')} {label}: start; plugged in: {None if battery is None else battery.power_plugged}; "
+          f"{disk_free:.1f} GB free on the work drive; {psutil.virtual_memory().available / GB:.1f} GB available")
+
+    cmd = [sys.executable, str(Path(__file__).resolve()), "--child", "--households", str(args.households),
+           "--skims", args.skims, "--example-dir", args.example_dir, "--data", args.data, "--work", str(work),
+           "--run-dir", str(run_dir), "--events", str(events), "--stack-every", str(args.stack_every)]
+    keep_awake(True)
+    started = time.strftime("%Y-%m-%d %H:%M:%S")
+    t0 = time.perf_counter()
+    lowest = psutil.virtual_memory().available
+    lowest_reclaimable = lowest
+    killed = False
+    seen = 0
+    with open(log, "w", encoding="utf-8") as logf:
+        proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=str(REPO))
+        child_proc = psutil.Process(proc.pid)
+        trace = []  # the child's memory every few seconds: working set, private bytes, system available
+        last_trace = 0.0
+        try:
+            while proc.poll() is None:
+                time.sleep(0.25)
+                avail = psutil.virtual_memory().available
+                lowest = min(lowest, avail)
+                now = time.perf_counter() - t0
+                # The child's mapped skim pages (its working set beyond its own memory) are clean pages of a
+                # file: Windows drops them when memory is short, without writing them to the page file. So
+                # they count as available here; the child is stopped only when its own memory (and the other
+                # processes') would make Windows page out. A lower bound: own memory counts paged-out parts.
+                try:  # the child and its own children (a venv's python.exe is a launcher for the real one)
+                    procs = [child_proc] + child_proc.children(recursive=True)
+                    mis = [q.memory_info() for q in procs]
+                    ws = sum(m.rss for m in mis)
+                    own_now = sum(getattr(m, "private", m.rss) for m in mis)
+                except psutil.Error:
+                    ws = own_now = 0
+                mapped = max(0, ws - own_now)
+                reclaimable = avail + mapped
+                lowest_reclaimable = min(lowest_reclaimable, reclaimable)
+                if now - last_trace >= args.trace_s or reclaimable < args.min_available_gb * GB:
+                    sample = {"s": round(now, 1), "working_set_mb": round(ws / MB), "own_mb": round(own_now / MB),
+                              "available_mb": round(avail / MB), "with_skim_pages_mb": round(reclaimable / MB)}
+                    trace.append(sample)
+                    if args.verbose_trace:
+                        print(f"    {sample}", flush=True)
+                    last_trace = now
+                if reclaimable < args.min_available_gb * GB:
+                    killed = True
+                    for c in psutil.Process(proc.pid).children(recursive=True):
+                        c.kill()
+                    proc.kill()
+                    proc.wait()
+                    break
+                evs = read_events(events)
+                for e in evs[seen:]:  # a line per step as it goes
+                    if e["kind"] == "step":
+                        print(f"  {e['t']} {e['step']}: {e['wall_s']:.1f} s, own {e['own_peak_mb'] or 0:,.0f} MB, "
+                              f"process {e['process_peak_mb'] or 0:,.0f} MB, lowest available "
+                              f"{e['min_available_mb'] / 1024:.1f} GB", flush=True)
+                    elif e["kind"] == "ready":
+                        print(f"  {e['t']} ready: skims {e['skims_s']:.1f} s, steps built {e['build_s']:.1f} s; "
+                              f"{e['mazs']:,} MAZs, {e['tazs']:,} TAZs, {e['steps']} steps", flush=True)
+                    elif e["kind"] == "error":
+                        print(f"  {e['t']} error: {e['error']}", flush=True)
+                seen = len(evs)
+        finally:
+            keep_awake(False)
+    elapsed = time.perf_counter() - t0
+    evs = read_events(events)
+    step_rows = [e for e in evs if e["kind"] == "step"]
+    started_steps = [e["step"] for e in evs if e["kind"] == "start"]
+    ready = next((e for e in evs if e["kind"] == "ready"), {})
+    done = next((e for e in evs if e["kind"] == "done"), None)
+    error = next((e for e in evs if e["kind"] == "error"), None)
+    last = started_steps[-1] if started_steps else None
+    if killed:
+        status = f"stopped: out of memory in {last}"
+    elif done is not None and proc.returncode == 0:
+        status = "finished"
+    elif error is not None:
+        status = f"failed in {error.get('step') or last}"
+    else:
+        status = f"failed in {last} (exit code {proc.returncode}, no error recorded)"
+
+    outputs = {}
+    out_dir = run_dir / "output"
+    if out_dir.exists():
+        for p in sorted(out_dir.rglob("*")):
+            if p.is_file():
+                outputs[str(p.relative_to(out_dir)).replace("\\", "/")] = p.stat().st_size / MB
+
+    def top(key):
+        rows = [r for r in step_rows if r.get(key) is not None]
+        return max(rows, key=lambda r: r[key]) if rows else {}
+
+    own, procpk = top("own_peak_mb"), top("process_peak_mb")
+    low = min(step_rows, key=lambda r: r["min_available_mb"]) if step_rows else {}
+    rec = {
+        "label": label, "households": args.households, "skims": args.skims, "status": status,
+        "started": started, "elapsed_s": round(elapsed, 1),
+        "skims_s": ready.get("skims_s"), "build_s": ready.get("build_s"),
+        "steps_s": sum(r["wall_s"] for r in step_rows), "cpu_s": sum(r["cpu_s"] for r in step_rows),
+        "steps_done": len(step_rows),
+        "own_peak_mb": own.get("own_peak_mb"), "own_peak_step": own.get("step"),
+        "process_peak_mb": procpk.get("process_peak_mb"), "process_peak_step": procpk.get("step"),
+        "min_available_mb": min([low.get("min_available_mb", lowest / MB), lowest / MB]),
+        "min_available_step": low.get("step"),
+        "min_available_with_skim_pages_mb": lowest_reclaimable / MB,
+        "rows": (done or {}).get("rows"), "declared_skims": (done or {}).get("declared_skims"),
+        "flipped_built": (done or {}).get("flipped_built"), "flipped_gb": (done or {}).get("flipped_gb"),
+        "output_mb": sum(outputs.values()), "outputs": outputs,
+        "error": None if error is None else error.get("error"),
+        "traceback": None if error is None else error.get("traceback"),
+        "projection": proj, "steps": step_rows, "memory_trace": trace,
+        "at_stop": trace[-1] if killed and trace else None, "note": args.note,
+        "disk_free_gb_before": round(disk_free, 1),
+    }
+    if error and error.get("traceback"):
+        print(error["traceback"])
+    shutil.rmtree(run_dir, ignore_errors=True)
+    results = load_results()
+    results.append(rec)
+    RESULTS.write_text(json.dumps(results, indent=1, default=str), encoding="utf-8")
+    write_report(results)
+    print(f"{time.strftime('%H:%M:%S')} {label}: {status}; steps {rec['steps_s']:.0f} s "
+          f"({elapsed / 60:.1f} min in all); own peak {rec['own_peak_mb'] or 0:,.0f} MB in {rec['own_peak_step']}; "
+          f"process peak {rec['process_peak_mb'] or 0:,.0f} MB in {rec['process_peak_step']}; lowest available "
+          f"{rec['min_available_mb'] / 1024:.1f} GB; outputs {rec['output_mb']:,.0f} MB (deleted)")
+    return 0 if status == "finished" else 1
+
+
+# --- the report ---------------------------------------------------------------------------------
+
+
+def fmt(x, nd=0):
+    return "" if x is None else f"{x:,.{nd}f}"
+
+
+def md(rows, header):
+    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    lines += ["| " + " | ".join(str(c) for c in r) + " |" for r in rows]
+    return "\n".join(lines)
+
+
+def write_report(results=None):
+    results = results if results is not None else load_results()
+    lines = ["# SANDAG at full scale: the whole model in one asim_core process", "",
+             "Written by `run_scale.py`; the numbers are in `scale_results.json`. One process, one thread; "
+             "SANDAG's settings with shadow pricing off and the sample size changed. Steps' time is the sum of "
+             "the steps' wall times (the skims opened and the steps built before them are not in it). Own "
+             "memory: the process's private bytes; process: its working set, which includes the skim file's "
+             "pages it has mapped. Available: the system's lowest during the run.", ""]
+    rows = []
+    for r in results:
+        rows.append([f"{hh(r['households']):,}" + (" (all)" if r["households"] == 0 else ""), r["skims"],
+                     r["status"], fmt(r["steps_s"]), f"{fmt(r['own_peak_mb'])} ({r['own_peak_step']})",
+                     f"{fmt(r['process_peak_mb'])} ({r['process_peak_step']})",
+                     fmt((r["min_available_mb"] or 0) / 1024, 1)])
+    lines += [md(rows, ["households", "skims", "result", "steps' time, s", "own peak MB (step)",
+                        "process peak MB (step)", "lowest available GB"]), ""]
+    for r in results:
+        if r["status"] == "finished":
+            continue
+        lines += [f"## {hh(r['households']):,} households, {r['skims']} skims: {r['status']}", ""]
+        if r.get("at_stop"):
+            a = r["at_stop"]
+            lines += [f"At the stop ({a['s']:.0f} s into the run): own memory {a['own_mb']:,} MB, working set "
+                      f"{a['working_set_mb']:,} MB, available {a['available_mb']:,} MB "
+                      f"({a.get('with_skim_pages_mb', a['available_mb']):,} MB counting the child's skim pages).", ""]
+        if r.get("traceback"):
+            lines += ["```", r["traceback"].rstrip(), "```", ""]
+        lines += ["Steps finished before it:", "",
+                  md([[e["step"], fmt(e["wall_s"], 1), fmt(e["own_peak_mb"]), fmt(e["process_peak_mb"]),
+                       fmt(e["min_available_mb"] / 1024, 1)] for e in r["steps"]],
+                     ["step", "s", "own peak MB", "process peak MB", "lowest available GB"]), ""]
+    REPORT.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    common_args(p)
+    p.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--run-dir", help=argparse.SUPPRESS)
+    p.add_argument("--events", help=argparse.SUPPRESS)
+    p.add_argument("--min-available-gb", type=float, default=1.5)
+    p.add_argument("--max-projected-gb", type=float, default=28.0)
+    p.add_argument("--max-projected-h", type=float, default=6.0)
+    p.add_argument("--trace-s", type=float, default=5.0, help="seconds between samples of the child's memory")
+    p.add_argument("--verbose-trace", action="store_true", help="print every memory sample")
+    p.add_argument("--stack-every", type=float, default=0, help="dump the child's stack to its log every N s")
+    p.add_argument("--note", default=None, help="a note kept with the run")
+    p.add_argument("--force", action="store_true", help="run even if projected over the limits")
+    p.add_argument("--report", action="store_true", help="only rewrite scale_report.md")
+    args = p.parse_args(argv)
+    if args.report:
+        write_report()
+        return 0
+    if args.households is None:
+        p.error("--households is needed")
+    return child(args) if args.child else parent(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
