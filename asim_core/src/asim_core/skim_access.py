@@ -297,5 +297,6 @@ class FlippedSkims:
           description="read a period's skims for a batch's zone pairs at once, from flipped files "
                       "(each zone pair's skims side by side), built next to the skim cache when first needed")
 def flipped(store, names: Iterable[str]):
-    _one_zone_only(store, 'flipped')
+    if getattr(store, "two_zone", False):  # the TAZ skims, for each batch's TAZ pairs (MAZ tables as before)
+        return store.with_taz_access(FlippedSkims(store.taz, [n for n in names if n in store.taz]))
     return FlippedSkims(store, names)

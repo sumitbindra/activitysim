@@ -503,6 +503,37 @@ about 40% shorter. The laptop probe's flipped file
   memory, SANDAG at full scale (`probes/sandag_full`: 7 times faster in
   memory for trip mode choice's reads), needs SANDAG's model to run.
 
+## Follow-up 6: flipped skims for two-zone models
+
+**What.** SANDAG's model now runs in asim_core
+([sandag_two_zone.md](sandag_two_zone.md)), and its skims are TAZ skims
+looked up by MAZ. With `skim_access: flipped`, the two-zone store turns each
+batch's MAZ pairs into TAZ pairs once, and the flipped files are read for
+those TAZ pairs. The flipped files hold the TAZ skims the run declares.
+The MAZ-to-MAZ walk and bike tables still give the pairs they list.
+`prefault`, `in_memory` and `whole` still refuse two-zone skims.
+
+**Same results.** SANDAG's ABM3 example from the input files, 5,000
+households: 1,977 of 1,977 columns and 39 of 39 output files, with the
+usual rules and with every lookup forced through the flipped files (1,931
+blocks read).
+
+**Time and memory on the example**, one process, skim cache reused, two
+runs of each, alternating:
+
+| | 5,000 households | 55,269 households (all) |
+|---|---|---|
+| default, steps | 62.0, 61.8 s | 312.0, 315.7 s |
+| flipped, steps | 59.7, 61.4 s | 317.5, 315.1 s |
+| default, process peak | 1.7 GB | 5.8 GB |
+| flipped, process peak | 1.8 GB | 5.7 GB |
+
+The same within the runs' spread, as expected. The example's TAZ skims are
+385 zones (about 1 GB, 1,755 skims), so both ways keep them in memory. With
+flipped, trip destination's process holds about 0.5 GB more (its blocks).
+Whether flipped pays on SANDAG's full-scale skims (4,947 TAZs, 172 GB) is
+still to be measured, on a machine that holds them.
+
 ## Reproducing
 
 ```bash

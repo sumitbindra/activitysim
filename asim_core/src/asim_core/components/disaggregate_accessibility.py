@@ -9,9 +9,9 @@ the real persons (initialize_households joins them on).
 * the land use is read and annotated first (1.x calls initialize_landuse);
 * ``CREATE_TABLES`` give the proto households, persons and tours: every
   combination of each table's ``VARIABLES`` (the households' also every
-  zone: 1.x's "full" origin sample, used when ``ORIGIN_SAMPLE_SIZE`` is 0
-  or more than the zones with ``ORIGIN_WEIGHTING_COLUMN``), its
-  ``mapped_fields`` added; every household gets every person combination,
+  origin zone: all zones when ``ORIGIN_SAMPLE_SIZE`` is 0 or more than the
+  zones with ``ORIGIN_WEIGHTING_COLUMN``, else 1.x's default sample of them,
+  ``origin_sample``), its ``mapped_fields`` added; every household gets every person combination,
   tours join persons by ``JOIN_ON`` (1.x's ``filter_rows`` has no effect:
   finding 28);
 * ``annotate_proto_tables`` annotate them, in order, each spec's formulas
@@ -159,6 +159,63 @@ def _suffix_roots(settings) -> tuple[str, list[str]]:
     return suffixes["SUFFIX"], list(suffixes["ROOTS"])
 
 
+def origin_sample(land_use: pd.DataFrame, weight_col: str, n_samples: int, method, seed: int,
+                  maz_taz: pd.DataFrame | None = None) -> list:
+    """
+    1.x's ProtoPop.zone_sampler, ported literally (pandas' seeded samples):
+    the origin zones of the proto population. All zones when ``n_samples`` is
+    0 or more than the zones with weight; otherwise 1.x's default method,
+    weighted by ``weight_col``: for two-zone models (``maz_taz``: the MAZs'
+    TAZs) a MAZ in every TAZ while enough samples remain, then a sample of
+    TAZs and a MAZ in each, repeated until there are ``n_samples``; for
+    one-zone models a sample with replacement. ``seed``: 1.x's
+    BASE_RANDOM_SEED plus the number of zones.
+    """
+    zone_weights = land_use[weight_col].to_frame("weight")
+    zone_weights = zone_weights[zone_weights.weight != 0]
+    if n_samples == 0 or n_samples > len(zone_weights.index):
+        n_samples = len(zone_weights.index)
+        method = "full"
+    if method == "full":
+        return sorted(land_use.index)
+    if method:
+        raise NotImplementedError(f"{SETTINGS}: ORIGIN_SAMPLE_METHOD {method} is not supported yet")
+    if maz_taz is not None:
+        maz_candidates = zone_weights.merge(maz_taz, left_index=True, right_on="MAZ")
+        taz_candidates = maz_candidates.groupby("TAZ").sum().drop(columns="MAZ")
+        n_samples_remaining = n_samples
+        maz_sample_idx: list = []
+        while len(maz_candidates.index) > 0 and n_samples_remaining > 0:
+            if n_samples_remaining >= len(maz_candidates.groupby("TAZ").size()):
+                maz_sample_idx += list(maz_candidates.groupby("TAZ")
+                                       .sample(n=1, weights="weight", replace=False, random_state=seed).MAZ)
+            else:
+                taz_sample_idx = list(taz_candidates.sample(n=n_samples_remaining, weights="weight", replace=False,
+                                                            random_state=seed).index)
+                maz_candidates = maz_candidates[maz_candidates.TAZ.isin(taz_sample_idx)]
+                maz_sample_idx += list(maz_candidates.groupby("TAZ")
+                                       .sample(n=1, weights="weight", replace=False, random_state=seed).MAZ)
+            maz_candidates = maz_candidates[~maz_candidates.MAZ.isin(maz_sample_idx)]
+            taz_candidates = taz_candidates[taz_candidates.index.isin(maz_candidates.TAZ)]
+            n_samples_remaining = max(0, n_samples - len(maz_sample_idx))
+        sample_idx = maz_sample_idx
+    else:
+        sample_idx = list(zone_weights.sample(n=n_samples, weights="weight", replace=True, random_state=seed).index)
+    return sorted(sample_idx)
+
+
+def _maz_taz(configs_dirs, data_dirs) -> pd.DataFrame | None:
+    """Two-zone models: network_los.yaml's maz file's MAZ and TAZ columns, by MAZ (1.x's maz_taz_df)."""
+    from .initialize import _zone_system
+
+    if _zone_system(configs_dirs) != 2:
+        return None
+    from ..two_zone import _data_file, _read
+
+    los = read_settings(configs_dirs, "network_los.yaml")
+    return _read(_data_file(los["maz"], [Path(d) for d in data_dirs]))[["MAZ", "TAZ"]].sort_values(by="MAZ")
+
+
 def initialize_proto_population(configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | Path]) -> Component:
     step = "initialize_proto_population"
     configs_dirs = [Path(d) for d in configs_dirs]
@@ -170,8 +227,13 @@ def initialize_proto_population(configs_dirs: Sequence[str | Path], data_dirs: S
     zone_index_col = (settings.get("zone_id_names") or {}).get("index_col", "zone_id")
     weight_col = settings.get("ORIGIN_WEIGHTING_COLUMN")
     n_samples = int(settings.get("ORIGIN_SAMPLE_SIZE") or 0)
-    if settings.get("ORIGIN_SAMPLE_METHOD") not in (None, "full"):
-        raise NotImplementedError(f"{SETTINGS}: ORIGIN_SAMPLE_METHOD {settings['ORIGIN_SAMPLE_METHOD']}")
+    method = settings.get("ORIGIN_SAMPLE_METHOD")
+    if method not in (None, "full"):  # uniform and uniform-taz: unseeded in 1.x; kmeans: scikit-learn
+        raise NotImplementedError(f"{SETTINGS}: ORIGIN_SAMPLE_METHOD {method} is not supported yet")
+    if not weight_col:
+        raise ValueError(f"{SETTINGS}: ORIGIN_WEIGHTING_COLUMN is needed (1.x reads it)")
+    base_seed = int(settings.get("BASE_RANDOM_SEED") or 0)
+    maz_taz = _maz_taz(configs_dirs, data_dirs)
     annotations = _annotations(configs_dirs, settings.get("annotate_proto_tables"), top, step, suffix_roots)
     sp = read_settings(configs_dirs, "shadow_pricing.yaml")
     size_models = dict(sp.get("shadow_pricing_models") or {})
@@ -212,11 +274,8 @@ def initialize_proto_population(configs_dirs: Sequence[str | Path], data_dirs: S
             if isinstance(t, Table):
                 ctx.create_table(t)
         land_use = out["land_use"].to_pandas()
-        weights = land_use[weight_col] if weight_col else pd.Series(1, index=land_use.index)
-        if not (n_samples == 0 or n_samples > int((weights != 0).sum())):
-            raise NotImplementedError(f"{SETTINGS}: an origin sample smaller than the zones (ORIGIN_SAMPLE_SIZE "
-                                      f"{n_samples}) is not supported yet")
-        params = _table_params(settings, {zone_index_col: sorted(land_use.index)})
+        origins = origin_sample(land_use, weight_col, n_samples, method, base_seed + len(land_use.index), maz_taz)
+        params = _table_params(settings, {zone_index_col: origins})
         frames = create_proto_pop(params)
         for t, df in frames.items():
             ctx.create_table(Table.from_pandas(t, df))
