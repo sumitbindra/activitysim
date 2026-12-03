@@ -315,7 +315,6 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
         chosen = np.full(len(person_ids), np.nan)
         dc_logsums = np.full(len(person_ids), np.nan)
         mc_logsums = np.full(len(person_ids), np.nan)
-        debug = info["samples"] = {}
         for seg, seg_id in cfg.segments.items():
             sel = np.flatnonzero(seg_values == seg_id)
             if not len(sel):
@@ -349,7 +348,6 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
                 key = pd.Series(sample[MODE_CHOICE_LOGSUM],
                                 index=pd.MultiIndex.from_arrays([sample["tour"], sample["zone"]]))
                 mc_logsums[sel] = key.reindex(pd.MultiIndex.from_arrays([sel, seg_chosen])).to_numpy()
-            debug[seg] = {"person_id": person_ids[sample["tour"]], **{k: v for k, v in sample.items() if k != "tour"}}
 
         persons: dict[str, np.ndarray] = {}
         dest = np.full(len(ids), NO_ZONE, dtype=np.int64)
