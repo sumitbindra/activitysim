@@ -23,10 +23,10 @@ asim_core now runs the whole model, and matches 1.x exactly.
     1,977 of 1,977 columns (30.3 million values) and all 39 output files
     (25 OMX trip matrix files by TAZ, 11 final tables, the checkpoints
     among them, the data dictionary in two files, skim usage).
-- **Speed** (one process, one thread): the steps take **59 s against 491 s
-  in 1.x**, 8.3 times faster. The largest differences: disaggregate
-  accessibility 22 s against 129 s, trip destination 10 s against 120 s,
-  non-mandatory tour scheduling 5 s against 73 s.
+- **Speed** (one process, one thread): the steps take **60 s against 522 s
+  in 1.x**, 8.7 times faster. The largest differences: disaggregate
+  accessibility 24 s against 149 s, trip destination 10 s against 119 s,
+  non-mandatory tour scheduling 5 s against 72 s.
 - **Reading the skims is slower in asim_core.** Before the first step,
   asim_core imports the OMX files into its memory-mapped skim cache: 30 s,
   on every run, because SANDAG's settings turn skim caching off
@@ -35,49 +35,69 @@ asim_core now runs the whole model, and matches 1.x exactly.
   With the skims and everything else the harness does (saving every
   step's tables), 103 s against 499 s, 4.8 times faster.
 - **Memory**: asim_core's own peak 1.2 GB, in disaggregate accessibility
-  (1.7 GB for the process, with the skims mapped); 1.x 6.4 GB, in the same
+  (1.5 GB for the process, with the skims mapped); 1.x 6.4 GB, in the same
   step. Both were measured the same way, by the harness. 1.x's own memory
   log reports 2.5 GB at most: it reads memory only at the points it logs,
   so it can miss a peak inside a step.
 - **All 55,269 households, exactly 1.x's too**: 1,977 of 1,977 columns
-  (166 million values) and 39 of 39 output files. The steps take about
-  315 s against 1,601 s, 5.1 times faster. Own memory peaks at 2.2 GB in the
-  model steps and 5.1 GB in the output steps; 1.x peaks at 11.0 GB
-  (below).
+  (166 million values) and 39 of 39 output files. The steps take 272 s
+  against 1,592 s, 5.9 times faster. asim_core's process peaks at 2.4 GB
+  (its own memory 1.7 GB, in trip destination and the trip matrices alike);
+  1.x's at 11.0 GB (below).
 - MTC, ARC, MWCOG and SANDAG's one-zone model still match 1.x exactly.
 
 ## All households, and what limits a larger sample
 
 The whole model from the input files with every household of the example
-(55,269), one process, one thread, the skim cache reused, two runs of each:
+(55,269), one process, one thread, the skim cache reused:
 
 | | 5,000 households | 55,269 households |
 |---|---|---|
-| asim_core, steps | 62 s | 312 to 316 s |
-| asim_core with `skim_access: flipped`, steps | 60 to 61 s | 315 to 317 s |
-| 1.x, steps (numexpr off) | 491 s | 1,601 to 1,605 s |
-| asim_core's own memory, highest model step | 1.2 GB (disaggregate accessibility) | 2.2 GB (trip destination) |
-| asim_core's own memory, highest output step | 1.0 GB | 5.1 GB (`write_tables`) |
-| asim_core's process, highest | 1.8 GB | 5.8 GB |
+| asim_core, steps | 60 s | 272 s |
+| asim_core with `skim_access: flipped`, steps | 58 s | 275 s |
+| 1.x, steps (numexpr off) | 522 s | 1,592 s |
+| asim_core's own memory, highest model step | 1.2 GB (disaggregate accessibility) | 1.7 GB (trip destination) |
+| asim_core's own memory, highest output step | 0.7 GB | 1.7 GB (`write_trip_matrices`) |
+| asim_core's process, highest | 1.5 GB | 2.4 GB |
+| asim_core's process with flipped skims, highest | 2.0 GB | 2.9 GB |
 | 1.x's process, highest | 6.4 GB (disaggregate accessibility) | 11.0 GB (mandatory tour scheduling) |
 
-- **Flipped skims change nothing here**: the example's TAZ skims (385
-  zones, about 1 GB) fit in memory either way. Where they don't, SANDAG's
-  full-scale 172 GB, is still to be measured
-  ([skim_experiments.md](skim_experiments.md), follow-up 6).
-- **The output steps are the highest**: `write_tables` and
-  `write_trip_matrices` (4.5 GB) build each table whole in pandas. 1.x's are
-  about the same (5.1 and 5.6 GB).
+- **Flipped skims change nothing here**: the same time and the same own
+  memory; the process holds about 0.5 GB more (the flipped blocks). The
+  example's TAZ skims (385 zones, about 1 GB) fit in memory either way.
+  Whether flipped helps where they don't (SANDAG's full-scale 172 GB) is
+  still to be measured ([skim_experiments.md](skim_experiments.md),
+  follow-up 6).
+- **The output steps are no higher than the model steps.** They were (5.1
+  GB at all households), for three reasons, now fixed with the files
+  unchanged, byte for byte:
+  - `write_tables` made each table whole in pandas and PyArrow. A model
+    table's CSV is now written a piece at a time (about 64 MB of values),
+    sorted by its ID columns alone; Parquet files and `checkpoints` are
+    still made whole.
+  - The runner kept a copy of a table's row IDs for every column a step
+    wrote: 246 copies for the trip matrices (0.65 GB), kept to the end of
+    the run. Now one per table and step.
+  - Saving a step's state merged its columns into one copy first (1.6 GB
+    for the trip matrices); now pandas writes the table's own arrays
+    (`to_pandas(copy=False)`).
+
+  What's left in `write_trip_matrices` is the 246 trip columns that
+  SANDAG's `SAVE_TRIPS_TABLE` keeps, as 1.x does. 1.x's output steps take
+  5.6 and 5.2 GB.
+- **A step's own memory includes what earlier steps freed** and the C
+  library keeps for reuse: at 5,000 households, most steps after
+  disaggregate accessibility read 725 MB for that reason. Handing it back
+  after every step (`malloc_trim`) was tried: it cost 50 s at all
+  households and lowered the process peak by nothing, so asim_core doesn't.
 - **The trips table is most of the data.** SANDAG keeps trip mode choice's
   chooser columns and the trip matrices' columns on the trips: 361 columns,
   830 MB for 331,254 trips at the end, of 1.1 GB for all tables.
-- **Memory grows with the households**, about 26 KB per household in the
-  model steps and about 80 KB in the output steps, between these two
-  samples. The full region has 1.28 million households, 23 times the
-  example's. Straight lines from here, which the full region's 4,947 TAZs
-  and its many more MAZs could bend, give about 34 GB for the model steps
-  and over 100 GB for the output steps in one process. So writing the
-  output tables in pieces is the first change for larger samples.
+- **Memory grows with the households**: the process peak by about 17 KB per
+  household between these two samples. The full region has 1.28 million
+  households, 23 times the example's. A straight line from here, which the
+  full region's 4,947 TAZs and its many more MAZs could bend, gives about
+  24 GB in one process.
 
 ## What it took
 
@@ -230,59 +250,59 @@ process.
 
 | Step | asim_core s | 1.x s | asim_core own MB | asim_core process MB | 1.x MB |
 |---|---|---|---|---|---|
-| initialize_proto_population | 0.58 | 6.70 | 479 | 563 | 1,485 |
-| compute_disaggregate_accessibility | 22.39 | 129.25 | 1,178 | 1,495 | 6,384 |
-| initialize_landuse | 0.03 | 0.07 | 794 | 1,111 | 2,161 |
-| initialize_households | 0.97 | 0.73 | 794 | 1,111 | 2,161 |
-| compute_accessibility | 0.13 | 0.58 | 823 | 1,142 | 2,161 |
-| av_ownership | 0.01 | 0.67 | 765 | 1,084 | 2,162 |
-| auto_ownership_simulate | 0.03 | 0.21 | 765 | 1,084 | 2,162 |
-| work_from_home | 0.01 | 0.10 | 765 | 1,084 | 2,162 |
-| external_worker_identification | 0.01 | 0.93 | 765 | 1,084 | 2,162 |
-| external_workplace_location | 0.05 | 1.25 | 765 | 1,085 | 2,162 |
-| school_location | 0.29 | 6.10 | 765 | 1,085 | 2,162 |
-| workplace_location | 1.93 | 16.88 | 914 | 1,235 | 2,162 |
-| transit_pass_subsidy | 0.01 | 0.14 | 776 | 1,097 | 2,162 |
-| transit_pass_ownership | 0.01 | 0.16 | 776 | 1,097 | 2,162 |
-| vehicle_type_choice | 1.26 | 3.68 | 960 | 1,281 | 2,163 |
-| adjust_auto_operating_cost | 0.00 | 0.04 | 765 | 1,086 | 2,163 |
-| transponder_ownership | 0.01 | 0.18 | 765 | 1,086 | 2,163 |
-| free_parking | 0.01 | 0.12 | 765 | 1,086 | 2,163 |
-| telecommute_frequency | 0.01 | 0.12 | 765 | 1,086 | 2,163 |
-| telecommute_status | 0.01 | 0.12 | 765 | 1,086 | 2,163 |
-| cdap_simulate | 0.13 | 13.68 | 765 | 1,087 | 2,164 |
-| mandatory_tour_frequency | 0.03 | 0.19 | 765 | 1,087 | 2,164 |
-| mandatory_tour_scheduling | 2.04 | 15.90 | 963 | 1,624 | 2,463 |
-| school_escorting | 1.63 | 2.24 | 772 | 1,434 | 2,161 |
-| joint_tour_frequency_composition | 0.18 | 0.62 | 772 | 1,434 | 2,161 |
-| external_joint_tour_identification | 0.01 | 0.40 | 772 | 1,434 | 2,161 |
-| joint_tour_participation | 0.14 | 0.33 | 772 | 1,434 | 2,161 |
-| joint_tour_destination | 0.42 | 9.88 | 772 | 1,434 | 2,161 |
-| external_joint_tour_destination | 0.25 | 6.51 | 772 | 1,434 | 2,161 |
-| joint_tour_scheduling | 0.19 | 1.01 | 772 | 1,434 | 2,161 |
-| non_mandatory_tour_frequency | 0.59 | 2.29 | 772 | 1,434 | 2,163 |
-| external_non_mandatory_identification | 0.01 | 0.99 | 772 | 1,434 | 2,163 |
-| non_mandatory_tour_destination | 1.96 | 20.18 | 885 | 1,547 | 2,164 |
-| external_non_mandatory_destination | 0.27 | 8.38 | 772 | 1,434 | 2,159 |
-| non_mandatory_tour_scheduling | 5.06 | 73.32 | 990 | 1,652 | 2,177 |
-| vehicle_allocation | 0.35 | 0.96 | 771 | 1,433 | 2,161 |
-| tour_mode_choice_simulate | 0.64 | 12.97 | 771 | 1,433 | 2,161 |
-| atwork_subtour_frequency | 0.04 | 0.18 | 771 | 1,433 | 2,161 |
-| atwork_subtour_destination | 0.27 | 3.44 | 818 | 1,480 | 2,161 |
-| atwork_subtour_scheduling | 0.09 | 0.64 | 771 | 1,433 | 2,161 |
-| atwork_subtour_mode_choice | 0.08 | 1.75 | 771 | 1,433 | 2,162 |
-| stop_frequency | 0.32 | 0.88 | 771 | 1,433 | 2,164 |
-| trip_purpose | 0.03 | 0.16 | 771 | 1,433 | 2,164 |
-| trip_destination | 10.48 | 120.20 | 871 | 1,539 | 2,164 |
-| trip_purpose_and_destination | 0.02 | 0.05 | 780 | 1,448 | 2,164 |
-| trip_scheduling | 0.14 | 0.45 | 780 | 1,448 | 2,164 |
-| trip_mode_choice | 1.43 | 17.96 | 780 | 1,448 | 2,164 |
-| parking_location | 0.93 | 1.28 | 830 | 1,498 | 2,164 |
-| write_data_dictionary | 0.10 | 0.62 | 765 | 1,433 | 2,219 |
-| track_skim_usage | 0.00 | 0.03 | 765 | 1,433 | 2,219 |
-| write_trip_matrices | 3.03 | 4.41 | 953 | 1,640 | 2,220 |
-| write_tables | 0.85 | 0.66 | 1,044 | 1,728 | 2,295 |
-| **All steps** | **59.4** | **490.6** | **1,178** | **1,728** | **6,384** |
+| initialize_proto_population | 0.53 | 8.71 | 445 | 524 | 1,475 |
+| compute_disaggregate_accessibility | 24.12 | 149.01 | 1,163 | 1,481 | 6,380 |
+| initialize_landuse | 0.04 | 0.16 | 742 | 1,060 | 2,157 |
+| initialize_households | 0.49 | 0.87 | 742 | 1,061 | 2,157 |
+| compute_accessibility | 0.13 | 0.71 | 742 | 1,063 | 2,157 |
+| av_ownership | 0.01 | 0.83 | 742 | 1,063 | 2,158 |
+| auto_ownership_simulate | 0.03 | 0.26 | 742 | 1,063 | 2,158 |
+| work_from_home | 0.01 | 0.12 | 742 | 1,063 | 2,158 |
+| external_worker_identification | 0.01 | 1.03 | 742 | 1,063 | 2,158 |
+| external_workplace_location | 0.05 | 1.66 | 742 | 1,064 | 2,158 |
+| school_location | 0.29 | 7.30 | 742 | 1,064 | 2,158 |
+| workplace_location | 1.67 | 18.81 | 881 | 1,202 | 2,158 |
+| transit_pass_subsidy | 0.01 | 0.17 | 742 | 1,064 | 2,158 |
+| transit_pass_ownership | 0.01 | 0.17 | 742 | 1,064 | 2,158 |
+| vehicle_type_choice | 1.27 | 4.04 | 838 | 1,161 | 2,158 |
+| adjust_auto_operating_cost | 0.00 | 0.05 | 725 | 1,047 | 2,158 |
+| transponder_ownership | 0.02 | 0.15 | 725 | 1,047 | 2,158 |
+| free_parking | 0.01 | 0.13 | 725 | 1,047 | 2,158 |
+| telecommute_frequency | 0.01 | 0.13 | 725 | 1,047 | 2,158 |
+| telecommute_status | 0.01 | 0.13 | 725 | 1,047 | 2,158 |
+| cdap_simulate | 0.13 | 16.16 | 726 | 1,048 | 2,160 |
+| mandatory_tour_frequency | 0.03 | 0.23 | 726 | 1,048 | 2,160 |
+| mandatory_tour_scheduling | 2.14 | 18.68 | 829 | 1,491 | 2,460 |
+| school_escorting | 1.52 | 2.63 | 726 | 1,389 | 2,181 |
+| joint_tour_frequency_composition | 0.19 | 0.78 | 726 | 1,389 | 2,181 |
+| external_joint_tour_identification | 0.01 | 0.40 | 726 | 1,389 | 2,181 |
+| joint_tour_participation | 0.12 | 0.34 | 726 | 1,389 | 2,181 |
+| joint_tour_destination | 0.40 | 8.83 | 726 | 1,389 | 2,181 |
+| external_joint_tour_destination | 0.20 | 7.74 | 726 | 1,389 | 2,181 |
+| joint_tour_scheduling | 0.19 | 1.24 | 726 | 1,389 | 2,181 |
+| non_mandatory_tour_frequency | 0.67 | 2.28 | 726 | 1,389 | 2,182 |
+| external_non_mandatory_identification | 0.01 | 1.00 | 725 | 1,388 | 2,182 |
+| non_mandatory_tour_destination | 1.80 | 19.53 | 725 | 1,388 | 2,183 |
+| external_non_mandatory_destination | 0.25 | 8.57 | 725 | 1,388 | 2,178 |
+| non_mandatory_tour_scheduling | 5.20 | 72.15 | 828 | 1,492 | 2,197 |
+| vehicle_allocation | 0.41 | 1.05 | 725 | 1,388 | 2,181 |
+| tour_mode_choice_simulate | 0.66 | 14.34 | 725 | 1,388 | 2,181 |
+| atwork_subtour_frequency | 0.05 | 0.17 | 725 | 1,388 | 2,181 |
+| atwork_subtour_destination | 0.27 | 2.93 | 725 | 1,388 | 2,181 |
+| atwork_subtour_scheduling | 0.09 | 0.67 | 725 | 1,388 | 2,181 |
+| atwork_subtour_mode_choice | 0.09 | 1.55 | 725 | 1,388 | 2,181 |
+| stop_frequency | 0.25 | 0.82 | 725 | 1,388 | 2,183 |
+| trip_purpose | 0.03 | 0.19 | 725 | 1,388 | 2,183 |
+| trip_destination | 9.96 | 119.44 | 725 | 1,394 | 2,183 |
+| trip_purpose_and_destination | 0.02 | 0.06 | 725 | 1,394 | 2,183 |
+| trip_scheduling | 0.19 | 0.48 | 725 | 1,394 | 2,183 |
+| trip_mode_choice | 1.68 | 18.19 | 725 | 1,394 | 2,183 |
+| parking_location | 0.83 | 1.25 | 725 | 1,394 | 2,183 |
+| write_data_dictionary | 0.06 | 0.58 | 725 | 1,394 | 2,239 |
+| track_skim_usage | 0.00 | 0.03 | 725 | 1,394 | 2,239 |
+| write_trip_matrices | 3.01 | 4.26 | 725 | 1,409 | 2,239 |
+| write_tables | 0.87 | 0.86 | 725 | 1,409 | 2,316 |
+| **All steps** | **60.0** | **521.9** | **1,163** | **1,492** | **6,380** |
 
 ## Reproducing
 

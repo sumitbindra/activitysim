@@ -31,7 +31,6 @@ import pandas as pd
 from .asim1 import Asim1State
 from .compare import ColumnComparison, compare_column
 from .component import SKIMS, Component, ContractError, MissingInputError, StepContext, StepRecord, Tracer
-from .memory import release_freed_memory
 from .profiler import Profiler
 from .seams import Engine
 from .store import Store, Table, write_frame
@@ -184,7 +183,6 @@ class Runner:
                 else:
                     report.carried_over += self._replay_step(step, store, computed_cols)
                     written = [t for t in self.replay.written_at(step) if t in store]
-                release_freed_memory()  # what the step freed goes back to the system (counted in its time)
             if mode == COMPUTED and self.components[step].optional and i + 1 < len(plan):
                 # the optional tables and columns it made: the later steps' needs worked out again with
                 # them (e.g. write_tables writes every column there is)
