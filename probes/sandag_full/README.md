@@ -242,3 +242,51 @@ Linux machine), with the same values every way:
   a few GB for MTC at that size.
 - **Whether 1.x can run here with its own disk-read option**
   (`skim_dict_factory: MemMapSkimFactory`).
+
+## Whole model at full scale: `run_scale.py`
+
+`run_scale.py` runs SANDAG's whole model (52 steps) from the input files in
+one asim_core process, one thread, at a ladder of household samples, each
+in its own process, and writes `scale_report.md` and `scale_results.json`.
+The only settings changed: shadow pricing off and the sample size. It
+reuses the probe's skim file: its fingerprint is the one asim_core computes
+from `network_los.yaml` (the same 10 OMX files, sizes and times, periods,
+zone order), so a junction `work/cache/asim_core_taz_e8acc925869b3b07` ->
+`work/skims` lets `prepare_skims_from_settings` open it (5 s) without
+importing it again.
+
+```bash
+python probes/sandag_full/run_scale.py --households 1000 --skims default
+```
+
+**On the 32 GB laptop, 3 December 2026: it stops before the first household
+step, at any sample.** `compute_accessibility` (SANDAG's zone accessibility,
+`accessibility.yaml` in 1.x's format) is computed for every MAZ to every
+MAZ in one batch: 24,333 x 24,333 = 592 million pairs, each of the step's
+arrays over them 2.4 to 4.7 GB. Its own memory rose from 3.3 GB to 21 GB
+in 9 s, and the run was stopped with 0.8 GB available. asim_core batches
+this step by origins only when the step's file says so (asim_core's own
+format, `origins_per_batch`); for 1.x's format it takes all origins at
+once. The step doesn't depend on the households, so 1,000 is the smallest
+sample that shows it, and every larger rung would stop there too.
+
+Before it, at 1,000 households (all of it fixed cost):
+
+| Step | s | own peak MB | process peak MB | lowest available GB |
+|---|---|---|---|---|
+| initialize_proto_population | 1.4 | 2,466 | 1,837 | 18.8 |
+| compute_disaggregate_accessibility | 776.3 | 4,481 | 24,254 | 0.2 |
+| initialize_landuse | 0.2 | 2,725 | 21,757 | 2.1 |
+| initialize_households | 1.1 | 3,413 | 22,696 | 1.2 |
+
+- **Disaggregate accessibility** (5,000 sampled origins, every proto
+  person's location logsums) took 13 minutes, with the default skims.
+- **The process's working set is mostly skim pages.** The mapped skim file
+  filled memory (24 GB in the process, 4.5 GB of it its own) and the
+  system's available memory fell to 0.2 GB. Those are clean pages of a file,
+  which Windows drops without writing them anywhere, so the step went on.
+  The driver therefore stops a run when the system's available memory *plus
+  the child's mapped pages* (its working set beyond its own memory) falls
+  below 1.5 GB, not available memory alone: with that rule as first
+  written, the run was stopped in disaggregate accessibility, with 4.3 GB
+  of its own (`work/scale_diagnosis.json`).
