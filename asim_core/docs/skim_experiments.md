@@ -534,6 +534,11 @@ flipped, trip destination's process holds about 0.5 GB more (its blocks).
 Whether flipped pays on SANDAG's full-scale skims (4,947 TAZs, 172 GB) is
 still to be measured, on a machine that holds them.
 
+After the output steps' memory fix ([sandag_two_zone.md](sandag_two_zone.md)),
+one run each: the steps take 60.0 and 271.5 s by default, 58.2 and 274.9 s
+flipped; the process peaks at 1.5 and 2.4 GB by default, 2.0 and 2.9 GB
+flipped.
+
 ## Reproducing
 
 ```bash

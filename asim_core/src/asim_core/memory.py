@@ -8,8 +8,7 @@ example, checking full MTC's input tables (7.6 million persons) left about
 1 GB held; returning it brings that to under 0.1 GB. Arrow's default
 allocator (mimalloc) keeps freed memory too, so code that frees large Arrow
 tables should allocate them from Arrow's system allocator (see
-``inputs/checks.py``). The runner returns freed memory after every step, so a
-step starts with only what the tables hold.
+``inputs/checks.py``).
 """
 
 from __future__ import annotations
@@ -24,16 +23,9 @@ _libc = None
 
 def release_freed_memory() -> bool:
     """Return freed memory to the operating system where the C library allows it
-    (glibc's malloc_trim), and Arrow's pool's (if Arrow is in use). True if the
-    C library's was attempted. The runner calls it after every step."""
+    (glibc's malloc_trim). True if it was attempted."""
     global _libc
     gc.collect()
-    pa = sys.modules.get("pyarrow")
-    if pa is not None:
-        try:
-            pa.default_memory_pool().release_unused()
-        except Exception:  # an old Arrow, or a pool without it
-            pass
     if not sys.platform.startswith("linux"):
         return False
     try:
