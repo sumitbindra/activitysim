@@ -24,6 +24,11 @@ asim_core's ``run_in_groups``.
 
 Each run is appended to scale_results.json and scale_report.md is rewritten
 (both next to this file). The run's output files are measured, then deleted.
+
+Disk reads are the drives' own counters (all drives, the whole system), per
+step, per group run in processes, and in the memory trace: they count the
+memory-mapped skim pages read, which a process's own I/O counters leave out
+on Windows, and anything else reading at the time.
 """
 
 from __future__ import annotations
@@ -47,6 +52,32 @@ REPORT = HERE / "scale_report.md"
 REGION_HOUSEHOLDS = 1_276_883
 MB = 1024.0 * 1024.0
 GB = 1024.0 * MB
+
+
+def disk_read_mb() -> float | None:
+    """MB read from all drives since the system started, by the drives' own counters (None where there are
+    none): memory-mapped skim pages included, and anything else reading at the time."""
+    import psutil
+
+    try:
+        c = psutil.disk_io_counters()
+    except (OSError, RuntimeError):
+        return None
+    return None if c is None else c.read_bytes / MB
+
+
+def read_since(start: float | None) -> float | None:
+    now = disk_read_mb()
+    return None if start is None or now is None else now - start
+
+
+def read_text(e: dict) -> str:
+    """', read 12.3 GB (45 MB/s)' for a step or group event that recorded its disk reads, else ''."""
+    mb = e.get("disk_read_mb")
+    if mb is None:
+        return ""
+    return f", read {mb / 1024:,.1f} GB ({mb / e['wall_s']:,.0f} MB/s)" if e.get("wall_s") else \
+        f", read {mb / 1024:,.1f} GB"
 
 
 def default_example() -> Path:
@@ -164,10 +195,12 @@ def child(args) -> int:
                 event(kind="start", step=name)
                 th.start()
                 n = len(self.records)
+                d0 = disk_read_mb()
                 try:
                     with Profiler.step(self, name, mode):
                         yield
                 finally:
+                    read = read_since(d0)
                     stop.set()
                     th.join()
                     lowest[0] = min(lowest[0], psutil.virtual_memory().available)
@@ -177,7 +210,8 @@ def child(args) -> int:
                         st = (components[name].info or {}).get("stats") if name in components else None
                         stats = json.loads(json.dumps(st, default=str)) if isinstance(st, dict) else None
                         event(kind="step", step=name, wall_s=r.wall_s, cpu_s=r.cpu_s, own_peak_mb=r.anon_peak_mb,
-                              process_peak_mb=r.peak_mb, min_available_mb=lowest[0] / MB, stats=stats)
+                              process_peak_mb=r.peak_mb, min_available_mb=lowest[0] / MB, disk_read_mb=read,
+                              stats=stats)
                         if name == "trip_destination" and stats and stats.get("failed"):
                             save_failed_trips()
 
@@ -234,12 +268,18 @@ def run_groups(args, configs, data_dirs, skims, seams, base_seed, components, st
                        tuple(sorted(seams.items())), base_seed, args.households)
     lowest = [float("inf")]
     stop = threading.Event()
+    group_disk0: dict[str, float | None] = {}
+    group_read: dict[str, float | None] = {}  # every group's disk reads (all its processes together)
 
     def watch():  # the system's lowest available memory while a group runs in processes
         while not stop.wait(0.05):
             lowest[0] = min(lowest[0], psutil.virtual_memory().available)
 
     def on_group(g, timing):
+        if timing is None:
+            group_disk0[g.name] = disk_read_mb()
+        else:
+            group_read[g.name] = read_since(group_disk0.get(g.name))
         if not g.sliced or g.num_processes < 2:
             return
         if timing is None:
@@ -250,7 +290,7 @@ def run_groups(args, configs, data_dirs, skims, seams, base_seed, components, st
             return
         event(kind="group", group=g.name, wall_s=timing["wall_s"], processes=g.num_processes,
               process_wall_s=timing["process_wall_s"], process_own_peak_mb=timing["process_own_peak_mb"],
-              min_available_mb=lowest[0] / MB)
+              min_available_mb=lowest[0] / MB, disk_read_mb=group_read[g.name])
         by_step: dict[str, list] = {}
         for prof in timing["process_steps"]:
             for r in prof:
@@ -269,8 +309,9 @@ def run_groups(args, configs, data_dirs, skims, seams, base_seed, components, st
     finally:
         stop.set()
         th.join()
-    event(kind="groups", groups=[{k: t[k] for k in ("group", "where", "wall_s", "process_wall_s",
-                                                    "process_own_peak_mb")} for t in timings])
+    event(kind="groups", groups=[{**{k: t[k] for k in ("group", "where", "wall_s", "process_wall_s",
+                                                       "process_own_peak_mb")},
+                                  "disk_read_mb": group_read.get(t["group"])} for t in timings])
     return store
 
 
@@ -377,6 +418,7 @@ def parent(args) -> int:
         class proc:  # noqa: N801
             returncode = 0
         started, t0, killed, trace = "(recovered)", time.perf_counter(), False, []
+        disk0 = None
         timed_out = False
         lowest = lowest_reclaimable = float("nan")
         tree_own_peak = None
@@ -388,6 +430,7 @@ def parent(args) -> int:
         keep_awake(True)
         started = time.strftime("%Y-%m-%d %H:%M:%S")
         t0 = time.perf_counter()
+        disk0 = disk_read_mb()
         lowest = psutil.virtual_memory().available
         lowest_reclaimable = lowest
         killed = False
@@ -397,7 +440,9 @@ def parent(args) -> int:
         with open(log, "w", encoding="utf-8") as logf:
             proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=str(REPO))
             child_proc = psutil.Process(proc.pid)
-            trace = []  # the child's memory every few seconds: working set, private bytes, system available
+            # the child's memory every few seconds: working set, private bytes, system available; and the MB read
+            # from all drives since the start
+            trace = []
             last_trace = 0.0
             try:
                 while proc.poll() is None:
@@ -423,6 +468,9 @@ def parent(args) -> int:
                     if now - last_trace >= args.trace_s or reclaimable < args.min_available_gb * GB:
                         sample = {"s": round(now, 1), "working_set_mb": round(ws / MB), "own_mb": round(own_now / MB),
                                   "available_mb": round(avail / MB), "with_skim_pages_mb": round(reclaimable / MB)}
+                        read = read_since(disk0)
+                        if read is not None:
+                            sample["disk_read_mb"] = round(read)
                         trace.append(sample)
                         if args.verbose_trace:
                             print(f"    {sample}", flush=True)
@@ -448,11 +496,12 @@ def parent(args) -> int:
                                      if e.get("processes") else "")
                             print(f"  {e['t']} {e['step']}: {e['wall_s']:.1f} s{where}, own {e['own_peak_mb'] or 0:,.0f} "
                                   f"MB, process {e['process_peak_mb'] or 0:,.0f} MB, lowest available "
-                                  f"{e['min_available_mb'] / 1024:.1f} GB", flush=True)
+                                  f"{e['min_available_mb'] / 1024:.1f} GB{read_text(e)}", flush=True)
                         elif e["kind"] == "group":
                             print(f"  {e['t']} {e['group']} in {e['processes']} processes: {e['wall_s']:.1f} s "
                                   f"(each {', '.join(f'{w:.0f}' for w in e['process_wall_s'])} s; own peak MB "
-                                  f"{', '.join(f'{m or 0:,.0f}' for m in e['process_own_peak_mb'])})", flush=True)
+                                  f"{', '.join(f'{m or 0:,.0f}' for m in e['process_own_peak_mb'])})"
+                                  f"{read_text(e)}", flush=True)
                         elif e["kind"] == "ready":
                             print(f"  {e['t']} ready: skims {e['skims_s']:.1f} s, steps built {e['build_s']:.1f} s; "
                                   f"{e['mazs']:,} MAZs, {e['tazs']:,} TAZs, {e['steps']} steps", flush=True)
@@ -516,6 +565,7 @@ def parent(args) -> int:
         "output_mb": sum(outputs.values()), "outputs": outputs,
         "error": None if error is None else error.get("error"),
         "traceback": None if error is None else error.get("traceback"),
+        "disk_read_mb": read_since(disk0),  # all drives, from the child's start to its end
         "projection": proj, "steps": step_rows, "memory_trace": trace,
         "at_stop": trace[-1] if killed and trace else None,
         "note": (args.note or "") + (" recorded from the child's events: its watching parent was lost (no memory trace)"
@@ -709,6 +759,43 @@ def write_report(results=None):
               md(rows, ["households", "skims", "processes", "result", "steps' time s", "one process s",
                         "faster", "disaggregate accessibility group s", "households group s",
                         "main process's groups s", "all processes' own peak MB", "lowest available GB"]), ""]
+
+    # disk reads, in the runs that recorded them
+    hh_steps = {e["step"] for r in every for e in r["steps"] if e.get("group") == "mp_households"}
+
+    def steps_read(r, names):  # (seconds, MB) of these steps in one process
+        es = [e for e in r["steps"] if e["step"] in names]
+        if procs(r) > 1 or not es or any(e.get("disk_read_mb") is None for e in es):
+            return None
+        return sum(e["wall_s"] for e in es), sum(e["disk_read_mb"] for e in es)
+
+    def group_read(r, name):  # (seconds, MB) of a group in processes
+        g = next((x for x in (r.get("groups") or []) if x["group"] == name), None)
+        return None if g is None or g.get("disk_read_mb") is None else (g["wall_s"], g["disk_read_mb"])
+
+    def read_cell(x):
+        return "" if x is None else f"{x[0]:,.0f} s, {x[1] / 1024:,.1f} GB ({x[1] / max(x[0], 1e-9):,.0f} MB/s)"
+
+    rows = []
+    for r in every:
+        if r.get("disk_read_mb") is None:
+            continue
+        many = procs(r) > 1
+        rows.append([f"{hh(r['households']):,}", r["skims"], procs(r), r["status"], fmt(r["steps_s"]),
+                     fmt(r["disk_read_mb"] / 1024, 1),
+                     read_cell(group_read(r, "mp_disaggregate_accessibility") if many
+                               else steps_read(r, {"compute_disaggregate_accessibility"})),
+                     read_cell(group_read(r, "mp_households") if many else steps_read(r, hh_steps)),
+                     read_cell(None if many else steps_read(r, {"trip_destination"}))])
+    if rows:
+        L += ["## Disk reads", "",
+              "Read from all drives, by the drives' own counters: the memory-mapped skim pages count (a process's "
+              "own counters leave them out on Windows), and so does anything else reading at the time. Seconds, "
+              "GB read and the average rate. Several processes: a group's reads are all its processes' together "
+              "(a step's in processes isn't recorded). One process: the households' steps are those SANDAG runs "
+              "in its households group. Earlier runs didn't record disk reads.", "",
+              md(rows, ["households", "skims", "processes", "result", "steps' time s", "read in the run GB",
+                        "disaggregate accessibility", "households' steps", "trip_destination"]), ""]
 
     # default against flipped at each rung
     rows = []
