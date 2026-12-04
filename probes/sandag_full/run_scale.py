@@ -1,7 +1,8 @@
 #!/usr/bin/env python
 """
-SANDAG's full-scale model (ABM3) in one asim_core process, at a ladder of
-household samples: time and memory per step, default skims against flipped.
+SANDAG's full-scale model (ABM3) in asim_core, at a ladder of household
+samples: time and memory per step, default skims against flipped, one
+process against several (--processes).
 
 Each run (a rung) goes in its own process (the child). The parent watches it:
 if the system's available memory falls below --min-available-gb (1.5 GB),
@@ -14,7 +15,12 @@ The child runs every step of SANDAG's model list from the input files
 (``Runner(save_outputs=False)``), on asim_core's skim cache built from the
 example's network_los.yaml (reused, never imported here: see --work).
 The only settings changed from SANDAG's: shadow pricing off and the sample
-size (an overlay settings.yaml with ``inherit_settings: True``). One thread.
+size (an overlay settings.yaml with ``inherit_settings: True``). One thread
+per process. With ``--processes N``: SANDAG's own multiprocess groups
+(``configs/resident/settings_mp.yaml``), every group in N processes, run by
+asim_core's ``run_in_groups``.
+
+    python probes/sandag_full/run_scale.py --households 100000 --skims flipped --processes 4
 
 Each run is appended to scale_results.json and scale_report.md is rewritten
 (both next to this file). The run's output files are measured, then deleted.
@@ -56,6 +62,8 @@ def common_args(p):
                         "(on the laptop, a junction to <work>/skims, the probe's skim file); runs go in "
                         "<work>/scale_runs")
     p.add_argument("--households", type=int, help="households sample size (0: the whole region)")
+    p.add_argument("--processes", type=int, default=1,
+                   help="worker processes for SANDAG's multiprocess groups (1: the model in one process)")
     p.add_argument("--skims", choices=["default", "flipped"], default="default")
 
 
@@ -93,9 +101,15 @@ def child(args) -> int:
     example = Path(args.example_dir)
     overlay = run_dir / "overlay"
     overlay.mkdir(parents=True, exist_ok=True)
-    (overlay / "settings.yaml").write_text(
-        "inherit_settings: True\nuse_shadow_pricing: False\n"
-        f"households_sample_size: {args.households}\n", encoding="utf-8")
+    text = f"inherit_settings: True\nuse_shadow_pricing: False\nhouseholds_sample_size: {args.households}\n"
+    if args.processes > 1:  # SANDAG's own groups, every one in this many processes
+        import yaml
+
+        mp = yaml.safe_load((example / "configs" / "resident" / "settings_mp.yaml").read_text(encoding="utf-8"))
+        groups_mp = [{k: v for k, v in e.items() if k != "num_processes"} for e in mp["multiprocess_steps"]]
+        text += yaml.safe_dump({"multiprocess": True, "num_processes": args.processes, "fail_fast": True,
+                                "multiprocess_steps": groups_mp}, sort_keys=False)
+    (overlay / "settings.yaml").write_text(text, encoding="utf-8")
     configs = [overlay, example / "configs" / "common", example / "configs" / "resident"]
     data_dirs = [Path(args.data)]
     settings = load_top_settings(configs)
@@ -182,19 +196,81 @@ def child(args) -> int:
             event(kind="note", note=f"failed trips not saved: {err}")
 
     base_seed = int(settings.get("rng_base_seed") or 0)
-    runner = Runner([components[s] for s in steps], run_dir / "run", base_seed=base_seed, save_outputs=False,
-                    engine=Engine(seams), skims=skims, output_dir=run_dir / "output")
+    run_t0 = time.perf_counter()
     try:
-        runner.run(steps, store, StepLog(split_memory=True), start_note="input files only; every step computed")
+        if args.processes > 1:
+            store = run_groups(args, configs, data_dirs, skims, seams, base_seed, components, steps, settings,
+                               StepLog(split_memory=True), event, run_dir)
+        else:
+            runner = Runner([components[s] for s in steps], run_dir / "run", base_seed=base_seed,
+                            save_outputs=False, engine=Engine(seams), skims=skims, output_dir=run_dir / "output")
+            runner.run(steps, store, StepLog(split_memory=True), start_note="input files only; every step computed")
     except BaseException as err:  # noqa: BLE001
         event(kind="error", error=f"{type(err).__name__}: {err}", traceback=traceback.format_exc())
         return 3
+    run_s = time.perf_counter() - run_t0
     rows = {t: len(store[t]) for t in ("households", "persons", "tours", "trips", "vehicles") if t in store}
     built = sorted({p.name for p in flipped_dir.glob("*.npy")} - flipped_before) if flipped_dir.exists() else []
-    event(kind="done", rows=rows, declared_skims=len(getattr(skims, "declared", None) or getattr(skims.taz, "declared", None) or ()),
+    event(kind="done", rows=rows, run_s=run_s, processes=args.processes, declared_skims=len(getattr(skims, "declared", None) or getattr(skims.taz, "declared", None) or ()),
           flipped_built=built,
           flipped_gb=sum(p.stat().st_size for p in flipped_dir.glob("*.npy")) / GB if flipped_dir.exists() else 0)
     return 0
+
+
+def run_groups(args, configs, data_dirs, skims, seams, base_seed, components, steps, settings, profiler, event,
+               run_dir):
+    """The model in SANDAG's multiprocess groups. The main process's steps are logged as they run (the
+    profiler); a group run in processes as it ends: each step's slowest process, and its CPU and own memory
+    summed over the processes (they run at the same time)."""
+    import psutil
+
+    from asim_core.multiprocess import ModelFiles, plan_groups, run_in_groups
+    from asim_core.seams import Engine
+    from asim_core.store import Store
+
+    groups = plan_groups(settings, steps)
+    model = ModelFiles(tuple(str(c) for c in configs), tuple(str(d) for d in data_dirs), str(skims.path),
+                       tuple(sorted(seams.items())), base_seed, args.households)
+    lowest = [float("inf")]
+    stop = threading.Event()
+
+    def watch():  # the system's lowest available memory while a group runs in processes
+        while not stop.wait(0.05):
+            lowest[0] = min(lowest[0], psutil.virtual_memory().available)
+
+    def on_group(g, timing):
+        if not g.sliced or g.num_processes < 2:
+            return
+        if timing is None:
+            lowest[0] = psutil.virtual_memory().available
+            event(kind="start", step=g.name)
+            return
+        if not timing["process_steps"]:  # run in the main process (split by zones): its steps were logged
+            return
+        event(kind="group", group=g.name, wall_s=timing["wall_s"], processes=g.num_processes,
+              process_wall_s=timing["process_wall_s"], process_own_peak_mb=timing["process_own_peak_mb"],
+              min_available_mb=lowest[0] / MB)
+        by_step: dict[str, list] = {}
+        for prof in timing["process_steps"]:
+            for r in prof:
+                by_step.setdefault(r["step"], []).append(r)
+        for name, rs in by_step.items():
+            event(kind="step", step=name, group=g.name, wall_s=max(r["wall_s"] for r in rs),
+                  cpu_s=sum(r["cpu_s"] for r in rs), own_peak_mb=sum(r["own_peak_mb"] or 0 for r in rs),
+                  process_peak_mb=sum(r["peak_mb"] or 0 for r in rs), min_available_mb=lowest[0] / MB,
+                  processes=len(rs), process_wall_s=[round(r["wall_s"], 1) for r in rs], stats=None)
+
+    th = threading.Thread(target=watch, daemon=True)
+    th.start()
+    try:
+        store, _, timings = run_in_groups(groups, components, model, Store(), run_dir, skims, Engine(seams), profiler,
+                                          save_outputs=False, on_group=on_group)
+    finally:
+        stop.set()
+        th.join()
+    event(kind="groups", groups=[{k: t[k] for k in ("group", "where", "wall_s", "process_wall_s",
+                                                    "process_own_peak_mb")} for t in timings])
+    return store
 
 
 # --- the parent: watch, measure, record ---------------------------------------------------------
@@ -228,12 +304,16 @@ def hh(n: int) -> int:
     return REGION_HOUSEHOLDS if n == 0 else n
 
 
-def project(results, households, skims):
+def procs(r) -> int:
+    return r.get("processes") or 1
+
+
+def project(results, households, skims, processes=1):
     """Peak process memory (MB) and steps' time (s) for this rung, straight from the two largest finished
-    rungs below it with the same skims (the default's, if flipped has fewer than two)."""
+    rungs below it with the same skims (the default's, if flipped has fewer than two) and processes."""
     for which in (skims, "default"):
         done = sorted({hh(r["households"]): r for r in results
-                       if r["status"] == "finished" and r["skims"] == which
+                       if r["status"] == "finished" and r["skims"] == which and procs(r) == processes
                        and hh(r["households"]) < hh(households)}.items())
         if len(done) >= 2:
             (x0, a), (x1, b) = done[-2], done[-1]
@@ -251,7 +331,7 @@ def parent(args) -> int:
     import psutil
 
     work = Path(args.work)
-    label = f"{args.households or 'all'}_{args.skims}"
+    label = f"{args.households or 'all'}_{args.skims}" + (f"_p{args.processes}" if args.processes > 1 else "")
     runs = work / "scale_runs"
     run_dir = runs / label
     events = runs / f"{label}.events.jsonl"
@@ -263,9 +343,9 @@ def parent(args) -> int:
     log = runs / f"{label}.log"
 
     results = load_results()
-    proj = project(results, args.households, args.skims)
+    proj = project(results, args.households, args.skims, args.processes)
     slower = [r for r in results if r["skims"] == args.skims and r["status"].startswith("stopped: over")
-              and hh(r["households"]) < hh(args.households)]
+              and procs(r) == args.processes and hh(r["households"]) < hh(args.households)]
     if slower and not args.force and not args.recover:  # a smaller sample already ran past the time limit
         print(f"{label}: not started: {hh(slower[0]['households']):,} households with {args.skims} skims "
               f"already {slower[0]['status']}")
@@ -290,10 +370,12 @@ def parent(args) -> int:
         started, t0, killed, trace = "(recovered)", time.perf_counter(), False, []
         timed_out = False
         lowest = lowest_reclaimable = float("nan")
+        tree_own_peak = None
     else:
         cmd = [sys.executable, str(Path(__file__).resolve()), "--child", "--households", str(args.households),
                "--skims", args.skims, "--example-dir", args.example_dir, "--data", args.data, "--work", str(work),
-               "--run-dir", str(run_dir), "--events", str(events), "--stack-every", str(args.stack_every)]
+               "--run-dir", str(run_dir), "--events", str(events), "--stack-every", str(args.stack_every),
+               "--processes", str(args.processes)]
         keep_awake(True)
         started = time.strftime("%Y-%m-%d %H:%M:%S")
         t0 = time.perf_counter()
@@ -302,6 +384,7 @@ def parent(args) -> int:
         killed = False
         timed_out = False
         seen = 0
+        tree_own_peak = 0  # the child's and its worker processes' private bytes together, at most
         with open(log, "w", encoding="utf-8") as logf:
             proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=str(REPO))
             child_proc = psutil.Process(proc.pid)
@@ -324,6 +407,7 @@ def parent(args) -> int:
                         own_now = sum(getattr(m, "private", m.rss) for m in mis)
                     except psutil.Error:
                         ws = own_now = 0
+                    tree_own_peak = max(tree_own_peak, own_now)
                     mapped = max(0, ws - own_now)
                     reclaimable = avail + mapped
                     lowest_reclaimable = min(lowest_reclaimable, reclaimable)
@@ -351,9 +435,15 @@ def parent(args) -> int:
                     evs = read_events(events)
                     for e in evs[seen:]:  # a line per step as it goes
                         if e["kind"] == "step":
-                            print(f"  {e['t']} {e['step']}: {e['wall_s']:.1f} s, own {e['own_peak_mb'] or 0:,.0f} MB, "
-                                  f"process {e['process_peak_mb'] or 0:,.0f} MB, lowest available "
+                            where = (f" (slowest of {e['processes']} processes: {e['process_wall_s']})"
+                                     if e.get("processes") else "")
+                            print(f"  {e['t']} {e['step']}: {e['wall_s']:.1f} s{where}, own {e['own_peak_mb'] or 0:,.0f} "
+                                  f"MB, process {e['process_peak_mb'] or 0:,.0f} MB, lowest available "
                                   f"{e['min_available_mb'] / 1024:.1f} GB", flush=True)
+                        elif e["kind"] == "group":
+                            print(f"  {e['t']} {e['group']} in {e['processes']} processes: {e['wall_s']:.1f} s "
+                                  f"(each {', '.join(f'{w:.0f}' for w in e['process_wall_s'])} s; own peak MB "
+                                  f"{', '.join(f'{m or 0:,.0f}' for m in e['process_own_peak_mb'])})", flush=True)
                         elif e["kind"] == "ready":
                             print(f"  {e['t']} ready: skims {e['skims_s']:.1f} s, steps built {e['build_s']:.1f} s; "
                                   f"{e['mazs']:,} MAZs, {e['tazs']:,} TAZs, {e['steps']} steps", flush=True)
@@ -385,7 +475,7 @@ def parent(args) -> int:
         status = f"failed in {last} (exit code {proc.returncode}, no error recorded)"
 
     outputs = {}
-    out_dir = run_dir / "output"
+    out_dir = run_dir / "output" if args.processes == 1 else run_dir / "run" / "output"
     if out_dir.exists():
         for p in sorted(out_dir.rglob("*")):
             if p.is_file():
@@ -398,10 +488,14 @@ def parent(args) -> int:
     own, procpk = top("own_peak_mb"), top("process_peak_mb")
     low = min(step_rows, key=lambda r: r["min_available_mb"]) if step_rows else {}
     rec = {
-        "label": label, "households": args.households, "skims": args.skims, "status": status,
-        "started": started, "elapsed_s": round(elapsed, 1),
+        "label": label, "households": args.households, "skims": args.skims, "processes": args.processes,
+        "status": status, "started": started, "elapsed_s": round(elapsed, 1),
         "skims_s": ready.get("skims_s"), "build_s": ready.get("build_s"),
-        "steps_s": sum(r["wall_s"] for r in step_rows), "cpu_s": sum(r["cpu_s"] for r in step_rows),
+        # several processes: the groups' wall time (workers' start, tables split and put back included)
+        "steps_s": (done or {}).get("run_s") if args.processes > 1 and done else sum(r["wall_s"] for r in step_rows),
+        "cpu_s": sum(r["cpu_s"] for r in step_rows),
+        "all_processes_own_peak_mb": None if tree_own_peak is None else tree_own_peak / MB,
+        "groups": next((e["groups"] for e in evs if e["kind"] == "groups"), None),
         "steps_done": len(step_rows),
         "own_peak_mb": own.get("own_peak_mb"), "own_peak_step": own.get("step"),
         "process_peak_mb": procpk.get("process_peak_mb"), "process_peak_step": procpk.get("step"),
@@ -450,11 +544,13 @@ def md(rows, header):
 
 def write_report(results=None):
     results = results if results is not None else load_results()
-    L = ["# SANDAG at full scale: the whole model in one asim_core process", "",
+    L = ["# SANDAG at full scale: the whole model in asim_core", "",
          "Written by `run_scale.py`; every number is in `scale_results.json`. SANDAG's ABM3 example (commit "
-         "68b23d4) on its full-scale data: 4,947 TAZs, 24,333 MAZs, 1,276,883 households. One process, one "
-         "thread; SANDAG's settings with shadow pricing off and the sample size changed. Skims: asim_core's "
-         "skim file (172 GB, memory-mapped), read the default way or flipped (`skim_access: flipped`).", "",
+         "68b23d4) on its full-scale data: 4,947 TAZs, 24,333 MAZs, 1,276,883 households. One thread per "
+         "process; SANDAG's settings with shadow pricing off and the sample size changed. Skims: asim_core's "
+         "skim file (172 GB, memory-mapped), read the default way or flipped (`skim_access: flipped`). Runs "
+         "in several processes (`--processes`) use SANDAG's own multiprocess groups, each process one thread; "
+         "they are in their own section, the others are runs in one process.", "",
          "- **Steps' time**: the sum of the 52 steps' wall times (opening the skims, 5 s, and building the steps, "
          "about 10 s, are not in it).",
          "- **Own memory**: the process's private bytes. **Process**: its working set, which also holds the "
@@ -465,17 +561,21 @@ def write_report(results=None):
     rows = []
     for r in results:
         rows.append([f"{hh(r['households']):,}" + (" (all)" if r["households"] == 0 else ""), r["skims"],
-                     r["status"], fmt(r["steps_s"]), f"{fmt(r['own_peak_mb'])} ({r['own_peak_step']})",
+                     procs(r), r["status"], fmt(r["steps_s"]), f"{fmt(r['own_peak_mb'])} ({r['own_peak_step']})",
                      f"{fmt(r['process_peak_mb'])} ({r['process_peak_step']})",
+                     fmt(r.get("all_processes_own_peak_mb")),
                      fmt((r["min_available_mb"] or 0) / 1024, 1), r.get("asim_core_commit") or "before 292d387"])
-    L += ["Every run, in order:", "",
-          md(rows, ["households", "skims", "result", "steps' time, s", "own peak MB (step)",
-                    "process peak MB (step)", "lowest available GB", "asim_core"]), ""]
-    # below: the latest run of each sample and skims
+    L += ["Every run, in order (several processes: a step's own memory is its processes' peaks added up; "
+          "all processes' own peak is the parent's reading of the processes' private bytes together, every "
+          "quarter second; earlier runs didn't record it):", "",
+          md(rows, ["households", "skims", "processes", "result", "steps' time, s", "own peak MB (step)",
+                    "process peak MB (step)", "all processes' own peak MB", "lowest available GB", "asim_core"]), ""]
+    # below: the latest run of each sample, skims and processes
     latest = {}
     for r in results:
-        latest[(r["households"], r["skims"])] = r
-    results = sorted(latest.values(), key=lambda r: (hh(r["households"]), r["skims"]))
+        latest[(r["households"], r["skims"], procs(r))] = r
+    every = sorted(latest.values(), key=lambda r: (hh(r["households"]), r["skims"], procs(r)))
+    results = [r for r in every if procs(r) == 1]
 
     def stats_of(r, name):
         e = next((e for e in r["steps"] if e["step"] == name), None)
@@ -577,6 +677,30 @@ def write_report(results=None):
               md(proj, ["households", "own peak GB", "steps' time h"]), "",
               f"28 GB of own memory at about {n28:,.0f} households; 6 hours of steps at about {n6:,.0f}.", ""]
 
+    # several processes against one
+    rows = []
+    for r in every:
+        if procs(r) == 1:
+            continue
+        one = next((b for b in results if b["households"] == r["households"] and b["skims"] == r["skims"]), None)
+        faster = (f"{one['steps_s'] / r['steps_s']:.2f}x" if one and one["status"] == r["status"] == "finished"
+                  and r["steps_s"] else "")
+        g = {x["group"]: x for x in (r.get("groups") or [])}
+        main_s = sum(x["wall_s"] for x in g.values() if not x["process_wall_s"])
+        rows.append([f"{hh(r['households']):,}", r["skims"], procs(r), r["status"], fmt(r["steps_s"]),
+                     fmt(one and one["steps_s"]), faster,
+                     fmt(g.get("mp_disaggregate_accessibility", {}).get("wall_s")),
+                     fmt(g.get("mp_households", {}).get("wall_s")), fmt(main_s),
+                     fmt(r.get("all_processes_own_peak_mb")), fmt((r["min_available_mb"] or 0) / 1024, 1)])
+    if rows:
+        L += ["## Several processes", "",
+              "SANDAG's multiprocess groups: disaggregate accessibility and the households' steps in N processes; "
+              "the rest (initialising, compute_accessibility, the output steps) in the main process. Steps' time "
+              "is the groups' wall time: workers starting, tables split and put back together included.", "",
+              md(rows, ["households", "skims", "processes", "result", "steps' time s", "one process s",
+                        "faster", "disaggregate accessibility group s", "households group s",
+                        "main process's groups s", "all processes' own peak MB", "lowest available GB"]), ""]
+
     # default against flipped at each rung
     rows = []
     for a in results:
@@ -606,17 +730,19 @@ def write_report(results=None):
         if r.get("traceback"):
             L += ["```", r["traceback"].rstrip(), "```", ""]
     L += ["## Per step, every run", "",
-          "Wall seconds / own peak MB, per step and run.", ""]
+          "Wall seconds / own peak MB, per step and run (several processes: the slowest process's seconds, "
+          "the processes' own peaks added up).", ""]
     names = []
-    for r in results:
+    for r in every:
         for e in r["steps"]:
             if e["step"] not in names:
                 names.append(e["step"])
-    head = ["step"] + [f"{hh(r['households']):,} {r['skims']}" for r in results]
+    head = ["step"] + [f"{hh(r['households']):,} {r['skims']}" + (f" {procs(r)} processes" if procs(r) > 1 else "")
+                       for r in every]
     rows = []
     for n in names:
         row = [n]
-        for r in results:
+        for r in every:
             e = step_of(r, n)
             row.append("" if e is None else f"{e['wall_s']:,.1f} / {fmt(e['own_peak_mb'])}")
         rows.append(row)

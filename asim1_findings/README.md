@@ -50,6 +50,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 27 | Joint tour frequency and composition writes `households_merged` back as the households table: every household gets ~110 land use and accessibility columns, which then go to the output | Bug | Measured (SANDAG example: 115 columns added to households) | Not reported |
 | 28 | Disaggregate accessibility: the proto tables' `filter_rows` setting has no effect (the filtered table is thrown away) | Bug | Measured (SANDAG example: 10,488 work tours kept that SANDAG's filter matches) | Not reported |
 | 29 | Trips chosen again in `trip_purpose_and_destination` keep the destination logsum of their first destination (or none); school escort trips are not set apart there | Bug | Measured (MTC 100 and SANDAG 5,000 households with `testing_fail_trip_destination`: 217 and 65 trips) | Not reported |
+| 30 | SANDAG's `adjust_auto_operating_cost` scales vehicle operating costs to the target mean over each process's vehicles, so in a multiprocess run every trip's operating cost depends on the number of processes; `tour_id_temp` (a per-process counter) goes to the output | Reproducibility; model extension | Measured (SANDAG example, 5,000 households, 1 and 2 processes: every vehicle's cost ±0.18%, 12,335 trips' costs, 8,636 tour logsums, 2 trip modes) | Not reported |
 
 ---
 
@@ -1153,6 +1154,41 @@ asim_core does the same as 1.x.
 **Suggested change.** Add the logsum column to the columns copied back
 (when it is wanted), and set the school escort trips apart in
 `trip_purpose_and_destination` as the other two steps do.
+
+---
+
+## 30. SANDAG: operating costs are scaled per process
+
+**Evidence: measured** (SANDAG example, 5,000 households, 1.x in one
+process and in 2 with SANDAG's `settings_mp.yaml` groups, every group in 2
+processes). asim_core reproduces both runs exactly (2 processes: every
+output file 1.x's 2-process run's, row order included).
+
+**What happens.** SANDAG's `adjust_auto_operating_cost` (in the example's
+`extensions`) scales every vehicle's `auto_operating_cost` so that their
+mean is `costPerMile` (32.5): it divides by the mean over the vehicles it is
+given. It runs in `mp_households`, so in a multiprocess run each process
+scales its own vehicles by its own mean: each process's mean is 32.5, but
+a vehicle's cost depends on which other vehicles share its process. The
+costs then go into trip mode choice (`auto_op_cost`).
+
+Also, `tour_id_temp`, a working column of joint tour frequency and
+composition (a counter over the tours made, from 1), is in SANDAG's
+output tours; in a multiprocess run each process counts from 1.
+
+**How much.** 2 processes against one: every vehicle's cost ×1.0018 (2,584
+vehicles) or ×0.9982 (2,578); then 12,335 of 29,592 trips' `auto_op_cost`,
+10,179 trips' operating and total costs, 11,550 trip and 8,636 tour mode
+choice logsums, and 3,320 trip destination logsums (up to 0.018) differ,
+and 2 trips choose another mode (with their vehicle and parking). 486
+tours' `tour_id_temp` differ. The difference shrinks as each process has
+more vehicles, but never goes away: results depend on the number of
+processes (as finding 23).
+
+**Suggested change.** Compute the mean over all vehicles: run the
+adjustment where every vehicle is seen (in a group in the main process,
+after vehicle type choice), or compute the factor once from the inputs.
+Drop `tour_id_temp` from the output tables.
 
 ---
 

@@ -116,6 +116,75 @@ def test_mtc_in_two_processes_matches_1x_in_two_processes(tmp_path):
     assert "39 of 39 exact" in summary
 
 
+PROTO = ["proto_households", "proto_persons", "proto_tours"]  # SANDAG's mp_disaggregate_accessibility
+
+
+def made_up_proto_store():
+    land_use = Table("land_use", np.array([1, 2, 3]), "zone_id", {"area": np.array([1.0, 2.0, 3.0])})
+    hh = Table("proto_households", np.array([1, 2, 3, 4]), "proto_household_id", {"home_zone_id": np.array([1, 2, 3, 1])})
+    person_hh = np.array([1, 1, 2, 3, 4])
+    persons = Table("proto_persons", np.array([10, 11, 20, 30, 40]), "proto_person_id",
+                    {"proto_household_id": person_hh})
+    tours = Table("proto_tours", np.array([100, 101, 200, 300]), "proto_tour_id",
+                  {"proto_person_id": np.array([10, 11, 20, 30]), "proto_household_id": np.array([1, 1, 2, 3])})
+    merged = Table("proto_persons_merged", np.array([10, 11, 20, 30, 40]), "proto_person_id",
+                   {"proto_household_id": person_hh, "area": np.array([1.0, 1.0, 2.0, 3.0, 1.0])})
+    sizes = Table("workplace_destination_size", np.array([1, 2, 3]), "zone_id", {"health": np.array([5.0, 0.0, 2.0])})
+    return Store([land_use, hh, persons, tours, merged, sizes])
+
+
+def test_proto_population_split_and_put_back_as_1x():
+    """1.x's mp_disaggregate_accessibility (SANDAG): the proto tables and proto_persons_merged follow the proto
+    households; land use and size tables go whole (as 1.x's coalescing log lists them). A table the step makes
+    (no index name, the proto IDs as columns) is put back together in process order."""
+    store = made_up_proto_store()
+    rules = slice_rules(store, PROTO)
+    by_household = ("column", "proto_household_id", "proto_households")
+    assert rules == {"proto_households": ("primary",), "proto_persons": by_household, "proto_tours": by_household,
+                     "land_use": None, "proto_persons_merged": by_household, "workplace_destination_size": None}
+    parts = split_store(store, rules, 2)
+    assert list(store["proto_persons"].index[parts[0]["proto_persons"]]) == [10, 11, 30]  # households 1 and 3
+    stores = []
+    for k in range(2):
+        part = Store([take_rows(store[t], parts[k][t]) for t in rules])
+        persons = part["proto_persons"].to_pandas()
+        made = pd.DataFrame({"proto_household_id": persons.proto_household_id.to_numpy(),
+                             "proto_person_id": persons.index.to_numpy(), "logsums": persons.index.to_numpy() / 10})
+        part.add(Table.from_pandas("workplace_location_accessibility", made))
+        stores.append(part)
+    put_back = coalesce(stores, slice_rules(stores[0], PROTO))
+    made = put_back["workplace_location_accessibility"].to_pandas()
+    assert list(made.proto_person_id) == [10, 11, 30, 20, 40]  # process 0's rows, then process 1's
+    assert list(made.index) == [0, 1, 2, 0, 1]  # as 1.x's concatenation leaves them
+    assert list(put_back["land_use"].index) == [1, 2, 3]
+
+
+def test_sandag_two_zone_in_two_processes_matches_1x_in_two_processes(tmp_path):
+    """SANDAG's two-zone example, 5,000 households, its multiprocess groups in 2 processes (disaggregate
+    accessibility and the households' steps in workers, with the two-zone skims): every output file 1.x's.
+    The workers get one thread for the numeric libraries, as 1.x's run had (pytest loads NumPy with the
+    machine's default; with more threads, a logsum's last digits can differ: asim1 findings, 24)."""
+    import sys
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[2]
+    work = repo / "asim_core" / "work" / "sandag_abm3"
+    mp_run = work / "asim1_5k_mp2"
+    example = Path("/home/user/sandag/sandag-abm3-example")
+    if not (mp_run / "final_trips.csv").exists() or not example.exists():
+        pytest.skip("needs SANDAG's two-zone example and 1.x's 2-process run of it (docs/multiprocess.md)")
+    sys.path.insert(0, str(repo / "asim_core" / "harness"))
+    import run_multiprocess
+
+    rc = run_multiprocess.main(["--example-dir", str(example), "--configs", str(mp_run / "_overlay_configs"),
+                                str(work / "configs_mp2"), "configs/common", "configs/resident", "--data", "data",
+                                "--asim1-out", str(mp_run), "--out", str(tmp_path / "mp"), "--read-skim-cache", "true",
+                                "--threads-per-process", "1"])
+    summary = (tmp_path / "mp" / "summary.md").read_text(encoding="utf-8")
+    assert rc == 0, summary
+    assert "39 of 39 exact" in summary
+
+
 def test_step_names_of_the_factories():
     """build_steps(only=...) picks factories by the step they make: check the names against built steps."""
     from pathlib import Path

@@ -259,6 +259,20 @@ importing it again.
 python probes/sandag_full/run_scale.py --households 1000 --skims default
 ```
 
+`--processes N` runs it in N processes instead: SANDAG's own multiprocess
+groups (`configs/resident/settings_mp.yaml`), every group in N processes
+and one thread each, through asim_core's `run_in_groups`. Disaggregate
+accessibility and the households' steps run in the worker processes;
+initialising, compute_accessibility and the output steps in the main one.
+The workers open the same skim file and the same flipped files (built once,
+by the main process, before the first workers start). Its runs go in their
+own section of the report, against the one-process run of the same sample
+and skims; the parent also records every process's private bytes together.
+
+```bash
+python probes/sandag_full/run_scale.py --households 100000 --skims flipped --processes 4
+```
+
 **On the 32 GB laptop, 3 and 4 December 2026** (`scale_report.md` has every
 number, per step and run):
 

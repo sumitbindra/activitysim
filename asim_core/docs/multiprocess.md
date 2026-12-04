@@ -12,12 +12,15 @@ example). Each `multiprocess_steps` entry is a group of steps:
 
 - **A group without `slice`** runs in the main process (`mp_initialize`,
   `mp_summarize`).
-- **A group sliced by households** runs in `num_processes` worker
-  processes. As 1.x: process k gets every `num_processes`-th household
-  starting at the k-th, in table order; persons, tours, trips and any table
-  whose index or one of whose columns is the index of a table already split
-  follow; tables that don't (land use, accessibility, size terms) go whole
-  to every process. Afterwards the split tables are put back together in
+- **A group sliced by households** (`mp_households`), **or by the proto
+  population** (SANDAG's `mp_disaggregate_accessibility`: proto households,
+  persons and tours), runs in `num_processes` worker processes. As 1.x:
+  process k gets every `num_processes`-th household starting at the k-th,
+  in table order; persons, tours, trips and any table whose index or one of
+  whose columns is the index of a table already split follow; tables that
+  don't (land use, accessibility, size terms) go whole to every process.
+  Afterwards the split tables, and the tables the steps made that follow
+  them (disaggregate accessibility's results), are put back together in
   process order, and the others taken from process 0.
 - **A group sliced by zones** (`mp_accessibility`) runs once in the main
   process (its values don't depend on the split), with its rows put in the
@@ -35,6 +38,17 @@ way Windows can start them): each rebuilds its steps from the configs
 so the operating system keeps one copy for every process), reads its tables
 from Parquet files the main process wrote, and writes its tables back the
 same way. Nothing relies on memory inherited from the main process.
+
+- **Two-zone models** (SANDAG): each worker opens the skims as the main
+  process does (`skims.open_skims`): the TAZ skim file, plus the MAZ
+  lookups and MAZ-to-MAZ tables, read from the data folder.
+- **The skims the model declares** are worked out once, in the main
+  process, for the whole model (as a run in one process does), and every
+  group and worker keeps them. So with `skim_access: flipped` every process
+  reads the same flipped files, with the same names as a run in one
+  process: files built for one-process runs are reused. The main process
+  builds any missing before the first workers start, so workers never build
+  the same files at the same time.
 Workers keep the main process's thread settings for the numeric libraries,
 as 1.x's do: the BLAS library's last digits depend on its thread count
 (asim1 findings, 24), so on a 24-CPU Windows PC, workers with 12 threads
@@ -52,6 +66,17 @@ python asim_core/harness/run_asim1.py --configs configs_mp configs --out asim_co
 python asim_core/harness/run_multiprocess.py --configs configs_mp configs \
     --asim1-out asim_core/work/asim1_mp2 --asim1-single asim_core/work/asim1_legacy \
     --out asim_core/work/multiprocess_mtc
+```
+
+SANDAG's two-zone example in 2 processes: its `settings_mp.yaml` groups,
+every one set to 2 processes (`asim_core/work/sandag_abm3/configs_mp2`,
+a `settings.yaml` that inherits the rest):
+
+```bash
+EX=$PWD/sandag-abm3-example
+W=$PWD/asim_core/work/sandag_abm3
+python asim_core/harness/run_asim1.py --example-dir $EX --configs $W/configs_mp2 configs/common configs/resident --data data --ext extensions --households 5000 --set use_shadow_pricing=False cleanup_pipeline_after_run=False --patch no_numexpr --out $W/asim1_5k_mp2
+python asim_core/harness/run_multiprocess.py --example-dir $EX --configs $W/asim1_5k_mp2/_overlay_configs $W/configs_mp2 configs/common configs/resident --data data --asim1-out $W/asim1_5k_mp2 --asim1-single $W/asim1_5k --out $W/mp2_check
 ```
 
 A region without multiprocess configs gets them as 1.x's examples do: a
@@ -112,6 +137,7 @@ script.
 | MTC example | 2 (`configs_mp`) | 39 of 39 exact, row order included | the same but `sample_rate` (configs_mp's sample size) and 8 school logsums' last digits, as 1.x's own 2-process run |
 | SANDAG one-zone | 4 | 16 of 16 exact | 1 tour's stop frequency, 2 trips and 20 logsums' last digits differ, as in 1.x's own 4-process run |
 | SANDAG one-zone | 2 | (no 1.x run) | 177 of 177 columns exact |
+| SANDAG two-zone example, 5,000 households | 2 (SANDAG's groups) | 39 of 39 exact, row order included; the same with `skim_access: flipped` | 761 of 790 columns exact; the other 29 differ as 1.x's own 2-process run does (finding 30: SANDAG scales vehicle operating costs per process) |
 | Full MTC, 50,000 households | 2, 4 | (no 1.x run) | 4 to 5 tours' stop frequency and their trips, 8 logsums' last digits |
 
 Where a multiprocess run differs from a run in one process, 1.x differs the
@@ -171,6 +197,17 @@ Where the rest of the time goes, at 4 processes:
   participation, trip scheduling and non-mandatory tour frequency repeat
   rounds a fixed number of times.
 
+**SANDAG two-zone example** (5,000 households, 2 processes, one thread
+each, this 4-CPU machine): 79 to 86 s, against about 60 s for the steps in
+one process. Each worker's steps take less time (the households' steps
+22 s per process against 36 s; disaggregate accessibility 12 to 13 s
+against 22 s), but each worker first rebuilds SANDAG's steps from the
+configs (43 steps for the households group: about 10 to 15 s here),
+imports its libraries and reads its tables; that is paid once per group.
+At this size that outweighs the gain; at the laptop's 100,000 households
+(the households' steps about 68 minutes, disaggregate accessibility 17 in
+one process) it is small.
+
 ## Not done yet
 
 - **Windows**: checked on a 24-CPU Windows PC (`harness/windows_check.py`,
@@ -182,3 +219,7 @@ Where the rest of the time goes, at 4 processes:
 - **Shadow pricing** across processes (1.x shares the prices between
   processes; asim_core doesn't support shadow pricing yet).
 - **The output steps in parallel** (each trip matrix file, summaries).
+- **Accessibility in processes**: 1.x's `mp_accessibility` (split by zone)
+  still runs once in the main process (SANDAG full scale: about 160 s).
+- **Faster worker start-up**: building SANDAG's steps from the configs is
+  most of it.

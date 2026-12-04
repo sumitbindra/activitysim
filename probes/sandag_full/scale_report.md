@@ -1,20 +1,20 @@
-# SANDAG at full scale: the whole model in one asim_core process
+# SANDAG at full scale: the whole model in asim_core
 
-Written by `run_scale.py`; every number is in `scale_results.json`. SANDAG's ABM3 example (commit 68b23d4) on its full-scale data: 4,947 TAZs, 24,333 MAZs, 1,276,883 households. One process, one thread; SANDAG's settings with shadow pricing off and the sample size changed. Skims: asim_core's skim file (172 GB, memory-mapped), read the default way or flipped (`skim_access: flipped`).
+Written by `run_scale.py`; every number is in `scale_results.json`. SANDAG's ABM3 example (commit 68b23d4) on its full-scale data: 4,947 TAZs, 24,333 MAZs, 1,276,883 households. One thread per process; SANDAG's settings with shadow pricing off and the sample size changed. Skims: asim_core's skim file (172 GB, memory-mapped), read the default way or flipped (`skim_access: flipped`). Runs in several processes (`--processes`) use SANDAG's own multiprocess groups, each process one thread; they are in their own section, the others are runs in one process.
 
 - **Steps' time**: the sum of the 52 steps' wall times (opening the skims, 5 s, and building the steps, about 10 s, are not in it).
 - **Own memory**: the process's private bytes. **Process**: its working set, which also holds the skim file's pages it has mapped; those fill whatever memory is free, so the process peak says more about the laptop's memory than about the model.
 - **Lowest available**: the system's, during the run. A run is stopped when the available memory plus the process's mapped skim pages (clean pages Windows can drop) falls below 1.5 GB.
 
-Every run, in order:
+Every run, in order (several processes: a step's own memory is its processes' peaks added up; all processes' own peak is the parent's reading of the processes' private bytes together, every quarter second; earlier runs didn't record it):
 
-| households | skims | result | steps' time, s | own peak MB (step) | process peak MB (step) | lowest available GB | asim_core |
-|---|---|---|---|---|---|---|---|
-| 1,000 | default | finished | 2,612 | 7,296 (compute_accessibility) | 23,729 (compute_disaggregate_accessibility) | 0.0 | before 292d387 |
-| 25,000 | default | failed in trip_purpose_and_destination | 21,142 | 7,353 (compute_accessibility) | 24,123 (compute_disaggregate_accessibility) | 0.0 | before 292d387 |
-| 25,000 | flipped | failed in trip_purpose_and_destination | 3,439 | 7,346 (compute_accessibility) | 23,436 (compute_disaggregate_accessibility) | 0.0 | before 292d387 |
-| 25,000 | flipped | finished | 2,490 | 7,351 (compute_accessibility) | 22,473 (compute_disaggregate_accessibility) | 0.5 | 124e3570 |
-| 100,000 | flipped | finished | 5,463 | 7,581 (write_trip_matrices) | 22,370 (compute_disaggregate_accessibility) | 0.6 | 124e3570 |
+| households | skims | processes | result | steps' time, s | own peak MB (step) | process peak MB (step) | all processes' own peak MB | lowest available GB | asim_core |
+|---|---|---|---|---|---|---|---|---|---|
+| 1,000 | default | 1 | finished | 2,612 | 7,296 (compute_accessibility) | 23,729 (compute_disaggregate_accessibility) |  | 0.0 | before 292d387 |
+| 25,000 | default | 1 | failed in trip_purpose_and_destination | 21,142 | 7,353 (compute_accessibility) | 24,123 (compute_disaggregate_accessibility) |  | 0.0 | before 292d387 |
+| 25,000 | flipped | 1 | failed in trip_purpose_and_destination | 3,439 | 7,346 (compute_accessibility) | 23,436 (compute_disaggregate_accessibility) |  | 0.0 | before 292d387 |
+| 25,000 | flipped | 1 | finished | 2,490 | 7,351 (compute_accessibility) | 22,473 (compute_disaggregate_accessibility) |  | 0.5 | 124e3570 |
+| 100,000 | flipped | 1 | finished | 5,463 | 7,581 (write_trip_matrices) | 22,370 (compute_disaggregate_accessibility) |  | 0.6 | 124e3570 |
 
 ## Failed trips, and flipped files built
 
@@ -105,7 +105,7 @@ NotImplementedError: trip_purpose_and_destination: 3 trips failed in trip_destin
 
 ## Per step, every run
 
-Wall seconds / own peak MB, per step and run.
+Wall seconds / own peak MB, per step and run (several processes: the slowest process's seconds, the processes' own peaks added up).
 
 | step | 1,000 default | 25,000 default | 25,000 flipped | 100,000 flipped |
 |---|---|---|---|---|

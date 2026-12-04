@@ -511,7 +511,22 @@ def prepare_skims_from_settings(
         raise NotImplementedError(f"zone_system {zone_system} is not supported yet")
     store = prepare_skims(paths, cache_dir, reuse=reuse, zone_ids=None if recoded else "omx", periods=periods,
                           tag=tag)
-    if zone_system == 2:  # lookups by MAZ on the TAZ skims, and the MAZ-to-MAZ tables
+    return _for_zone_system(store, los, data_dirs)
+
+
+def open_skims(path: str | Path, configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | Path]):
+    """
+    A skim cache already prepared (``prepare_skims_from_settings``), opened as
+    the settings say: in a two-zone model with the MAZ lookups and MAZ-to-MAZ
+    tables, as the main process has them. For worker processes.
+    """
+    from .spec.legacy import read_settings
+
+    return _for_zone_system(SkimStore(path), read_settings(configs_dirs, "network_los.yaml"), data_dirs)
+
+
+def _for_zone_system(store: SkimStore, los: dict, data_dirs: Sequence[str | Path]):
+    if int(los.get("zone_system", 1)) == 2:  # lookups by MAZ on the TAZ skims, and the MAZ-to-MAZ tables
         from .two_zone import two_zone_skims
 
         return two_zone_skims(store, los, data_dirs)
