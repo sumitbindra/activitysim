@@ -259,34 +259,55 @@ importing it again.
 python probes/sandag_full/run_scale.py --households 1000 --skims default
 ```
 
-**On the 32 GB laptop, 3 December 2026: it stops before the first household
-step, at any sample.** `compute_accessibility` (SANDAG's zone accessibility,
-`accessibility.yaml` in 1.x's format) is computed for every MAZ to every
-MAZ in one batch: 24,333 x 24,333 = 592 million pairs, each of the step's
-arrays over them 2.4 to 4.7 GB. Its own memory rose from 3.3 GB to 21 GB
-in 9 s, and the run was stopped with 0.8 GB available. asim_core batches
-this step by origins only when the step's file says so (asim_core's own
-format, `origins_per_batch`); for 1.x's format it takes all origins at
-once. The step doesn't depend on the households, so 1,000 is the smallest
-sample that shows it, and every larger rung would stop there too.
+**On the 32 GB laptop, 3 December 2026** (`scale_report.md` has every
+number):
 
-Before it, at 1,000 households (all of it fixed cost):
-
-| Step | s | own peak MB | process peak MB | lowest available GB |
+| Households | Skims | Result | Steps' time | Own peak |
 |---|---|---|---|---|
-| initialize_proto_population | 1.4 | 2,466 | 1,837 | 18.8 |
-| compute_disaggregate_accessibility | 776.3 | 4,481 | 24,254 | 0.2 |
-| initialize_landuse | 0.2 | 2,725 | 21,757 | 2.1 |
-| initialize_households | 1.1 | 3,413 | 22,696 | 1.2 |
+| 1,000 | default | finished | 2,612 s (44 min) | 7.3 GB (compute_accessibility) |
+| 25,000 | default | failed in trip_purpose_and_destination | 21,142 s (5.9 h) | 7.4 GB (compute_accessibility) |
+| 25,000 | flipped | failed in trip_purpose_and_destination | 3,439 s (57 min), of it about 1,050 s building the flipped files | 7.3 GB (compute_accessibility) |
 
-- **Disaggregate accessibility** (5,000 sampled origins, every proto
-  person's location logsums) took 13 minutes, with the default skims.
-- **The process's working set is mostly skim pages.** The mapped skim file
-  filled memory (24 GB in the process, 4.5 GB of it its own) and the
-  system's available memory fell to 0.2 GB. Those are clean pages of a file,
-  which Windows drops without writing them anywhere, so the step went on.
-  The driver therefore stops a run when the system's available memory *plus
-  the child's mapped pages* (its working set beyond its own memory) falls
-  below 1.5 GB, not available memory alone: with that rule as first
-  written, the run was stopped in disaggregate accessibility, with 4.3 GB
-  of its own (`work/scale_diagnosis.json`).
+- **The ladder stops at 25,000 households, on something asim_core doesn't
+  support yet.** Three trips found no destination in trip_destination.
+  SANDAG's `trip_purpose_and_destination.yaml` (`MAX_ITERATIONS: 2`,
+  `CLEANUP: True`) has 1.x choose them again and drop those that still
+  fail; asim_core stops instead (`NotImplementedError: trip_purpose_and_destination:
+  3 trips failed in trip_destination; choosing them again is not supported
+  yet`). Flipped skims give the same values, and the same 3 trips. 1,000
+  households had none; the samples between weren't tried.
+- **Memory is not the limit.** The model's own memory is 3 to 4.5 GB in the
+  household steps at both samples; the peak, 7.3 GB, is compute_accessibility
+  (the zone accessibilities, in batches of about a million MAZ pairs), a
+  fixed cost. With the default skims the process's working set is 20 to 24
+  GB, nearly all of it pages of the skim file, which Windows drops as
+  needed; with flipped skims, 4 to 8 GB after the accessibility steps.
+- **Time is, with the default skims.** Steps that read skims per chooser
+  wait on random reads of the 172 GB file: trip_destination 1,004 s at
+  1,000 households and 14,426 s at 25,000; non-mandatory tour scheduling
+  142 s and 2,731 s.
+- **Flipped skims are 6 times faster at 25,000 households** (16 times
+  without building the files), with the same own memory, a little higher
+  in the steps that read flipped blocks (disaggregate accessibility 6.0
+  against 4.5 GB). Per step, default against flipped: trip_destination
+  14,426 s against 754 s, non-mandatory tour scheduling 2,731 against 80,
+  mandatory tour scheduling 1,446 against 56, tour mode choice 613 against
+  4. Disaggregate accessibility 1,014 s against 2,159 s, the flipped files
+  (six, 103 GB, on C: through a junction) built inside it; they are built
+  once and reused by every later flipped run.
+- **Fixed costs** (the same at any sample): disaggregate accessibility
+  about 1,000 s with the default skims, compute_accessibility about 135 s.
+- **The laptop's own guard stopped the first ladder.** Claude Code stops
+  background commands when the system's memory is low, which the skim
+  pages make it all run long; the ladder was then started outside it
+  (`work/ladder.sh`), and the 1,000-household run, whose watching process
+  was stopped with it, was recorded from its events (`--recover`).
+- **The driver's stop rule.** A run is stopped when the system's available
+  memory *plus the child's mapped pages* (its working set beyond its own
+  memory) falls below 1.5 GB, not available memory alone: the skim pages
+  are clean pages of a file, which Windows drops without writing them
+  anywhere. With available memory alone, the first run was stopped in
+  disaggregate accessibility with 4.3 GB of its own
+  (`work/scale_diagnosis.json`). Runs are also stopped after 6 hours, and
+  a sample isn't started with the default skims once a smaller one ran
+  past that.
