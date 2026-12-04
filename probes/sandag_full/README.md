@@ -342,6 +342,15 @@ number, per step and run):
     process: 7.6 GB). No flipped file built. 1,005,674 trips at the end,
     one fewer than in one process: the runs aren't the same, as 1.x's own
     aren't (finding 30).
+  - **6 processes finished in 1,785 s, 3.1 times faster** than one:
+    disaggregate accessibility's group 283 s, the households' steps 1,229 s
+    (trip_destination 755 s in the slowest process), the main process's
+    steps 272 s. All processes' own memory 23.6 GB at the highest (six
+    workers of about 3.6 GB in disaggregate accessibility, with the main
+    process); counting the skim pages Windows can drop, at least 4.5 GB
+    stayed available. No flipped file built; the same 1,005,674 trips as
+    in 4 processes. From 4 to 6 processes saved 260 s (13%): the
+    households' group 14%, the main process's steps (274 s) not at all.
   - **8 processes were stopped for memory**, 29 s into the run, as the
     eight workers started disaggregate accessibility: their own memory
     together 27.8 GB, 0.8 GB available. Not retried.
