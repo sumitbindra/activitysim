@@ -154,6 +154,60 @@ flight (one per process). If trip_destination speeds up with processes
 more than the steps that use the CPU fully do, the disk's waiting is what
 they saved, and this would bring part of it to one process.
 
+## 5. The laptop's GPU: little to gain here, for now
+
+**Which GPU.** If the only GPU is the graphics built into the CPU, nothing
+here is worth trying. Laptops with this CPU (i7-14650HX) usually also have
+an NVIDIA RTX card with 6 to 8 GB of its own memory (Task Manager,
+Performance, GPU 1); the rest assumes one.
+
+**Where it could be used, and why each is weak here:**
+
+- **Formulas and utilities** (35% of the compute on full MTC,
+  [where_time_goes.md](where_time_goes.md)). The JAX alternative
+  (`utilities: jax`, `interaction_utilities: jax`) would run on the GPU
+  with JAX's CUDA build, without new code. Against it:
+  - JAX's CUDA build runs on Linux only: on the laptop that means WSL2,
+    with the skim files copied to WSL's own disk (reading them from the
+    Windows drive is slow) and WSL's memory limit raised (half the memory by
+    default). CuPy runs on Windows itself, but would need a new backend;
+  - results are close, not exact: as with JAX on the CPU (50,000 MTC
+    households: every choice 1.x's, logsums within 7.2e-7), sums are
+    rounded in another order, so it could only ever be an option;
+  - these cards compute in float64, 1.x's precision, at 1/64 of their
+    float32 speed: no faster than this CPU's 16 cores. Float32 would
+    change choices;
+  - every input crosses the PCIe link, which is slower than the CPU reading
+    its own memory, and formula values are read once and used once, so
+    the copy costs about as much as the work;
+  - multiprocessing already spreads this work over the 16 cores; 8
+    processes would queue for one GPU.
+- **Skims in the GPU's memory.** A lookup copies stored values, so this
+  part would be exact, and the GPU's memory is fast. But the step that
+  waits on the SSD, trip_destination, computes logsums with trip mode
+  choice's 209 skims, nearly all of the 215 the model reads, in 5 periods:
+  it can touch nearly all of the 96 GB of flipped files, and 6 to 8 GB
+  holds under a tenth. With several processes, each would hold its own
+  copy.
+- **The exact pieces** (sampling by binary search, random draws, skim
+  gathers: comparisons, integers and copies come out the same on a GPU):
+  a few percent of the time together, less than copying their inputs.
+- **Zone-by-zone work** (compute_accessibility: 166 s at 250,000
+  households, nearly all CPU, and the same at any number of households):
+  suits a GPU, but sums would round in another order, and it is 1.5% of
+  the run.
+
+**Why it's low on the list.** At 250,000 households the CPU is busy for
+48% of the run (trip_destination: 37%): the time goes to waiting for the
+SSD, and the limit is memory. A GPU helps with neither. The compute it
+could take over is what multiprocessing already spreads over the cores.
+
+**What would change that.** If the 4- and 8-process runs show the steps
+limited by computing rather than by the disk, a short test is cheap: in
+WSL2, the JAX alternative on the GPU against the CPU on the 50,000-household
+MTC steps of [jax_experiment.md](jax_experiment.md), with copying and
+compiling timed apart and the largest logsum difference reported.
+
 ## Smaller candidates noticed
 
 - **A skim file with only the skims the steps read.** Steps declare their
