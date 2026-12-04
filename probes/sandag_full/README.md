@@ -273,6 +273,17 @@ and skims; the parent also records every process's private bytes together.
 python probes/sandag_full/run_scale.py --households 100000 --skims flipped --processes 4
 ```
 
+`--skims flipped_sorted` is `flipped` with trip destination's logsum rows
+in the skim files' order (asim_core's `logsum_order: skim_file`, the same
+results): each piece of rows reads one stretch of one period's flipped
+file, front to back, instead of scattered places in all five. Its runs are
+labelled `<households>_flipped_sorted`; compare trip_destination with the
+`flipped` run of the same sample in the report's per-step table.
+
+```bash
+python probes/sandag_full/run_scale.py --households 25000 --skims flipped_sorted
+```
+
 **On the 32 GB laptop, 3 and 4 December 2026** (`scale_report.md` has every
 number, per step and run):
 

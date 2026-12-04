@@ -31,7 +31,7 @@ nothing is significantly slower.
 | `skim_lookup` | skim values for origin/destination zones | `flat_take`: a one-dimensional gather, positions shared by a step's skims (the default since the skim experiment) | `index_2d` (two-dimensional indexing, the default before) |
 | `sample_columns` | which of the choosers' columns trip destination's sampling copies out to every zone | `spec_reads`: only the columns the sample spec reads, as 1.x's `drop_unused_columns` (the default since the trip destination measurement) | `all_columns`: every column the stops carry (the default before; the same results) |
 | `size_lookup` | size terms for trip destination's sampling rows (every stop × every zone) | `by_position`: each stop's sizes taken whole as its purpose's column of the size table (the default since the trip destination measurement) | `match`: every row's zone and purpose matched, as 1.x's `DataFrameMatrix.get` (the default before; the same results) |
-| `logsum_order` | the order trip destination evaluates its logsum rows in, in pieces of 100,000 rows | `trips`: the trips' order, a trip's rows never split between pieces, as 1.x's chunks | `skim_file`: sorted by time period, then zone pair as the skim files hold them, so a piece reads one stretch of one period's skims; each trip's random draws made first, in 1.x's order (the same logsums) |
+| `logsum_order` | the order trip destination evaluates its logsum rows in, in pieces of 100,000 rows | `trips`: the trips' order, a trip's rows never split between pieces, as 1.x's chunks | `skim_file`: sorted by time period, then zone pair as the skim files hold them, so a piece reads one stretch of one period's skims; each trip's random draws made first, in 1.x's order (the same logsums; see "Trip destination's logsums in the skim files' order" below) |
 | `trip_matrix_table` | how `write_trip_matrices` holds the trips while adding up each matrix | `per_matrix`: only the columns some matrix reads; each matrix's table built from its own columns and the matrix written once made (the default since the trip matrices memory change) | `one_table`: every trip column and preprocessor result in one pandas table, a file's matrices written together, as 1.x (the default before; the same matrices) |
 | `utilities` | formula values and coefficients → utilities | `matmul`: one matrix product, as 1.x | `accumulate`; `jax`: formulas and sum compiled with JAX ([jax_experiment.md](jax_experiment.md)) |
 | `interaction_utilities` | one utility per chooser-alternative row | `sequential`, as 1.x | `jax` (as above) |
@@ -294,3 +294,76 @@ and MTC, MWCOG and ARC as before.
   draw of exactly 0.0, which would pick the first period instead of failing
   (asim_core's code as before would then stop: a departure outside the
   window). The chance is about one in 10^16 per draw.
+
+## Trip destination's logsums in the skim files' order (`logsum_order`)
+
+**What.** Trip destination computes two mode choice logsums (origin to
+sampled zone, sampled zone to the leg's destination) for every sampled
+zone, in pieces of 100,000 rows. Today (`trips`, the reference) the rows go
+in the trips' order, so a piece's zone pairs are scattered over all five
+periods' skims. `skim_file` sorts each leg's rows by time period, then by
+zone pair as the skim files hold them (origin, then destination; TAZs in a
+two-zone model), so a piece reads one stretch of one period's skims, front
+to back. The logsums are the same:
+
+- the logsum preprocessor's random draws (SANDAG: taxi and TNC wait times)
+  are made first, for every trip, in the order the trips' pieces make them:
+  each trip's draws for the first leg, then for the second, from its own
+  stream;
+- the second leg's rows get the first leg's preprocessor results for the
+  same rows, as when both legs are worked out on the same rows (1.x: the
+  same frame).
+
+**Exact.** With `skim_file`, every region matches 1.x as before: MTC 219 of
+219 columns and 40 of 40 output files, ARC 379 and 16, MWCOG 310 and 27,
+SANDAG one-zone 219 and 16, SANDAG two-zone 1,977 and 39 (with the default
+skims and with flipped skims). Tested in `test_against_asim1.py` (MTC's
+trip destination) and `test_seams.py` (the order; preprocessor results put
+back in the rows' order).
+
+**Measured here** (Linux, 15 GB of memory, 4 cores): full MTC, 50,000
+households, trip_destination alone from 1.x's saved state
+(`harness/profile_step.py`), flipped skims (this step's files: 5 periods,
+1.26 GB each), two runs each:
+
+| | Trips' order | Skim files' order |
+|---|---|---|
+| skims read from disk, enough memory to keep them | 50.0, 45.9 s; 4.85 GB read | 48.6, 50.5 s; 4.86 GB read |
+| skims already in memory | 44.1 s | 48.5, 48.7 s |
+| from disk, the process capped at 3 GB (pages read again) | 89.2, 97.8 s; 26.8, 27.4 GB read | 84.8, 85.8 s; 22.1, 21.8 GB read |
+| default skims (not flipped), from disk | 56.7, 55.0 s; 6.04 GB read | 52.6, 53.7 s; 6.04 GB read |
+| own memory, highest | 1.14 GB | 1.47 GB |
+
+With the process capped (a memory cgroup, so its pages of the skim files
+are let go and read again, as when the skims are bigger than memory),
+`probes/logsum_order/breakdown.py` splits the step: the logsums 76.0 s and
+26.7 GB read in the trips' order, 66.8 s and 21.0 GB in the skim files'
+order; sampling 15.4 and 14.3 s, 26 MB read; choosing about 1 s.
+
+**So far:**
+
+- **Here it saves little**: 8% of the step with memory short, 19% fewer
+  bytes read; nothing when the skims stay in memory, where sorting and
+  carrying the first leg's preprocessor results cost about 4.5 s and
+  0.33 GB.
+- **Why little here**: Linux reads 128 KB around each page a lookup asks
+  for, so even scattered lookups read long stretches; full MTC's files are
+  small (1,475 zones); and every purpose, leg and round is a pass of its own
+  (30 purpose-rounds here), each reading its pages again once memory is
+  short.
+- **Where it should matter more**: on the 32 GB Windows laptop with
+  SANDAG's skims (4,947 zones, about 20 GB per period), the same lookups
+  took 48.2 s in the trips' order and 17.4 s in file order (`flip_test.py`,
+  midday). Whether that carries over to the step is the laptop test
+  (`run_scale.py --skims flipped_sorted`, against `--skims flipped`).
+- **Next, if it does**: one pass per round for all purposes (sample every
+  purpose, then all their logsums sorted together, then choose: each
+  trip's draws stay in the same order); copy out only the columns the
+  logsum model reads, to win back the 4.5 s.
+
+```bash
+python asim_core/harness/profile_step.py --engine asim_core --step trip_destination \
+  --example-dir asim_core/work/mtc_full/prototype_mtc_full --asim1-out asim_core/work/mtc_full/asim1_50k_full \
+  --read-skim-cache true --scratch /tmp/td --out td.csv --page-cache cold \
+  --seams '{"skim_access": "flipped", "logsum_order": "skim_file"}'
+```
