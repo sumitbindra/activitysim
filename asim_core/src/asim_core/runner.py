@@ -43,6 +43,11 @@ class StartupCheckError(Exception):
     pass
 
 
+def declared_skims(resolved: dict) -> frozenset[str]:
+    """Every skim the resolved steps declare (``Runner.check``'s result)."""
+    return frozenset(n for needs in resolved.values() for n in needs.get(SKIMS, ()))
+
+
 @dataclass
 class RunReport:
     plan: list[tuple[str, str]]
@@ -67,6 +72,7 @@ class Runner:
         step_engines: dict[str, Engine] | None = None,
         skims=None,
         output_dir: str | Path | None = None,
+        declared_skims: frozenset[str] | None = None,
     ):
         """
         ``engine`` picks the implementation of each swappable piece for all
@@ -74,9 +80,12 @@ class Runner:
         overrides it for individual steps. ``skims`` is a ``SkimStore`` for
         components that declare skims. Steps write their files (output
         tables, trip matrices, ...) to ``output_dir`` (default:
-        ``<out_dir>/output``).
+        ``<out_dir>/output``). ``declared_skims``: the skims the whole run
+        declares, when these steps are part of a bigger run (a multiprocess
+        group); default: the skims these steps declare.
         """
         self.skims = skims
+        self.declared_skims = declared_skims
         self.components = {c.name: c for c in components}
         self.out_dir = Path(out_dir)
         self.output_dir = Path(output_dir) if output_dir else self.out_dir / "output"
@@ -167,7 +176,7 @@ class Runner:
         plan = self.plan(steps)
         resolved = self.check(plan, store)
         if self.skims is not None:  # every skim this run's steps declare
-            self.skims.declared = frozenset(n for needs in resolved.values() for n in needs.get(SKIMS, ()))
+            self.skims.declared = self._declared(resolved)
         profiler = profiler or Profiler()
         report = RunReport(plan=plan, profiler=profiler)
         # table -> column -> IDs of the rows asim_core computed (a later
@@ -188,7 +197,7 @@ class Runner:
                 # them (e.g. write_tables writes every column there is)
                 resolved.update(self.check(plan[i + 1:], store))
                 if self.skims is not None:
-                    self.skims.declared = frozenset(n for needs in resolved.values() for n in needs.get(SKIMS, ()))
+                    self.skims.declared = self._declared(resolved)
             skims = tuple(sorted(self._skims_read)) if mode == COMPUTED else ()
             if reloaded:
                 written = list(store.tables) + [t for t in written if t not in store.tables]
@@ -210,6 +219,11 @@ class Runner:
         (self.out_dir / "run_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         profiler.write_csv(self.out_dir / "profile.csv")
         return report
+
+    def _declared(self, resolved: dict) -> frozenset[str]:
+        if self.declared_skims is not None:
+            return self.declared_skims
+        return declared_skims(resolved)
 
     def _run_component(self, step, store: Store, needs, computed_cols, warnings=None) -> list[str]:
         comp = self.components[step]

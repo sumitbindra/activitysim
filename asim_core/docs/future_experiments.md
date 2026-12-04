@@ -190,7 +190,10 @@ much today's way cost from disk.
   pushed the file out of memory.
 
 - **Multiprocessing: done** ([multiprocess.md](multiprocess.md)): as 1.x,
-  from its settings, every output file 1.x's in as many processes. Next
-  there: the output steps in parallel (each trip matrix file; they are a
-  third of a 4-process full MTC run), shadow pricing across processes, and
-  a check on Windows.
+  from its settings, every output file 1.x's in as many processes; two-zone
+  SANDAG too, with disaggregate accessibility in processes. Next there: the
+  output steps in parallel (each trip matrix file; they are a third of a
+  4-process full MTC run), shadow pricing across processes, accessibility
+  (split by zone) in processes, and faster worker start-up (each SANDAG
+  worker rebuilds its 43 steps from the configs, 10 to 15 s on a 4-CPU
+  machine: e.g. build once and hand the workers the parsed specs).

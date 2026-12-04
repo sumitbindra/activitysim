@@ -7,14 +7,17 @@ work unchanged. Each ``multiprocess_steps`` entry is a group of steps:
 
 * a group without ``slice`` runs in the main process (1.x's
   ``mp_initialize``, ``mp_summarize``);
-* a group sliced by households runs in ``num_processes`` worker processes.
-  As 1.x: process k gets every ``num_processes``-th household starting at
-  the k-th, in table order; each other table follows if its index, or one of
-  its columns, is the index of a table already split (persons by
-  ``household_id``, tours by ``household_id``, ...); tables that don't (land
-  use, accessibility) go whole to every process. Afterwards the split tables
-  are put back together in process order, and the others are taken from
-  process 0, so the tables come out in 1.x's order;
+* a group sliced by households (1.x's ``mp_households``), or by the proto
+  population (``mp_disaggregate_accessibility``: proto households, persons
+  and tours), runs in ``num_processes`` worker processes. As 1.x: process k
+  gets every ``num_processes``-th household starting at the k-th, in table
+  order; each other table follows if its index, or one of its columns, is
+  the index of a table already split (persons by ``household_id``, tours by
+  ``household_id``, ...); tables that don't (land use, accessibility) go
+  whole to every process. Afterwards the split tables, and the tables the
+  steps made that follow them, are put back together in process order, and
+  the others are taken from process 0, so the tables come out in 1.x's
+  order;
 * a group sliced by another table (1.x's ``mp_accessibility``, by zone) runs
   once in the main process: its values don't depend on the split. Its rows
   are then put in the order 1.x's split leaves them.
@@ -29,7 +32,12 @@ Windows starts them): each rebuilds the steps from the configs
 operating system keeps one copy for all processes), reads its tables from
 Parquet files the main process wrote and writes its tables back the same
 way. Nothing relies on memory inherited from the main process, so a run
-behaves the same on Windows, Linux and macOS.
+behaves the same on Windows, Linux and macOS. A two-zone model's workers
+read its MAZ lookups and MAZ-to-MAZ tables as the main process does
+(``skims.open_skims``). Every process keeps the skims the whole model
+declares (``whole_model_skims``), so with ``skim_access: flipped`` they all
+read the flipped files a run in one process would; the main process builds
+any missing before workers start (``prepare_skims``).
 
 Every row's random numbers come from its own stream, seeded by its ID, so a
 household's results don't depend on which process ran it, or with which
@@ -63,7 +71,7 @@ class ModelFiles:
 
     configs: tuple[str, ...]
     data_dirs: tuple[str, ...]
-    skims: str | None = None  # the skim cache folder
+    skims: str | None = None  # the skim cache folder (a two-zone model's TAZ skims)
     seams: tuple[tuple[str, str], ...] = ()
     base_seed: int = 0
     households_sample_size: int | None = None
@@ -218,24 +226,26 @@ def coalesce(parts: list[Store], rules_after: dict[str, tuple | None]) -> Store:
 # --- the worker ------------------------------------------------------------------------
 
 
-def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: str, names: list[str]):
-    """One process: rebuild the steps, read its tables, run the steps, write its tables."""
+def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: str, names: list[str],
+            declared: frozenset[str] | None = None):
+    """One process: rebuild the steps, read its tables, run the steps, write its tables. ``declared``: the
+    skims the whole model declares (so the flipped files are the main process's)."""
     t0 = time.perf_counter()
     from .model import build_steps
     from .runner import Runner
     from .seams import Engine
-    from .skims import SkimStore
+    from .skims import open_skims
 
     components = {c.name: c for c in build_steps(model.configs, model.data_dirs, model.households_sample_size,
                                                  only=set(steps))}
     missing = [s for s in steps if s not in components]
     if missing:
         raise ValueError(f"process {k}: steps asim_core can't run for these configs: {missing}")
-    skims = SkimStore(model.skims) if model.skims else None
+    skims = open_skims(model.skims, model.configs, model.data_dirs) if model.skims else None  # as the main's
     store = read_tables(Path(in_dir), names)
     profiler = Profiler(split_memory=True)
     runner = Runner([components[s] for s in steps], Path(out_dir) / "run", base_seed=model.base_seed,
-                    skims=skims, engine=Engine(dict(model.seams)), save_outputs=False)
+                    skims=skims, engine=Engine(dict(model.seams)), save_outputs=False, declared_skims=declared)
     runner.run(steps, store, profiler, start_note=f"process {k}")
     written = write_tables(store, Path(out_dir) / "tables")
     return {"tables": written, "history": runner.history, "profile": profiler.records,
@@ -243,7 +253,8 @@ def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: s
 
 
 def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_dir: Path,
-                           threads_per_process: int | None = None) -> tuple[Store, GroupResult]:
+                           threads_per_process: int | None = None,
+                           declared: frozenset[str] | None = None) -> tuple[Store, GroupResult]:
     """
     Split the store by 1.x's rules, run the group's steps in worker processes,
     and put the tables back together. Workers keep the main process's thread
@@ -270,7 +281,7 @@ def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_d
     try:
         with ProcessPoolExecutor(max_workers=n, mp_context=ctx) as pool:
             futures = [pool.submit(_worker, k, model, group.steps, str(in_dirs[k]),
-                                   str(work_dir / group.name / f"process_{k}"), names) for k in range(n)]
+                                   str(work_dir / group.name / f"process_{k}"), names, declared) for k in range(n)]
             results = [f.result() for f in futures]
     finally:
         for v, old in saved.items():
@@ -306,6 +317,36 @@ def reorder_as_split(store: Store, group: Group) -> Store:
     return out
 
 
+# groups sliced by these tables run in worker processes (1.x's mp_households, mp_disaggregate_accessibility);
+# groups sliced by others (1.x's mp_accessibility, by zone) run once in the main process
+IN_PROCESSES = ("households", "proto_households")
+
+
+def whole_model_skims(groups: Sequence[Group], components: dict, store: Store, skims, out_dir: Path):
+    """The skims the whole model's steps declare, as a run in one process works them out (None without
+    skims): every group, and every worker process, keeps the same ones, so the files a skim access
+    alternative builds from them (flipped files) are the same as in one process."""
+    from .runner import Runner, declared_skims
+
+    if skims is None:
+        return None
+    steps = [s for g in groups for s in g.steps]
+    runner = Runner([components[s] for s in steps], out_dir / "run", skims=skims)
+    return declared_skims(runner.check(runner.plan(steps), store))
+
+
+def prepare_skims(skims, engine, declared) -> None:
+    """What the skim access alternative builds when first needed (flipped files), built here, once,
+    before worker processes start: so they don't each build the same files at the same time."""
+    if skims is None or engine is None:
+        return
+    skims.declared = declared
+    access = engine.skim_access(skims, declared or ())
+    prepare = getattr(access, "prepare", None)
+    if prepare is not None:
+        prepare()
+
+
 def group_record(name: str, store: Store) -> StepRecord:
     """The checkpoint 1.x adds after putting a group's tables back together: every table, re-saved."""
     return StepRecord(name, datetime.now(), {t: list(store[t].column_names) for t in store.tables})
@@ -313,35 +354,50 @@ def group_record(name: str, store: Store) -> StepRecord:
 
 def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, store: Store, out_dir: Path,
                   skims=None, engine=None, profiler: Profiler | None = None,
-                  threads_per_process: int | None = None) -> tuple[Store, list[StepRecord], list[dict]]:
+                  threads_per_process: int | None = None, save_outputs: bool = True,
+                  on_group=None) -> tuple[Store, list[StepRecord], list[dict]]:
     """
     Run a model's groups in order, as 1.x's multiprocess run does; returns
     the final store, the checkpoints (as 1.x names them in multiprocess runs:
     ``init`` first, the steps of a group run in the main process by step, a
     group run in processes, or split by zones, by its name) and, per group,
-    where it ran and how long it took.
+    where it ran, how long it took and, in processes, each process's steps.
+    ``save_outputs``: the main process's steps save the columns they write
+    (``Runner``); ``on_group(group, timing)``: called as each group starts
+    (timing None) and ends.
     """
     from .runner import Runner
 
     profiler = profiler or Profiler(split_memory=True)
     history: list[StepRecord] = [StepRecord("init", datetime.now(), {})]  # 1.x's first multiprocess checkpoint
     timings = []
+    declared = whole_model_skims(groups, components, store, skims, out_dir)
+    prepared = False
     for g in groups:
+        if on_group is not None:
+            on_group(g, None)
         t0 = time.perf_counter()
         own_peaks: list = []
         runner = Runner([components[s] for s in g.steps], out_dir / "run", base_seed=model.base_seed,
-                        skims=skims, engine=engine)
+                        skims=skims, engine=engine, declared_skims=declared, save_outputs=save_outputs)
+        process_steps: list = []
         if not g.sliced:  # in the main process, step by step
             # 1.x runs each group in a fresh process that reloads every table: the first checkpoint of
             # any group but the first saves them all again
             runner.run(g.steps, store, profiler, start_note=g.name, history=history, reloaded=bool(store.tables))
             history = runner.history + [StepRecord(g.name, datetime.now(), {})]
             where, per_process = "main process", []
-        elif g.slice_tables[0] == "households" and g.num_processes > 1:  # in worker processes
-            store, res = run_group_in_processes(g, model, store, out_dir / "processes", threads_per_process)
+        elif g.slice_tables[0] in IN_PROCESSES and g.num_processes > 1:  # in worker processes
+            if not prepared:
+                prepare_skims(skims, engine, declared)
+                prepared = True
+            store, res = run_group_in_processes(g, model, store, out_dir / "processes", threads_per_process,
+                                                declared)
             history = history + [group_record(g.name, store)]
             where, per_process = f"{g.num_processes} processes", res.process_wall_s
             own_peaks = [max((r.anon_peak_mb or 0.0) for r in prof) if prof else None for prof in res.profiles]
+            process_steps = [[{"step": r.step, "wall_s": r.wall_s, "cpu_s": r.cpu_s, "own_peak_mb": r.anon_peak_mb,
+                               "peak_mb": r.peak_mb} for r in prof] for prof in res.profiles]
         else:  # split by zones, or one process: once here, the rows put in the split's order (none for one)
             runner.run(g.steps, store, profiler, start_note=g.name, history=history)
             store = reorder_as_split(store, g)
@@ -349,5 +405,7 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
             where, per_process = "main process (rows in the split's order)", []
         timings.append({"group": g.name, "first_step": g.steps[0], "last_step": g.steps[-1], "where": where,
                         "wall_s": time.perf_counter() - t0, "process_wall_s": per_process,
-                        "process_own_peak_mb": own_peaks})
+                        "process_own_peak_mb": own_peaks, "process_steps": process_steps})
+        if on_group is not None:
+            on_group(g, timings[-1])
     return store, history, timings

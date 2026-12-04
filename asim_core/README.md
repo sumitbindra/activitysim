@@ -293,7 +293,8 @@ peak-memory measurement on macOS. The loader names any unsupported setting
 it finds instead of running a partial model.
 
 Multiprocessing works as 1.x's, from the same settings: every output file
-1.x's in as many processes; full MTC at 50,000 households 2.2 to 2.3 times
-faster in 4 processes on this 4-CPU machine ([docs/multiprocess.md](docs/multiprocess.md)).
-It is built for Windows (worker processes started fresh, as Windows must),
-not yet checked there.
+1.x's in as many processes (MTC, SANDAG one-zone, and SANDAG two-zone with
+its disaggregate accessibility in processes); full MTC at 50,000 households
+2.2 to 2.3 times faster in 4 processes on this 4-CPU machine
+([docs/multiprocess.md](docs/multiprocess.md)). It is built for Windows
+(worker processes started fresh, as Windows must) and checked there.

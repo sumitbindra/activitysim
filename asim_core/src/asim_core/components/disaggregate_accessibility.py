@@ -611,6 +611,8 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
             keep = [c for c in with_logsums.columns if c not in set(persons_merged.columns)]
             logsums[TOUR_MODEL] = persons_merged.merge(with_logsums[keep], on=PERSON_ID)
         tables = combine_accessibility(logsums, persons_merged)
+        for t, df in tables.items():  # 1.x adds them all, then annotates: the tables' order in the store
+            ctx.create_table(Table.from_pandas(t, df))
         for a in post:  # 1.x: in order, each on the table as the ones before left it
             df = tables[a.table]
             ctx.create_table(Table.from_pandas(a.table, df))

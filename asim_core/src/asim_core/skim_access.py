@@ -242,6 +242,14 @@ class FlippedSkims:
         self._forget = forget
         self.blocks_read = 0  # (for measuring)
 
+    def prepare(self) -> None:
+        """Open the flipped files now, building any not built yet (as the first lookup would): the main
+        process does this before worker processes start, so they don't each build them."""
+        if self._groups is None:
+            from .skim_flipped import flipped_groups
+
+            self._groups = flipped_groups(self._store)
+
     def values_at(self, name: str, pairs) -> np.ndarray | None:
         group = self._group_of(name)
         if self._declared.get(group, 0) < self.MIN_DECLARED:
@@ -249,10 +257,7 @@ class FlippedSkims:
         zones = self._store.shape[1]
         if len(pairs) > self.DENSE_SHARE * zones * zones:
             return None
-        if self._groups is None:
-            from .skim_flipped import flipped_groups
-
-            self._groups = flipped_groups(self._store)
+        self.prepare()
         flipped = self._groups.get(group)
         if flipped is None or name not in flipped.col:
             return None

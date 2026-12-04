@@ -87,6 +87,12 @@ class TwoZoneSkims:
         view._taz_pairs = weakref.WeakKeyDictionary()
         return view
 
+    def prepare(self) -> None:
+        """Files the TAZ skim access builds when first needed, built now (``FlippedSkims.prepare``)."""
+        prepare = getattr(self._taz_access, "prepare", None)
+        if prepare is not None:
+            prepare()
+
     # --- what the runner and steps ask of a skim store ---------------------------
 
     def __contains__(self, name: str) -> bool:
