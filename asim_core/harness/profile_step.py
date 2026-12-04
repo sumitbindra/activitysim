@@ -13,9 +13,11 @@ get skims ready is recorded separately, as ``skims_ready_s``); the step
 itself, including saving its results, is timed.
 
 For asim_core, ``--page-cache`` puts the skim file in a known state in the
-operating system's page cache before the step (``cold``: dropped, ``warm``:
-read once; see page_cache.py), and the share of it there when the step starts
-is recorded (``skims_resident_share``).
+operating system's page cache before the step (``cold``: dropped, with the
+flipped skim files if any; ``warm``: read once; see page_cache.py), and the
+share of it there when the step starts is recorded (``skims_resident_share``).
+On Linux, what the step had read from storage is recorded too
+(``disk_read_mb``).
 
 Memory: ``peak_mb`` and ``step_extra_mb`` count everything the process holds,
 including pages of memory-mapped skims it has read. ``own_extra_mb`` counts
@@ -188,8 +190,27 @@ def profile_asim_core(step, prev, example, configs, pipeline, scratch, profiler,
         import page_cache as pc
 
         resident = pc.set_state(skims.path / "skims.npy", page_cache)
+        if page_cache == "cold":  # the flipped skim files too (skim_access: flipped), if any were built
+            for f in sorted((skims.path / "flipped").glob("*.npy")):
+                pc.evict(f)
+    read_before = _disk_read_bytes()
     Runner([comps[step]], scratch, engine=Engine(seams), skims=skims).run([step], store, profiler)
-    return skims_ready_s, resident
+    read = _disk_read_bytes()
+    read_mb = (read - read_before) / 2**20 if read is not None and read_before is not None else np.nan
+    return skims_ready_s, resident, read_mb
+
+
+def _disk_read_bytes() -> int | None:
+    """Bytes this process has had read from storage so far (Linux; None elsewhere): reading files,
+    and pages of memory-mapped files faulted in, read-ahead included."""
+    try:
+        with open("/proc/self/io") as f:
+            for line in f:
+                if line.startswith("read_bytes:"):
+                    return int(line.split()[1])
+    except OSError:
+        return None
+    return None
 
 
 def _jax_compile_s():
@@ -237,11 +258,11 @@ def main(argv=None) -> int:
     if args.engine == "asim1":
         skims_ready_s = profile_asim1(args.step, prev, example, configs, st.path, scratch, profiler, rsc,
                                       args.patch)
-        resident = np.nan
+        resident = read_mb = np.nan
     else:
         import json
 
-        skims_ready_s, resident = profile_asim_core(args.step, prev, example, configs, st.path, scratch,
+        skims_ready_s, resident, read_mb = profile_asim_core(args.step, prev, example, configs, st.path, scratch,
                                                     profiler, json.loads(args.seams), rsc, args.page_cache)
 
     rec = [r for r in profiler.records if r.step == args.step][-1]
@@ -256,6 +277,8 @@ def main(argv=None) -> int:
            "own_extra_mb": (None if rec.anon_peak_mb is None
                             else max(rec.anon_peak_mb - rec.anon_before_mb, 0.0)),
            "file_peak_mb": rec.file_peak_mb,
+           # read from storage during the step (Linux; asim_core only)
+           "disk_read_mb": f"{read_mb:.1f}",
            # time JAX spent compiling during the step (part of wall_s), if it was used
            "jax_compile_s": _jax_compile_s()}
     # append in the file's own columns (files written before a column was added keep their shape)
