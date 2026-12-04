@@ -331,6 +331,20 @@ number, per step and run):
   saved as `work/scale_runs/<run>.failed_trips.csv`. In that table,
   trip_destination's output, the trips after the first failed one start
   at origin -1, where 1.x gives them the failed trip's origin; to check.
+- **In several processes** (SANDAG's own multiprocess groups,
+  `--processes N`, 100,000 households, flipped skims, 4 December 2026):
+  - **4 processes finished in 2,045 s of steps, 2.7 times faster** than
+    one process (5,463 s). Disaggregate accessibility's group 349 s
+    (1,017 s in one), the households' steps 1,421 s (trip_destination
+    859 s in the slowest process, 2,596 s in one), the main process's
+    steps 274 s. All processes' own memory 17.7 GB at the highest (the
+    four workers in disaggregate accessibility, about 4 GB each; one
+    process: 7.6 GB). No flipped file built. 1,005,674 trips at the end,
+    one fewer than in one process: the runs aren't the same, as 1.x's own
+    aren't (finding 30).
+  - **8 processes were stopped for memory**, 29 s into the run, as the
+    eight workers started disaggregate accessibility: their own memory
+    together 27.8 GB, 0.8 GB available. Not retried.
 - **Up to 250,000 households memory doesn't limit this laptop; with the
   default skims, time does.** The default skims fill the working set
   with skim pages (20 to 24 GB; Windows drops them as needed), and steps
