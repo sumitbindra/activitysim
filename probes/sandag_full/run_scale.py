@@ -237,20 +237,28 @@ def parent(args) -> int:
     label = f"{args.households or 'all'}_{args.skims}"
     runs = work / "scale_runs"
     run_dir = runs / label
-    if run_dir.exists():
-        shutil.rmtree(run_dir)
-    run_dir.mkdir(parents=True)
     events = runs / f"{label}.events.jsonl"
-    events.unlink(missing_ok=True)
+    if not args.recover:
+        if run_dir.exists():
+            shutil.rmtree(run_dir)
+        run_dir.mkdir(parents=True)
+        events.unlink(missing_ok=True)
     log = runs / f"{label}.log"
 
     results = load_results()
     proj = project(results, args.households, args.skims)
+    slower = [r for r in results if r["skims"] == args.skims and r["status"].startswith("stopped: over")
+              and hh(r["households"]) < hh(args.households)]
+    if slower and not args.force and not args.recover:  # a smaller sample already ran past the time limit
+        print(f"{label}: not started: {hh(slower[0]['households']):,} households with {args.skims} skims "
+              f"already {slower[0]['status']}")
+        return 6
     if proj:
         print(f"projection from {proj['from']} ({proj['skims']}): process peak "
               f"{proj['process_peak_mb'] / 1024:.1f} GB, own {proj['own_peak_mb'] / 1024:.1f} GB, "
               f"steps {proj['steps_s'] / 3600:.2f} h")
-        if (proj["process_peak_mb"] > args.max_projected_gb * 1024 or proj["steps_s"] > args.max_projected_h * 3600) \
+        # own memory: the process's working set also holds skim pages, which fill whatever memory is free
+        if (proj["own_peak_mb"] > args.max_projected_gb * 1024 or proj["steps_s"] > args.max_projected_h * 3600) \
                 and not args.force:
             print("over the limits: not started (--force to run anyway)")
             return 6
@@ -259,78 +267,98 @@ def parent(args) -> int:
     print(f"{time.strftime('%H:%M:%S')} {label}: start; plugged in: {None if battery is None else battery.power_plugged}; "
           f"{disk_free:.1f} GB free on the work drive; {psutil.virtual_memory().available / GB:.1f} GB available")
 
-    cmd = [sys.executable, str(Path(__file__).resolve()), "--child", "--households", str(args.households),
-           "--skims", args.skims, "--example-dir", args.example_dir, "--data", args.data, "--work", str(work),
-           "--run-dir", str(run_dir), "--events", str(events), "--stack-every", str(args.stack_every)]
-    keep_awake(True)
-    started = time.strftime("%Y-%m-%d %H:%M:%S")
-    t0 = time.perf_counter()
-    lowest = psutil.virtual_memory().available
-    lowest_reclaimable = lowest
-    killed = False
-    seen = 0
-    with open(log, "w", encoding="utf-8") as logf:
-        proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=str(REPO))
-        child_proc = psutil.Process(proc.pid)
-        trace = []  # the child's memory every few seconds: working set, private bytes, system available
-        last_trace = 0.0
-        try:
-            while proc.poll() is None:
-                time.sleep(0.25)
-                avail = psutil.virtual_memory().available
-                lowest = min(lowest, avail)
-                now = time.perf_counter() - t0
-                # The child's mapped skim pages (its working set beyond its own memory) are clean pages of a
-                # file: Windows drops them when memory is short, without writing them to the page file. So
-                # they count as available here; the child is stopped only when its own memory (and the other
-                # processes') would make Windows page out. A lower bound: own memory counts paged-out parts.
-                try:  # the child and its own children (a venv's python.exe is a launcher for the real one)
-                    procs = [child_proc] + child_proc.children(recursive=True)
-                    mis = [q.memory_info() for q in procs]
-                    ws = sum(m.rss for m in mis)
-                    own_now = sum(getattr(m, "private", m.rss) for m in mis)
-                except psutil.Error:
-                    ws = own_now = 0
-                mapped = max(0, ws - own_now)
-                reclaimable = avail + mapped
-                lowest_reclaimable = min(lowest_reclaimable, reclaimable)
-                if now - last_trace >= args.trace_s or reclaimable < args.min_available_gb * GB:
-                    sample = {"s": round(now, 1), "working_set_mb": round(ws / MB), "own_mb": round(own_now / MB),
-                              "available_mb": round(avail / MB), "with_skim_pages_mb": round(reclaimable / MB)}
-                    trace.append(sample)
-                    if args.verbose_trace:
-                        print(f"    {sample}", flush=True)
-                    last_trace = now
-                if reclaimable < args.min_available_gb * GB:
-                    killed = True
-                    for c in psutil.Process(proc.pid).children(recursive=True):
-                        c.kill()
-                    proc.kill()
-                    proc.wait()
-                    break
-                evs = read_events(events)
-                for e in evs[seen:]:  # a line per step as it goes
-                    if e["kind"] == "step":
-                        print(f"  {e['t']} {e['step']}: {e['wall_s']:.1f} s, own {e['own_peak_mb'] or 0:,.0f} MB, "
-                              f"process {e['process_peak_mb'] or 0:,.0f} MB, lowest available "
-                              f"{e['min_available_mb'] / 1024:.1f} GB", flush=True)
-                    elif e["kind"] == "ready":
-                        print(f"  {e['t']} ready: skims {e['skims_s']:.1f} s, steps built {e['build_s']:.1f} s; "
-                              f"{e['mazs']:,} MAZs, {e['tazs']:,} TAZs, {e['steps']} steps", flush=True)
-                    elif e["kind"] == "error":
-                        print(f"  {e['t']} error: {e['error']}", flush=True)
-                seen = len(evs)
-        finally:
-            keep_awake(False)
+    if args.recover:  # the watching parent was lost: record the run from the child's events
+        class proc:  # noqa: N801
+            returncode = 0
+        started, t0, killed, trace = "(recovered)", time.perf_counter(), False, []
+        timed_out = False
+        lowest = lowest_reclaimable = float("nan")
+    else:
+        cmd = [sys.executable, str(Path(__file__).resolve()), "--child", "--households", str(args.households),
+               "--skims", args.skims, "--example-dir", args.example_dir, "--data", args.data, "--work", str(work),
+               "--run-dir", str(run_dir), "--events", str(events), "--stack-every", str(args.stack_every)]
+        keep_awake(True)
+        started = time.strftime("%Y-%m-%d %H:%M:%S")
+        t0 = time.perf_counter()
+        lowest = psutil.virtual_memory().available
+        lowest_reclaimable = lowest
+        killed = False
+        timed_out = False
+        seen = 0
+        with open(log, "w", encoding="utf-8") as logf:
+            proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=str(REPO))
+            child_proc = psutil.Process(proc.pid)
+            trace = []  # the child's memory every few seconds: working set, private bytes, system available
+            last_trace = 0.0
+            try:
+                while proc.poll() is None:
+                    time.sleep(0.25)
+                    avail = psutil.virtual_memory().available
+                    lowest = min(lowest, avail)
+                    now = time.perf_counter() - t0
+                    # The child's mapped skim pages (its working set beyond its own memory) are clean pages of a
+                    # file: Windows drops them when memory is short, without writing them to the page file. So
+                    # they count as available here; the child is stopped only when its own memory (and the other
+                    # processes') would make Windows page out. A lower bound: own memory counts paged-out parts.
+                    try:  # the child and its own children (a venv's python.exe is a launcher for the real one)
+                        procs = [child_proc] + child_proc.children(recursive=True)
+                        mis = [q.memory_info() for q in procs]
+                        ws = sum(m.rss for m in mis)
+                        own_now = sum(getattr(m, "private", m.rss) for m in mis)
+                    except psutil.Error:
+                        ws = own_now = 0
+                    mapped = max(0, ws - own_now)
+                    reclaimable = avail + mapped
+                    lowest_reclaimable = min(lowest_reclaimable, reclaimable)
+                    if now - last_trace >= args.trace_s or reclaimable < args.min_available_gb * GB:
+                        sample = {"s": round(now, 1), "working_set_mb": round(ws / MB), "own_mb": round(own_now / MB),
+                                  "available_mb": round(avail / MB), "with_skim_pages_mb": round(reclaimable / MB)}
+                        trace.append(sample)
+                        if args.verbose_trace:
+                            print(f"    {sample}", flush=True)
+                        last_trace = now
+                    if now > args.max_hours * 3600:  # never past the time limit unasked
+                        timed_out = True
+                        for c in psutil.Process(proc.pid).children(recursive=True):
+                            c.kill()
+                        proc.kill()
+                        proc.wait()
+                        break
+                    if reclaimable < args.min_available_gb * GB:
+                        killed = True
+                        for c in psutil.Process(proc.pid).children(recursive=True):
+                            c.kill()
+                        proc.kill()
+                        proc.wait()
+                        break
+                    evs = read_events(events)
+                    for e in evs[seen:]:  # a line per step as it goes
+                        if e["kind"] == "step":
+                            print(f"  {e['t']} {e['step']}: {e['wall_s']:.1f} s, own {e['own_peak_mb'] or 0:,.0f} MB, "
+                                  f"process {e['process_peak_mb'] or 0:,.0f} MB, lowest available "
+                                  f"{e['min_available_mb'] / 1024:.1f} GB", flush=True)
+                        elif e["kind"] == "ready":
+                            print(f"  {e['t']} ready: skims {e['skims_s']:.1f} s, steps built {e['build_s']:.1f} s; "
+                                  f"{e['mazs']:,} MAZs, {e['tazs']:,} TAZs, {e['steps']} steps", flush=True)
+                        elif e["kind"] == "error":
+                            print(f"  {e['t']} error: {e['error']}", flush=True)
+                    seen = len(evs)
+            finally:
+                keep_awake(False)
     elapsed = time.perf_counter() - t0
     evs = read_events(events)
+    if args.recover and evs:  # elapsed from the events' clock times
+        h0, h1 = (time.strptime(evs[i]["t"], "%H:%M:%S") for i in (0, -1))
+        elapsed = ((h1.tm_hour - h0.tm_hour) * 3600 + (h1.tm_min - h0.tm_min) * 60 + h1.tm_sec - h0.tm_sec) % 86400
     step_rows = [e for e in evs if e["kind"] == "step"]
     started_steps = [e["step"] for e in evs if e["kind"] == "start"]
     ready = next((e for e in evs if e["kind"] == "ready"), {})
     done = next((e for e in evs if e["kind"] == "done"), None)
     error = next((e for e in evs if e["kind"] == "error"), None)
     last = started_steps[-1] if started_steps else None
-    if killed:
+    if timed_out:
+        status = f"stopped: over {args.max_hours:g} h in {last}"
+    elif killed:
         status = f"stopped: out of memory in {last}"
     elif done is not None and proc.returncode == 0:
         status = "finished"
@@ -360,16 +388,18 @@ def parent(args) -> int:
         "steps_done": len(step_rows),
         "own_peak_mb": own.get("own_peak_mb"), "own_peak_step": own.get("step"),
         "process_peak_mb": procpk.get("process_peak_mb"), "process_peak_step": procpk.get("step"),
-        "min_available_mb": min([low.get("min_available_mb", lowest / MB), lowest / MB]),
+        "min_available_mb": min(x for x in (low.get("min_available_mb"), lowest / MB) if x is not None and x == x),
         "min_available_step": low.get("step"),
-        "min_available_with_skim_pages_mb": lowest_reclaimable / MB,
+        "min_available_with_skim_pages_mb": None if args.recover else lowest_reclaimable / MB,
         "rows": (done or {}).get("rows"), "declared_skims": (done or {}).get("declared_skims"),
         "flipped_built": (done or {}).get("flipped_built"), "flipped_gb": (done or {}).get("flipped_gb"),
         "output_mb": sum(outputs.values()), "outputs": outputs,
         "error": None if error is None else error.get("error"),
         "traceback": None if error is None else error.get("traceback"),
         "projection": proj, "steps": step_rows, "memory_trace": trace,
-        "at_stop": trace[-1] if killed and trace else None, "note": args.note,
+        "at_stop": trace[-1] if killed and trace else None,
+        "note": (args.note or "") + (" recorded from the child's events: its watching parent was lost (no memory trace)"
+                                     "" if args.recover else "") or None,
         "disk_free_gb_before": round(disk_free, 1),
     }
     if error and error.get("traceback"):
@@ -401,36 +431,127 @@ def md(rows, header):
 
 def write_report(results=None):
     results = results if results is not None else load_results()
-    lines = ["# SANDAG at full scale: the whole model in one asim_core process", "",
-             "Written by `run_scale.py`; the numbers are in `scale_results.json`. One process, one thread; "
-             "SANDAG's settings with shadow pricing off and the sample size changed. Steps' time is the sum of "
-             "the steps' wall times (the skims opened and the steps built before them are not in it). Own "
-             "memory: the process's private bytes; process: its working set, which includes the skim file's "
-             "pages it has mapped. Available: the system's lowest during the run.", ""]
+    L = ["# SANDAG at full scale: the whole model in one asim_core process", "",
+         "Written by `run_scale.py`; every number is in `scale_results.json`. SANDAG's ABM3 example (commit "
+         "68b23d4) on its full-scale data: 4,947 TAZs, 24,333 MAZs, 1,276,883 households. One process, one "
+         "thread; SANDAG's settings with shadow pricing off and the sample size changed. Skims: asim_core's "
+         "skim file (172 GB, memory-mapped), read the default way or flipped (`skim_access: flipped`).", "",
+         "- **Steps' time**: the sum of the 52 steps' wall times (opening the skims, 5 s, and building the steps, "
+         "about 10 s, are not in it).",
+         "- **Own memory**: the process's private bytes. **Process**: its working set, which also holds the "
+         "skim file's pages it has mapped; those fill whatever memory is free, so the process peak says more "
+         "about the laptop's memory than about the model.",
+         "- **Lowest available**: the system's, during the run. A run is stopped when the available memory plus "
+         "the process's mapped skim pages (clean pages Windows can drop) falls below 1.5 GB.", ""]
     rows = []
     for r in results:
         rows.append([f"{hh(r['households']):,}" + (" (all)" if r["households"] == 0 else ""), r["skims"],
                      r["status"], fmt(r["steps_s"]), f"{fmt(r['own_peak_mb'])} ({r['own_peak_step']})",
                      f"{fmt(r['process_peak_mb'])} ({r['process_peak_step']})",
                      fmt((r["min_available_mb"] or 0) / 1024, 1)])
-    lines += [md(rows, ["households", "skims", "result", "steps' time, s", "own peak MB (step)",
-                        "process peak MB (step)", "lowest available GB"]), ""]
+    L += [md(rows, ["households", "skims", "result", "steps' time, s", "own peak MB (step)",
+                    "process peak MB (step)", "lowest available GB"]), ""]
+
+    def step_of(r, name):
+        return next((e for e in r["steps"] if e["step"] == name), None)
+
+    # the two accessibility steps at every rung
+    rows = []
+    for r in results:
+        a, d = step_of(r, "compute_accessibility"), step_of(r, "compute_disaggregate_accessibility")
+        rows.append([f"{hh(r['households']):,}", r["skims"],
+                     fmt(d and d["wall_s"]), fmt(d and d["own_peak_mb"]),
+                     fmt(a and a["wall_s"], 1), fmt(a and a["own_peak_mb"])])
+    L += ["## The accessibility steps", "",
+          "Both are fixed costs: disaggregate accessibility's 5,000 sampled origins and compute_accessibility's "
+          "24,333 x 24,333 MAZ pairs (in batches of about a million pairs) don't depend on the sample.", "",
+          md(rows, ["households", "skims", "disaggregate accessibility s", "its own peak MB",
+                    "compute_accessibility s", "its own peak MB"]), ""]
+    dd = {r["skims"]: step_of(r, "compute_disaggregate_accessibility")["wall_s"] for r in results
+          if step_of(r, "compute_disaggregate_accessibility")}
+    pairs = [(step_of(a, "compute_disaggregate_accessibility"), step_of(b, "compute_disaggregate_accessibility"),
+              hh(a["households"])) for a in results for b in results
+             if a["skims"] == "default" and b["skims"] == "flipped" and a["households"] == b["households"]]
+    pairs = [(x["wall_s"], y["wall_s"], n) for x, y, n in pairs if x and y]
+    if pairs:
+        L += ["Disaggregate accessibility, default against flipped skims: " + "; ".join(
+            f"{n:,} households {x:,.0f} s against {y:,.0f} s" for x, y, n in pairs) + ".", ""]
+
+    finished = [r for r in results if r["status"] == "finished"]
+    if finished:
+        big = max(finished, key=lambda r: (hh(r["households"]), r["skims"] == "default"))
+        steps = big["steps"]
+        L += [f"## The largest rung that finished: {hh(big['households']):,} households, {big['skims']} skims", "",
+              f"Steps {big['steps_s']:,.0f} s ({big['steps_s'] / 3600:.2f} h), CPU {big['cpu_s']:,.0f} s. Rows at "
+              f"the end: " + ", ".join(f"{k} {v:,}" for k, v in (big.get("rows") or {}).items()) +
+              f". Output files {big['output_mb']:,.0f} MB (deleted after measuring).", "",
+              "The five slowest steps:", "",
+              md([[e["step"], fmt(e["wall_s"]), f"{e['wall_s'] / big['steps_s']:.0%}"]
+                  for e in sorted(steps, key=lambda e: -e["wall_s"])[:5]], ["step", "s", "of the steps' time"]), "",
+              "The five with the most own memory:", "",
+              md([[e["step"], fmt(e["own_peak_mb"]), fmt(e["process_peak_mb"])]
+                  for e in sorted(steps, key=lambda e: -(e["own_peak_mb"] or 0))[:5]],
+                 ["step", "own peak MB", "process peak MB"]), ""]
+
+    # memory per household between rungs
+    for which in ("default", "flipped"):
+        done = sorted((hh(r["households"]), r) for r in finished if r["skims"] == which)
+        if len(done) < 2:
+            continue
+        rows = []
+        for (x0, a), (x1, b) in zip(done, done[1:]):
+            rows.append([f"{x0:,} to {x1:,}", fmt((b["own_peak_mb"] - a["own_peak_mb"]) * 1024 / (x1 - x0), 1),
+                         fmt((b["steps_s"] - a["steps_s"]) / (x1 - x0) * 1000, 1)])
+        L += [f"## Per household between rungs, {which} skims", "",
+              f"Fixed (at {done[0][0]:,} households): own peak {done[0][1]['own_peak_mb']:,.0f} MB in "
+              f"{done[0][1]['own_peak_step']}, steps {done[0][1]['steps_s']:,.0f} s.", "",
+              md(rows, ["between", "own peak, KB per household", "steps' time, ms per household"]), ""]
+
+    # default against flipped at each rung
+    rows = []
+    for a in results:
+        if a["skims"] != "default":
+            continue
+        b = next((r for r in results if r["skims"] == "flipped" and r["households"] == a["households"]), None)
+        if b is None:
+            continue
+        faster = (f"{a['steps_s'] / b['steps_s']:.2f}x" if a["status"] == b["status"] == "finished" and b["steps_s"]
+                  else "")
+        rows.append([f"{hh(a['households']):,}", a["status"], b["status"], fmt(a["steps_s"]), fmt(b["steps_s"]),
+                     faster, fmt(a["own_peak_mb"]), fmt(b["own_peak_mb"])])
+    if rows:
+        L += ["## Default against flipped skims", "",
+              md(rows, ["households", "default", "flipped", "default s", "flipped s", "default / flipped",
+                        "default own MB", "flipped own MB"]), ""]
+
     for r in results:
         if r["status"] == "finished":
             continue
-        lines += [f"## {hh(r['households']):,} households, {r['skims']} skims: {r['status']}", ""]
+        L += [f"## {hh(r['households']):,} households, {r['skims']} skims: {r['status']}", ""]
         if r.get("at_stop"):
             a = r["at_stop"]
-            lines += [f"At the stop ({a['s']:.0f} s into the run): own memory {a['own_mb']:,} MB, working set "
-                      f"{a['working_set_mb']:,} MB, available {a['available_mb']:,} MB "
-                      f"({a.get('with_skim_pages_mb', a['available_mb']):,} MB counting the child's skim pages).", ""]
+            L += [f"At the stop ({a['s']:.0f} s into the run): own memory {a['own_mb']:,} MB, working set "
+                  f"{a['working_set_mb']:,} MB, available {a['available_mb']:,} MB "
+                  f"({a.get('with_skim_pages_mb', a['available_mb']):,} MB counting the skim pages).", ""]
         if r.get("traceback"):
-            lines += ["```", r["traceback"].rstrip(), "```", ""]
-        lines += ["Steps finished before it:", "",
-                  md([[e["step"], fmt(e["wall_s"], 1), fmt(e["own_peak_mb"]), fmt(e["process_peak_mb"]),
-                       fmt(e["min_available_mb"] / 1024, 1)] for e in r["steps"]],
-                     ["step", "s", "own peak MB", "process peak MB", "lowest available GB"]), ""]
-    REPORT.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            L += ["```", r["traceback"].rstrip(), "```", ""]
+    L += ["## Per step, every run", "",
+          "Wall seconds / own peak MB, per step and run.", ""]
+    names = []
+    for r in results:
+        for e in r["steps"]:
+            if e["step"] not in names:
+                names.append(e["step"])
+    head = ["step"] + [f"{hh(r['households']):,} {r['skims']}" for r in results]
+    rows = []
+    for n in names:
+        row = [n]
+        for r in results:
+            e = step_of(r, n)
+            row.append("" if e is None else f"{e['wall_s']:,.1f} / {fmt(e['own_peak_mb'])}")
+        rows.append(row)
+    L += [md(rows, head), ""]
+    REPORT.write_text("\n".join(L) + "\n", encoding="utf-8")
 
 
 def main(argv=None) -> int:
@@ -441,12 +562,15 @@ def main(argv=None) -> int:
     p.add_argument("--events", help=argparse.SUPPRESS)
     p.add_argument("--min-available-gb", type=float, default=1.5)
     p.add_argument("--max-projected-gb", type=float, default=28.0)
+    p.add_argument("--max-hours", type=float, default=6.0, help="stop a run that goes on longer than this")
     p.add_argument("--max-projected-h", type=float, default=6.0)
     p.add_argument("--trace-s", type=float, default=5.0, help="seconds between samples of the child's memory")
     p.add_argument("--verbose-trace", action="store_true", help="print every memory sample")
     p.add_argument("--stack-every", type=float, default=0, help="dump the child's stack to its log every N s")
     p.add_argument("--note", default=None, help="a note kept with the run")
     p.add_argument("--force", action="store_true", help="run even if projected over the limits")
+    p.add_argument("--recover", action="store_true",
+                   help="record a run whose watching parent was lost, from the child's events")
     p.add_argument("--report", action="store_true", help="only rewrite scale_report.md")
     args = p.parse_args(argv)
     if args.report:
