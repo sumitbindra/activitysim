@@ -283,21 +283,27 @@ number, per step and run):
 | 25,000 | flipped | 2ec0413 | failed in trip_purpose_and_destination | 3,439 s, about 1,050 s of it building the flipped files | 7.3 GB (compute_accessibility) |
 | 25,000 | flipped | 124e357 | **finished** | 2,490 s (42 min) | 7.4 GB (compute_accessibility) |
 | 100,000 | flipped | 124e357 | **finished** | 5,463 s (1.5 h) | 7.6 GB (write_trip_matrices) |
+| 250,000 | flipped | 89d2b7f | **finished** | 11,347 s (3.2 h) | 14.3 GB (write_trip_matrices) |
 
-- **100,000 households ran in 1.5 hours of steps with 7.6 GB of own
-  memory**, with flipped skims, in one process on one thread. The system
-  kept at least 13 GB available in the household steps.
+- **250,000 households ran in 3.2 hours of steps with 14.3 GB of own
+  memory**, with flipped skims, in one process on one thread: 641,436
+  persons, 882,790 tours, 2,512,180 trips; 4.7 GB of output files. The
+  system kept at least 5 GB available in the household steps. 100,000
+  households took 1.5 hours and 7.6 GB.
 - **The fixed costs**, whatever the sample: disaggregate accessibility
-  about 1,020 s (5,000 sampled origins) and compute_accessibility about
-  160 s with 7.4 GB of own memory (24,333 x 24,333 MAZ pairs, in batches
-  of about a million pairs).
-- **Per household, between 25,000 and 100,000 (flipped)**: about 40 ms of
-  steps and 40 KB of own memory at the household steps' peak
-  (write_trip_matrices, 4.7 to 7.6 GB; the trips table SANDAG keeps with
-  246 columns). A straight line from these two points: 28 GB of own
-  memory at about 640,000 households, 6 hours of steps at about 500,000;
-  the whole region 52 GB and 14.5 hours. Two points only: a rung at
-  250,000 or 500,000 would test it.
+  about 1,030 s (5,000 sampled origins) and compute_accessibility about
+  165 s with 7.4 to 7.7 GB of own memory (24,333 x 24,333 MAZ pairs, in
+  batches of about a million pairs).
+- **What grows with the households (flipped)**: about 39 ms of steps per
+  household (39.6 between 25,000 and 100,000, 39.2 between 100,000 and
+  250,000), and 40 to 46 KB of own memory at the household steps' peak,
+  write_trip_matrices (the trips table SANDAG keeps, 246 columns: 4.7,
+  7.6, 14.3 GB), with trip_mode_choice next (11.4 GB at 250,000).
+  trip_destination is more than half the time (6,277 s at 250,000).
+- **Projected** on a straight line through 100,000 and 250,000: 28 GB of
+  own memory at about 570,000 households, 6 hours of steps at about
+  510,000; 500,000 households about 25 GB and 5.9 hours; the whole region
+  59 GB and 14.3 hours, more than this laptop's 32 GB in one process.
 - **Flipped skims against the default's**, at 25,000 households: 2,490 s
   against more than 21,142 s (the default didn't finish: it stopped in
   trip_purpose_and_destination, then unsupported, after 5.9 hours),
@@ -314,16 +320,19 @@ number, per step and run):
   by both later runs (no file built again).
 - **Failed trips**: 3 trips failed in trip_destination at 25,000 and at
   100,000, all on one tour (`64596929`, household 470475, an othmaint
-  tour's inbound leg: its three stops after MAZ 14009).
-  trip_purpose_and_destination chose them and one leg mate again (2
-  iterations, as SANDAG's `MAX_ITERATIONS: 2`) and dropped the 3 still
-  failed. Until asim_core 292d387 it stopped there instead
+  tour's inbound leg: its three stops after MAZ 14009); 5 at 250,000,
+  the same 3 and 2 on a school tour (`99627883`, household 741052, the
+  inbound stops after MAZ 14010). trip_purpose_and_destination chose them
+  and their leg mates again (4 and 7 trips, 2 iterations, as SANDAG's
+  `MAX_ITERATIONS: 2`) and dropped those still failed (3 and 5). Every
+  failure is a stop on the way back from MAZ 14009 or 14010, next to
+  each other: likely zones from which no sampled stop is available. Until asim_core 292d387 it stopped there instead
   (`NotImplementedError`). The failed trips and their tour's trips are
   saved as `work/scale_runs/<run>.failed_trips.csv`. In that table,
   trip_destination's output, the trips after the first failed one start
   at origin -1, where 1.x gives them the failed trip's origin; to check.
-- **Memory is not what limits this laptop up to 100,000 households; with
-  the default skims, time is.** The default skims fill the working set
+- **Up to 250,000 households memory doesn't limit this laptop; with the
+  default skims, time does.** The default skims fill the working set
   with skim pages (20 to 24 GB; Windows drops them as needed), and steps
   that read skims per chooser wait on random reads of the 172 GB file.
 - **The laptop's own guard stopped the first ladder.** Claude Code stops
