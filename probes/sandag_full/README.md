@@ -284,6 +284,18 @@ labelled `<households>_flipped_sorted`; compare trip_destination with the
 python probes/sandag_full/run_scale.py --households 25000 --skims flipped_sorted
 ```
 
+Runs also record the bytes read from disk: the drives' own counters, for
+the whole system (on Windows a process's own counters leave out the pages
+of memory-mapped files, which is how the skims are read). They are recorded
+per step in one process, per group in several (all its processes
+together), and every 5 s in the memory trace; the report's "Disk reads"
+section has them. Since anything else reading counts too, leave the laptop
+otherwise idle. They tell apart the two reasons trip_destination gained
+only 12% from 4 to 6 processes: if the households' group reads about the
+same bytes at 6 as at 4, the drive is the limit; if it reads more, the
+workers' memory has left less room to cache skim pages, so pages are read
+again.
+
 **On the 32 GB laptop, 3 and 4 December 2026** (`scale_report.md` has every
 number, per step and run):
 
