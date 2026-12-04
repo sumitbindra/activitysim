@@ -259,44 +259,59 @@ importing it again.
 python probes/sandag_full/run_scale.py --households 1000 --skims default
 ```
 
-**On the 32 GB laptop, 3 December 2026** (`scale_report.md` has every
-number):
+**On the 32 GB laptop, 3 and 4 December 2026** (`scale_report.md` has every
+number, per step and run):
 
-| Households | Skims | Result | Steps' time | Own peak |
-|---|---|---|---|---|
-| 1,000 | default | finished | 2,612 s (44 min) | 7.3 GB (compute_accessibility) |
-| 25,000 | default | failed in trip_purpose_and_destination | 21,142 s (5.9 h) | 7.4 GB (compute_accessibility) |
-| 25,000 | flipped | failed in trip_purpose_and_destination | 3,439 s (57 min), of it about 1,050 s building the flipped files | 7.3 GB (compute_accessibility) |
+| Households | Skims | asim_core | Result | Steps' time | Own peak |
+|---|---|---|---|---|---|
+| 1,000 | default | 2ec0413 | finished | 2,612 s (44 min) | 7.3 GB (compute_accessibility) |
+| 25,000 | default | 2ec0413 | failed in trip_purpose_and_destination | 21,142 s (5.9 h) | 7.4 GB (compute_accessibility) |
+| 25,000 | flipped | 2ec0413 | failed in trip_purpose_and_destination | 3,439 s, about 1,050 s of it building the flipped files | 7.3 GB (compute_accessibility) |
+| 25,000 | flipped | 124e357 | **finished** | 2,490 s (42 min) | 7.4 GB (compute_accessibility) |
+| 100,000 | flipped | 124e357 | **finished** | 5,463 s (1.5 h) | 7.6 GB (write_trip_matrices) |
 
-- **The ladder stops at 25,000 households, on something asim_core doesn't
-  support yet.** Three trips found no destination in trip_destination.
-  SANDAG's `trip_purpose_and_destination.yaml` (`MAX_ITERATIONS: 2`,
-  `CLEANUP: True`) has 1.x choose them again and drop those that still
-  fail; asim_core stops instead (`NotImplementedError: trip_purpose_and_destination:
-  3 trips failed in trip_destination; choosing them again is not supported
-  yet`). Flipped skims give the same values, and the same 3 trips. 1,000
-  households had none; the samples between weren't tried.
-- **Memory is not the limit.** The model's own memory is 3 to 4.5 GB in the
-  household steps at both samples; the peak, 7.3 GB, is compute_accessibility
-  (the zone accessibilities, in batches of about a million MAZ pairs), a
-  fixed cost. With the default skims the process's working set is 20 to 24
-  GB, nearly all of it pages of the skim file, which Windows drops as
-  needed; with flipped skims, 4 to 8 GB after the accessibility steps.
-- **Time is, with the default skims.** Steps that read skims per chooser
-  wait on random reads of the 172 GB file: trip_destination 1,004 s at
-  1,000 households and 14,426 s at 25,000; non-mandatory tour scheduling
-  142 s and 2,731 s.
-- **Flipped skims are 6 times faster at 25,000 households** (16 times
-  without building the files), with the same own memory, a little higher
-  in the steps that read flipped blocks (disaggregate accessibility 6.0
-  against 4.5 GB). Per step, default against flipped: trip_destination
-  14,426 s against 754 s, non-mandatory tour scheduling 2,731 against 80,
-  mandatory tour scheduling 1,446 against 56, tour mode choice 613 against
-  4. Disaggregate accessibility 1,014 s against 2,159 s, the flipped files
-  (six, 103 GB, on C: through a junction) built inside it; they are built
-  once and reused by every later flipped run.
-- **Fixed costs** (the same at any sample): disaggregate accessibility
-  about 1,000 s with the default skims, compute_accessibility about 135 s.
+- **100,000 households ran in 1.5 hours of steps with 7.6 GB of own
+  memory**, with flipped skims, in one process on one thread. The system
+  kept at least 13 GB available in the household steps.
+- **The fixed costs**, whatever the sample: disaggregate accessibility
+  about 1,020 s (5,000 sampled origins) and compute_accessibility about
+  160 s with 7.4 GB of own memory (24,333 x 24,333 MAZ pairs, in batches
+  of about a million pairs).
+- **Per household, between 25,000 and 100,000 (flipped)**: about 40 ms of
+  steps and 40 KB of own memory at the household steps' peak
+  (write_trip_matrices, 4.7 to 7.6 GB; the trips table SANDAG keeps with
+  246 columns). A straight line from these two points: 28 GB of own
+  memory at about 640,000 households, 6 hours of steps at about 500,000;
+  the whole region 52 GB and 14.5 hours. Two points only: a rung at
+  250,000 or 500,000 would test it.
+- **Flipped skims against the default's**, at 25,000 households: 2,490 s
+  against more than 21,142 s (the default didn't finish: it stopped in
+  trip_purpose_and_destination, then unsupported, after 5.9 hours),
+  about 8.5 times faster, with the same own memory. Per step:
+  trip_destination 764 s against 14,426 s, non-mandatory tour scheduling
+  80 against 2,731, mandatory tour scheduling 57 against 1,446, tour mode
+  choice 4 against 613. Disaggregate accessibility gains nothing (1,029 s
+  against 1,014 s, own memory 6.0 against 4.5 GB): its presampling reads
+  the TAZ skims directly. The default skims weren't run again at 25,000
+  or larger.
+- **The flipped files** (six, 103 GB, on C: through a junction
+  `work/skims/flipped`) were built once, in 17 minutes, during the first
+  25,000 run (inside its disaggregate accessibility, 2,159 s), and reused
+  by both later runs (no file built again).
+- **Failed trips**: 3 trips failed in trip_destination at 25,000 and at
+  100,000, all on one tour (`64596929`, household 470475, an othmaint
+  tour's inbound leg: its three stops after MAZ 14009).
+  trip_purpose_and_destination chose them and one leg mate again (2
+  iterations, as SANDAG's `MAX_ITERATIONS: 2`) and dropped the 3 still
+  failed. Until asim_core 292d387 it stopped there instead
+  (`NotImplementedError`). The failed trips and their tour's trips are
+  saved as `work/scale_runs/<run>.failed_trips.csv`. In that table,
+  trip_destination's output, the trips after the first failed one start
+  at origin -1, where 1.x gives them the failed trip's origin; to check.
+- **Memory is not what limits this laptop up to 100,000 households; with
+  the default skims, time is.** The default skims fill the working set
+  with skim pages (20 to 24 GB; Windows drops them as needed), and steps
+  that read skims per chooser wait on random reads of the 172 GB file.
 - **The laptop's own guard stopped the first ladder.** Claude Code stops
   background commands when the system's memory is low, which the skim
   pages make it all run long; the ladder was then started outside it

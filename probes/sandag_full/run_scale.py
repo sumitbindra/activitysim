@@ -158,12 +158,29 @@ def child(args) -> int:
                     lowest[0] = min(lowest[0], psutil.virtual_memory().available)
                     if len(self.records) > n:
                         r = self.records[-1]
+                        # a step's own counts (e.g. trip_destination's failed trips), as it left them
+                        st = (components[name].info or {}).get("stats") if name in components else None
+                        stats = json.loads(json.dumps(st, default=str)) if isinstance(st, dict) else None
                         event(kind="step", step=name, wall_s=r.wall_s, cpu_s=r.cpu_s, own_peak_mb=r.anon_peak_mb,
-                              process_peak_mb=r.peak_mb, min_available_mb=lowest[0] / MB)
+                              process_peak_mb=r.peak_mb, min_available_mb=lowest[0] / MB, stats=stats)
+                        if name == "trip_destination" and stats and stats.get("failed"):
+                            save_failed_trips()
 
             return wrapped()
 
     store = Store()
+
+    def save_failed_trips():
+        """The trips that failed in trip_destination, and their tours' other trips, to <work>/scale_runs."""
+        try:
+            trips = store["trips"].to_pandas()
+            bad = trips[trips["failed"].astype(bool)]
+            out = trips[trips["tour_id"].isin(bad["tour_id"])].sort_values(["tour_id", "outbound", "trip_num"],
+                                                                            ascending=[True, False, True])
+            out.to_csv(events.with_name(events.name.replace(".events.jsonl", ".failed_trips.csv")))
+        except Exception as err:  # noqa: BLE001 - a diagnosis aid only
+            event(kind="note", note=f"failed trips not saved: {err}")
+
     base_seed = int(settings.get("rng_base_seed") or 0)
     runner = Runner([components[s] for s in steps], run_dir / "run", base_seed=base_seed, save_outputs=False,
                     engine=Engine(seams), skims=skims, output_dir=run_dir / "output")
@@ -401,6 +418,8 @@ def parent(args) -> int:
         "note": (args.note or "") + (" recorded from the child's events: its watching parent was lost (no memory trace)"
                                      "" if args.recover else "") or None,
         "disk_free_gb_before": round(disk_free, 1),
+        "asim_core_commit": subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=str(REPO), capture_output=True,
+                                           text=True).stdout.strip(),
     }
     if error and error.get("traceback"):
         print(error["traceback"])
@@ -448,9 +467,34 @@ def write_report(results=None):
         rows.append([f"{hh(r['households']):,}" + (" (all)" if r["households"] == 0 else ""), r["skims"],
                      r["status"], fmt(r["steps_s"]), f"{fmt(r['own_peak_mb'])} ({r['own_peak_step']})",
                      f"{fmt(r['process_peak_mb'])} ({r['process_peak_step']})",
-                     fmt((r["min_available_mb"] or 0) / 1024, 1)])
-    L += [md(rows, ["households", "skims", "result", "steps' time, s", "own peak MB (step)",
-                    "process peak MB (step)", "lowest available GB"]), ""]
+                     fmt((r["min_available_mb"] or 0) / 1024, 1), r.get("asim_core_commit") or "before 292d387"])
+    L += ["Every run, in order:", "",
+          md(rows, ["households", "skims", "result", "steps' time, s", "own peak MB (step)",
+                    "process peak MB (step)", "lowest available GB", "asim_core"]), ""]
+    # below: the latest run of each sample and skims
+    latest = {}
+    for r in results:
+        latest[(r["households"], r["skims"])] = r
+    results = sorted(latest.values(), key=lambda r: (hh(r["households"]), r["skims"]))
+
+    def stats_of(r, name):
+        e = next((e for e in r["steps"] if e["step"] == name), None)
+        return (e or {}).get("stats") or {}
+
+    rows = []
+    for r in results:
+        td, tpd = stats_of(r, "trip_destination"), stats_of(r, "trip_purpose_and_destination")
+        if not td and not tpd:
+            continue
+        rows.append([f"{hh(r['households']):,}", r["skims"], fmt(td.get("failed")), fmt(tpd.get("retried")),
+                     fmt(tpd.get("iterations")), fmt(tpd.get("failed")),
+                     ", ".join(r.get("flipped_built") or []) or ("none" if r["skims"] == "flipped" else "")])
+    if rows:
+        L += ["## Failed trips, and flipped files built", "",
+              "Trips with no destination in trip_destination; trip_purpose_and_destination chooses them and their "
+              "half-tour's other trips again (SANDAG: `MAX_ITERATIONS: 2`), then drops those still failed.", "",
+              md(rows, ["households", "skims", "failed in trip_destination", "chosen again (with leg mates)",
+                        "iterations", "dropped at the end", "flipped files built in this run"]), ""]
 
     def step_of(r, name):
         return next((e for e in r["steps"] if e["step"] == name), None)
@@ -498,14 +542,40 @@ def write_report(results=None):
         done = sorted((hh(r["households"]), r) for r in finished if r["skims"] == which)
         if len(done) < 2:
             continue
+        fixed = ("compute_accessibility", "compute_disaggregate_accessibility", "initialize_proto_population")
+
+        def hh_peak(r):  # own peak of the steps that depend on the households
+            e = max((e for e in r["steps"] if e["step"] not in fixed), key=lambda e: e["own_peak_mb"] or 0)
+            return e["own_peak_mb"], e["step"]
+
         rows = []
         for (x0, a), (x1, b) in zip(done, done[1:]):
-            rows.append([f"{x0:,} to {x1:,}", fmt((b["own_peak_mb"] - a["own_peak_mb"]) * 1024 / (x1 - x0), 1),
+            (pa, sa), (pb, sb) = hh_peak(a), hh_peak(b)
+            rows.append([f"{x0:,} to {x1:,}", f"{pa:,.0f} ({sa}) to {pb:,.0f} ({sb})",
+                         fmt((pb - pa) * 1024 / (x1 - x0), 1),
+                         fmt((b["own_peak_mb"] - a["own_peak_mb"]) * 1024 / (x1 - x0), 1),
                          fmt((b["steps_s"] - a["steps_s"]) / (x1 - x0) * 1000, 1)])
         L += [f"## Per household between rungs, {which} skims", "",
-              f"Fixed (at {done[0][0]:,} households): own peak {done[0][1]['own_peak_mb']:,.0f} MB in "
-              f"{done[0][1]['own_peak_step']}, steps {done[0][1]['steps_s']:,.0f} s.", "",
-              md(rows, ["between", "own peak, KB per household", "steps' time, ms per household"]), ""]
+              "Fixed: the accessibility steps (about 1,180 s; own peak about 7.4 GB in compute_accessibility), "
+              "whatever the sample.", "",
+              md(rows, ["between", "household steps' own peak MB (step)", "household steps' own peak, KB per "
+                        "household", "overall own peak, KB per household", "steps' time, ms per household"]), ""]
+        (x0, a), (x1, b) = done[-2], done[-1]
+        (pa, _), (pb, _) = hh_peak(a), hh_peak(b)
+        kb = (pb - pa) / (x1 - x0)  # MB per household
+        sec = (b["steps_s"] - a["steps_s"]) / (x1 - x0)
+
+        def at(n):
+            return max(pb + kb * (n - x1), b["own_peak_mb"]), b["steps_s"] + sec * (n - x1)
+
+        proj = [[f"{n:,}" + (" (all)" if n == REGION_HOUSEHOLDS else ""), fmt(at(n)[0] / 1024, 1),
+                 fmt(at(n)[1] / 3600, 1)] for n in (250_000, 500_000, 750_000, 1_000_000, REGION_HOUSEHOLDS)]
+        n28 = x1 + (28 * 1024 - pb) / kb if kb > 0 else None
+        n6 = x1 + (6 * 3600 - b["steps_s"]) / sec if sec > 0 else None
+        L += [f"A straight line through {x0:,} and {x1:,} households (two points only; the whole region's "
+              f"households may not behave like a sample's):", "",
+              md(proj, ["households", "own peak GB", "steps' time h"]), "",
+              f"28 GB of own memory at about {n28:,.0f} households; 6 hours of steps at about {n6:,.0f}.", ""]
 
     # default against flipped at each rung
     rows = []
