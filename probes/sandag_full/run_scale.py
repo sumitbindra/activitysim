@@ -64,7 +64,8 @@ def common_args(p):
     p.add_argument("--households", type=int, help="households sample size (0: the whole region)")
     p.add_argument("--processes", type=int, default=1,
                    help="worker processes for SANDAG's multiprocess groups (1: the model in one process)")
-    p.add_argument("--skims", choices=["default", "flipped"], default="default")
+    p.add_argument("--skims", choices=list(SKIM_SEAMS), default="default",
+                   help="flipped_sorted: flipped skims, trip destination's logsums in the skim files' order")
 
 
 # --- the child: one run -------------------------------------------------------------------------
@@ -114,7 +115,7 @@ def child(args) -> int:
     data_dirs = [Path(args.data)]
     settings = load_top_settings(configs)
     steps = list(settings["models"])
-    seams = {"skim_access": "flipped"} if args.skims == "flipped" else {}
+    seams = dict(SKIM_SEAMS[args.skims])
 
     t0 = time.perf_counter()
     # the skim cache must already exist: never import 172 GB here
@@ -302,6 +303,14 @@ def load_results() -> list[dict]:
 
 def hh(n: int) -> int:
     return REGION_HOUSEHOLDS if n == 0 else n
+
+
+# --skims: the asim_core options each choice runs with
+SKIM_SEAMS = {
+    "default": {},
+    "flipped": {"skim_access": "flipped"},
+    "flipped_sorted": {"skim_access": "flipped", "logsum_order": "skim_file"},
+}
 
 
 def procs(r) -> int:
@@ -588,7 +597,7 @@ def write_report(results=None):
             continue
         rows.append([f"{hh(r['households']):,}", r["skims"], fmt(td.get("failed")), fmt(tpd.get("retried")),
                      fmt(tpd.get("iterations")), fmt(tpd.get("failed")),
-                     ", ".join(r.get("flipped_built") or []) or ("none" if r["skims"] == "flipped" else "")])
+                     ", ".join(r.get("flipped_built") or []) or ("none" if r["skims"].startswith("flipped") else "")])
     if rows:
         L += ["## Failed trips, and flipped files built", "",
               "Trips with no destination in trip_destination; trip_purpose_and_destination chooses them and their "
