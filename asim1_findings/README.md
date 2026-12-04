@@ -49,6 +49,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 26 | SANDAG two-zone: the trip matrices preprocessor prefixes every escort participants value with '_' (operator precedence); two smaller items in two-zone trip matrices and relative trip scheduling | Model specification; from reading the code | Measured (SANDAG example: all 965 escort trips) | Not reported |
 | 27 | Joint tour frequency and composition writes `households_merged` back as the households table: every household gets ~110 land use and accessibility columns, which then go to the output | Bug | Measured (SANDAG example: 115 columns added to households) | Not reported |
 | 28 | Disaggregate accessibility: the proto tables' `filter_rows` setting has no effect (the filtered table is thrown away) | Bug | Measured (SANDAG example: 10,488 work tours kept that SANDAG's filter matches) | Not reported |
+| 29 | Trips chosen again in `trip_purpose_and_destination` keep the destination logsum of their first destination (or none); school escort trips are not set apart there | Bug | Measured (MTC 100 and SANDAG 5,000 households with `testing_fail_trip_destination`: 217 and 65 trips) | Not reported |
 
 ---
 
@@ -1114,6 +1115,44 @@ asim_core does the same as 1.x.
 **Suggested change.** `df = df[eval(filt)].reset_index(drop=True)`, and
 say in the settings' documentation whether a filter keeps or drops the
 rows it matches.
+
+---
+
+## 29. Trips chosen again keep their first destination's logsum
+
+**Evidence: measured.** MTC example (100 households) and SANDAG ABM3 example
+(5,000 households), each with `testing_fail_trip_destination: True` in
+settings.yaml (1.x's own switch to exercise this path):
+
+```
+python asim_core/harness/run_asim1.py --set testing_fail_trip_destination=True --out asim_core/work/asim1_legacy_failtest
+```
+
+**What happens.** When `trip_destination` (with `CLEANUP: False`) leaves
+failed trips, `trip_purpose_and_destination`
+(`abm/models/trip_purpose_and_destination.py`) chooses them and their leg
+mates again: new purposes, destinations and origins. It copies back only
+`TRIP_RESULT_COLUMNS = ["purpose", "destination", "origin", "failed"]`.
+`run_trip_destination` does compute the new destination's logsum
+(`DEST_CHOICE_LOGSUM_COLUMN_NAME`), but on the retried trips' own frame,
+which is then thrown away. So each retried trip keeps `trip_destination`'s
+logsum: the logsum of a destination it no longer has, or NaN for a trip that
+had failed there. In the two runs, 217 (MTC) and 65 (SANDAG) trips got a new
+destination, and none of their `destination_logsum` values changed.
+
+Also from reading the code: `trip_destination` and `trip_purpose` set the
+school escort model's trips apart (`split_out_school_escorting_trips`),
+but `trip_purpose_and_destination` does not. If a failed trip's leg mates
+include escort trips, their purposes and destinations are chosen again
+instead of kept. It can't happen in SANDAG's example at 5,000 households:
+no tour direction mixes escort trips with others (0 of 21,740; the 965
+escort trips fill their directions).
+
+asim_core does the same as 1.x.
+
+**Suggested change.** Add the logsum column to the columns copied back
+(when it is wanted), and set the school escort trips apart in
+`trip_purpose_and_destination` as the other two steps do.
 
 ---
 

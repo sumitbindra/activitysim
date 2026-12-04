@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -38,6 +39,16 @@ TRIP_COLUMNS = ["primary_purpose", "trip_num", "trip_count", "outbound"]
 
 
 def trip_purpose(configs_dirs: Sequence[str | Path], settings_file: str = "trip_purpose.yaml") -> Component:
+    return trip_purpose_model(configs_dirs, settings_file).component
+
+
+def trip_purpose_model(configs_dirs: Sequence[str | Path], settings_file: str = "trip_purpose.yaml") -> SimpleNamespace:
+    """
+    The trip purpose step (``component``) and the purposes of given trips
+    (``purposes``, 1.x's ``run_trip_purpose``), which trip_purpose_and_destination
+    runs again for failed trips. ``purposes`` uses what the component's
+    ``resolve_needs`` worked out: call that first.
+    """
     configs_dirs = [Path(d) for d in configs_dirs]
     settings = read_settings(configs_dirs, settings_file)
     top = load_top_settings(configs_dirs)
@@ -113,18 +124,7 @@ def trip_purpose(configs_dirs: Sequence[str | Path], settings_file: str = "trip_
         if len(rows):
             cols = {c: np.asarray(plain(ctx.column("trips", c)))[rows] for c in resolved_columns(ctx)}
             cols["primary_purpose"] = np.asarray(primary.astype(object), dtype=object)[rows]
-            bound = resolved["bound"]
-            if bound is not None:
-                c = {k: cols[k] for k in bound.columns_used() - {INDEX}}
-                c[INDEX] = ids[rows]
-                with np.errstate(all="ignore"):
-                    v = bound.function(c, None, len(rows), TableLookup(ctx), None, {})
-                for target in bound.targets:
-                    cols[target] = annotate._update(cols.get(target), np.asarray(v[target]))
-            probs = chooser_probs(ids[rows], cols, probs_spec, join_cols, purpose_cols, use_depart_time)
-            rands = ctx.random.uniform(CHANNEL, ids[rows])
-            choices = ctx.engine.choose(probs, rands)
-            purpose[rows] = np.asarray(purpose_cols, dtype=object)[choices]
+            purpose[rows] = draw(ctx, ids[rows], cols)
 
         categories = list(primary.categories) + [p for p in purpose_cols if p not in primary.categories]
         # 1.x adds 'home' to the trips' primary purpose categories (in place), if it isn't one
@@ -134,15 +134,61 @@ def trip_purpose(configs_dirs: Sequence[str | Path], settings_file: str = "trip_
         annotate.run(ctx, resolved["annotations"], made)
         return made
 
+    def draw(ctx, ids, cols) -> np.ndarray:
+        """1.x's choose_intermediate_trip_purpose: one draw per trip (``cols``: these trips' columns, the
+        preprocessor's added; primary_purpose as text). Returns the purposes drawn."""
+        bound = resolved["bound"]
+        if bound is not None:
+            c = {k: cols[k] for k in bound.columns_used() - {INDEX}}
+            c[INDEX] = ids
+            with np.errstate(all="ignore"):
+                v = bound.function(c, None, len(ids), TableLookup(ctx), None, {})
+            for target in bound.targets:
+                cols[target] = annotate._update(cols.get(target), np.asarray(v[target]))
+        probs = chooser_probs(ids, cols, probs_spec, join_cols, purpose_cols, use_depart_time)
+        rands = ctx.random.uniform(CHANNEL, ids)
+        return np.asarray(purpose_cols, dtype=object)[ctx.engine.choose(probs, rands)]
+
+    def purposes(ctx, trips: pd.DataFrame) -> pd.Series:
+        """
+        1.x's run_trip_purpose on these trips (every one of them; school
+        escort trips are not set apart): the last outbound trips get their
+        primary purpose, the last inbound ones home (work from at-work
+        subtours), the others a draw. Returned as 1.x does: the three parts,
+        in that order, one after the other (pd.concat), so the type is 1.x's
+        (a category of the primary purposes with 'home', or text when the
+        draws add purposes).
+        """
+        primary = trips["primary_purpose"]
+        if not isinstance(primary.dtype, pd.CategoricalDtype):
+            primary = primary.astype("category")
+        if "home" not in primary.cat.categories:
+            primary = primary.cat.add_categories(["home"])
+        last = (trips["trip_num"] == trips["trip_count"]).to_numpy()
+        outbound = trips["outbound"].to_numpy().astype(bool)
+        back = primary[last & ~outbound]
+        parts = [primary[last & outbound],
+                 pd.Series(np.where(back == "atwork", "work", "home"), index=back.index).astype(primary.dtype)]
+        rows = np.flatnonzero(~last)
+        if len(rows):
+            cols = {c: np.asarray(plain(trips[c].to_numpy()))[rows] for c in trips.columns if c != "primary_purpose"}
+            cols["primary_purpose"] = np.asarray(primary.astype(object), dtype=object)[rows]
+            drawn = draw(ctx, trips.index.to_numpy()[rows], cols)
+            known = list(primary.cat.categories)
+            dtype = pd.CategoricalDtype(known + [p for p in purpose_cols if p not in known], ordered=primary.cat.ordered)
+            parts.append(pd.Series(drawn, index=trips.index[rows]).astype(dtype))
+        return pd.concat(parts)
+
     def resolved_columns(ctx):
         return [c for c in ctx.declared("trips") if c != "primary_purpose"]
 
-    return Component(
+    component = Component(
         STEP, run, provides={"trips": ["purpose", "primary_purpose"]}, resolve_needs=resolve_needs,
         description=f"trip purposes: last trips by rule, intermediate stops drawn from {len(probs_spec)} "
                     f"probability rows ({len(purpose_cols)} purposes)",
         info={"trace_table": "trips", "probs_spec": probs_spec, "purpose_columns": purpose_cols},
     )
+    return SimpleNamespace(component=component, purposes=purposes)
 
 
 def _with_escort_trips(ctx: StepContext, ids, escort, modelled: dict, given_primary) -> dict:

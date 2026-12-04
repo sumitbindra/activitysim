@@ -258,6 +258,39 @@ def test_block3_steps_match_1x_exactly(step, tmp_path, mtc_skims):
             assert result.status == "exact", result
 
 
+@pytest.mark.parametrize("run, step", [
+    ("asim1_legacy_failtest", "trip_destination"),  # run_asim1.py --set testing_fail_trip_destination=True
+    ("asim1_legacy_failtest", "trip_purpose_and_destination"),
+    # the same, resumed after trip_destination with MAX_ITERATIONS: 1 in _overlay_configs: trips still failed
+    ("asim1_legacy_failtest_giveup", "trip_purpose_and_destination"),
+])
+def test_failed_trips_chosen_again_match_1x_exactly(run, step, tmp_path, mtc_skims):
+    """1.x's testing_fail_trip_destination: trip destination marks trips failed, then
+    trip_purpose_and_destination chooses them and their leg mates again (marking trips failed again the
+    first time round), and drops the trips still failed after the last time."""
+    from asim_core import components
+
+    folder = REPO / "asim_core/work" / run
+    if not (folder / "pipeline.parquetpipeline").exists():
+        pytest.skip(f"no ActivitySim 1.x run {run} (testing_fail_trip_destination)")
+    st = Asim1State(folder / "pipeline.parquetpipeline")
+    comp = getattr(components, step)([folder / "_overlay_configs", *CONFIGS])
+    store = st.load_store(st.previous_step(comp.name))
+    Runner([comp], tmp_path / "run", skims=mtc_skims).run([comp.name], store)
+    if step == "trip_destination":
+        assert store["trips"]["failed"].any()
+    elif run.endswith("giveup"):
+        assert comp.info["stats"]["iterations"] == 1 and comp.info["stats"]["failed"] > 0
+    else:
+        assert comp.info["stats"]["retried"] > 0 and comp.info["stats"]["iterations"] >= 2
+    ref = st.read("trips", comp.name)  # the whole table is rewritten: every column compared
+    assert list(store["trips"].index) == list(ref.index)
+    assert sorted(store["trips"].column_names) == sorted(ref.columns)
+    for col in ref.columns:
+        result = compare_column(comp.name, store["trips"], col, ref[col])
+        assert result.status == "exact", result
+
+
 @pytest.mark.skipif(not BASELINE.exists(), reason="no ActivitySim 1.x baseline run")
 def test_trip_destination_original_sampling_matches_1x_exactly(tmp_path, mtc_skims):
     """The way sampling worked before (every column copied, sizes matched row by row), behind --seams."""

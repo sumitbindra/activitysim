@@ -34,8 +34,13 @@ back to its origin; the stops in between are chosen, as 1.x does:
      ``destination_logsum``. A trip with no usable zone fails.
 
 3. A failed trip gets destination -1 and ``failed``; its next trip starts
-   where it started. With ``CLEANUP``, failed trips and their direction's
-   other trips are handled as 1.x's ``cleanup_failed_trips`` does.
+   where it started. With 1.x's ``testing_fail_trip_destination`` (top
+   settings) and no trip failed, the intermediate trips starting at the
+   highest origin are marked failed (destinations kept), so that
+   trip_purpose_and_destination has trips to choose again. With
+   ``CLEANUP``, failed trips and their direction's other trips are handled
+   as 1.x's ``cleanup_failed_trips`` does; without it, trip_purpose_and_destination
+   chooses them again.
 
 The trips table is sorted by trip ID, as 1.x leaves it. With school
 escorting (1.x: ``split_out_school_escorting_trips``), the escort model's
@@ -126,6 +131,17 @@ class SizeTerms:
 
 def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "trip_destination.yaml",
                      max_rows: int = 1_000_000) -> Component:
+    return trip_destination_model(configs_dirs, settings_file, max_rows).component
+
+
+def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: str = "trip_destination.yaml",
+                           max_rows: int = 1_000_000) -> SimpleNamespace:
+    """
+    The trip destination step (``component``) and its choice of destinations
+    for given trips (``choose``, 1.x's ``run_trip_destination``), which
+    trip_purpose_and_destination runs again for failed trips. ``choose`` uses
+    what the component's ``resolve_needs`` worked out: call that first.
+    """
     configs_dirs = [Path(d) for d in configs_dirs]
     settings = dict(read_settings(configs_dirs, settings_file))
     for old, new in (("DESTINATION_SAMPLE_SPEC", "SAMPLE_SPEC"), ("DESTINATION_SPEC", "SPEC")):
@@ -143,9 +159,10 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
     method = (settings.get("compute_settings") or {}).get("sample_method") or top.get("sample_method")
     if method not in (None, "inverse_cdf"):
         unsupported.append(f"sample_method: {method}")
-    for key in ("use_explicit_error_terms", "disable_destination_sampling", "testing_fail_trip_destination"):
+    for key in ("use_explicit_error_terms", "disable_destination_sampling"):
         if top.get(key):
             unsupported.append(key)
+    testing_fail = bool(top.get("testing_fail_trip_destination"))
     if top.get("want_dest_choice_sample_tables") and settings.get("DEST_CHOICE_SAMPLE_TABLE_NAME"):
         unsupported.append("saving the destination sample table")
     los = read_settings(configs_dirs, "network_los.yaml")
@@ -336,14 +353,46 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
         full = ctx.table_frame("trips")
         escort = np.isin(full.index.to_numpy(), ctx.ids("school_escort_trips")) if resolved["escort"] else None
         trips = (full[~escort] if escort is not None else full).sort_index()  # 1.x sorts the trips by ID
+        destination, origin, failed, logsums = choose(ctx, trips, trips.destination.to_numpy(),
+                                                      trips.origin.to_numpy(), trips.failed.to_numpy())
+        if testing_fail and not failed.any():
+            if not (trips.trip_num.to_numpy() < trips.trip_count.to_numpy()).any():
+                raise ValueError(f"{STEP}: can't honor 'testing_fail_trip_destination': no intermediate trips")
+            failed = testing_failures(trips.trip_num.to_numpy(), trips.trip_count.to_numpy(), origin)
+
+        out = trips.copy()
+        out["destination"] = destination
+        out["origin"] = origin
+        out["failed"] = failed
+        if logsum_column:
+            out[logsum_column] = logsums
+        if cleanup:
+            if out.failed.any():
+                out = cleanup_failed_trips(out)
+            out = out.drop(columns="failed", errors="ignore")
+        if escort is not None:
+            out = with_escort_trips(ctx, out, full, escort)
+        table = Table.from_pandas("trips", out)
+        ctx.create_table(table)
+        return {"trips": table}
+
+    def choose(ctx: StepContext, trips: pd.DataFrame, destination, origin, failed):
+        """
+        1.x's run_trip_destination: the intermediate stops of these trips
+        (sorted by ID, every trip of a tour's direction among them), in rounds
+        by trip number. ``destination``, ``origin`` and ``failed``: the trips'
+        values before (the last trips' destinations are kept). Returns the
+        trips' destination, origin, failed, and the chosen zones' logsums
+        (NaN where none was chosen).
+        """
         n = len(trips)
         ids = trips.index.to_numpy()
         trip_num = trips.trip_num.to_numpy()
         trip_count = trips.trip_count.to_numpy()
         next_trip_id = np.where(trip_num < trip_count, np.roll(ids, -1), 0)
-        destination = trips.destination.to_numpy().astype(np.int64).copy()
-        origin = trips.origin.to_numpy().astype(np.int64).copy()
-        failed = trips.failed.to_numpy().astype(bool).copy()
+        destination = np.asarray(destination).astype(np.int64).copy()
+        origin = np.asarray(origin).astype(np.int64).copy()
+        failed = np.asarray(failed).astype(bool).copy()
         logsums = np.full(n, np.nan)
         tour_cols = merged_tour_columns(ctx, resolved["tours_view"], resolved["from_tours"], trips.tour_id.to_numpy())
 
@@ -406,22 +455,7 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
                     failed[rows[bad]] = True
                     destination[rows[bad]] = NO_DESTINATION
                     origin[nxt[bad]] = origin[rows[bad]]
-
-        out = trips.copy()
-        out["destination"] = destination
-        out["origin"] = origin
-        out["failed"] = failed
-        if logsum_column:
-            out[logsum_column] = logsums
-        if cleanup:
-            if out.failed.any():
-                out = cleanup_failed_trips(out)
-            out = out.drop(columns="failed", errors="ignore")
-        if escort is not None:
-            out = with_escort_trips(ctx, out, full, escort)
-        table = Table.from_pandas("trips", out)
-        ctx.create_table(table)
-        return {"trips": table}
+        return destination, origin, failed, logsums
 
     info: dict = {}
     component = Component(
@@ -434,7 +468,7 @@ def trip_destination(configs_dirs: Sequence[str | Path], settings_file: str = "t
     info.update(trace_table="trips", sample_specs={k: v[0] for k, v in sample_defs.items()},
                 specs={k: v[0] for k, v in choice_defs.items()}, logsum_model=model, resolved=resolved)
     component.info = info
-    return component
+    return SimpleNamespace(component=component, choose=choose)
 
 
 def sample_space(ctx, zones, size_terms: SizeTerms, presample: bool, bound_alts) -> SimpleNamespace:
@@ -668,6 +702,15 @@ def with_escort_trips(ctx, trips: pd.DataFrame, full: pd.DataFrame, escort: np.n
     out["origin"] = np.where((out["trip_num"] == 1) & (out["outbound"] == 1), out["origin"],
                              out.groupby("tour_id")["destination"].shift()).astype(int)
     return out
+
+
+def testing_failures(trip_num, trip_count, origin) -> np.ndarray:
+    """1.x's testing_fail_trip_destination: the intermediate trips that start at the highest origin of any
+    intermediate trip fail (their destinations are kept)."""
+    intermediate = np.asarray(trip_num) < np.asarray(trip_count)
+    if not intermediate.any():
+        return intermediate
+    return intermediate & (np.asarray(origin) == np.asarray(origin)[intermediate].max())
 
 
 def cleanup_failed_trips(trips: pd.DataFrame) -> pd.DataFrame:

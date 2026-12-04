@@ -112,11 +112,41 @@ as not supported yet; `size_terms.get(...)` gives the same values.
 
 ### trip_purpose_and_destination
 
-`components/trip_purpose_and_destination.py`. 1.x retries failed trips
-here (their purpose and destination again); with none failed, as in every
-run checked, it drops the trips' `failed` column, which is what asim_core
-does. Retrying failed trips is not supported yet: the step stops with that
-message if it ever meets one.
+`components/trip_purpose_and_destination.py`. With none failed it drops
+the trips' `failed` column. Otherwise, as 1.x:
+
+1. each failed trip's direction's other trips (its leg mates) are marked
+   failed too;
+2. those trips are chosen again, up to `MAX_ITERATIONS` times: purposes
+   (trip purpose's rules and draws, its preprocessor run again), then
+   destinations (trip destination's rounds and its preprocessor, each trip
+   starting again from its half-tour's origin and destination, read from
+   the tours). Trips that fail again, with their leg mates, go round
+   again; the others are done. Each trip's random streams carry on through
+   the step: its purpose draw, then its destination draws, each time
+   round;
+3. the trips chosen again get their new purpose, destination, origin and
+   `failed` (their `destination_logsum` stays trip destination's, as in
+   1.x); the trips still failed after the last time are dropped and their
+   leg mates renumbered (1.x's `cleanup_failed_trips`).
+
+School escort trips are not set apart here (1.x doesn't). Both steps
+honour 1.x's `testing_fail_trip_destination` (top settings): with no trip
+failed, the intermediate trips starting at the highest origin are marked
+failed (trip destination, and the step's first time round), which is how
+this path is checked against 1.x. Every column exact in all of these
+checks:
+
+| 1.x run with `testing_fail_trip_destination` | failed in trip destination | chosen again | failed again in round 1 | dropped at the end | check |
+|---|---|---|---|---|---|
+| MTC, 100 households | 148 | 434 | 68 | 0 (2 rounds) | both steps from 1.x's state (test) |
+| MTC, the same with `MAX_ITERATIONS: 1` | 148 | 434 | 68 | 68 | the step from 1.x's state (test) |
+| SANDAG two-zone, 5,000 households | 43 | 109 | 43 | 0 (2 rounds) | both steps; whole model from the input files (1,977 columns, 39 files) |
+
+The retried trips' new purposes and destinations carry on into the later
+steps (SANDAG: 49 purposes and 65 destinations differ from the run without
+failures). As in 1.x, a trip chosen again keeps trip destination's
+`destination_logsum` (asim1 findings, #29).
 
 ### trip_scheduling
 
