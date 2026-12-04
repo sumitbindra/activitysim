@@ -102,6 +102,58 @@ SANDAG at full scale once its two-zone system and steps are ported. Time
 it on Windows and on Linux: the laptop and a cloud machine differed in how
 much today's way cost from disk.
 
+## 3. Next: one shared copy of the MAZ-to-MAZ tables
+
+**What it is.** A two-zone model's MAZ-to-MAZ tables (SANDAG:
+`maz_maz_walk.csv`, `maz_maz_bike.csv`) are read from their CSV files by
+every process, the main one and each worker (`two_zone.two_zone_skims`,
+through `skims.open_skims`), and each keeps its own copy. Instead, the
+first run would write them as they are after reading (MAZ pairs sorted,
+each column in the skims' type) to array files in the skim cache folder,
+and every process would memory-map them, as it does the skim file: the
+operating system keeps one copy for all processes, and later runs skip the
+CSV files.
+
+**Why.** On the 32 GB laptop each SANDAG process holds about 1.7 GB of its
+own memory before its first step, and 2.7 GB for a moment while loading
+(250,000-household run: 2.7 GB at 10 s, 1.7 GB at 15 s). That run started
+with 21.7 GB available, so 8 processes would hold about 14 GB before doing
+anything, and up to 22 GB while they all load. How much of the 1.7 GB is
+the MAZ tables isn't measured: the example's two files are 33 MB for 874
+MAZs, and the full region has 24,333 MAZs. The rest is the steps built
+from the configs, land use and the libraries.
+
+**What settles it.** The 4- and 8-process runs at 100,000 households
+(all processes' own peak, lowest available memory); then one process's own
+memory after opening the skims, with and without.
+
+**How to test.** The values are stored, not changed, so it can become the
+default once checked: SANDAG 5,000 households in 1 and 2 processes against
+1.x, all regions, and a changed MAZ file making a new cache (a fingerprint
+of the files, as the skim cache has).
+
+## 4. Many skim reads at once, in one process
+
+**What it is.** When a step's skim reads go to disk, one process asks for
+one page at a time: it touches a page, waits for the SSD, then the next.
+Instead, before a batch's values are gathered, all of its pages would be
+asked for at once (Windows' `PrefetchVirtualMemory`, Linux's
+`madvise(MADV_WILLNEED)`, or a few threads touching them), so the SSD works
+on many reads together, which NVMe drives do far faster than one by one.
+The values are the same.
+
+**Why.** At 250,000 households (flipped skims, one process) the CPU works
+only 48% of the run's wall time. trip_destination is 55% of the run (6,277
+s) at 37% CPU: its 20.2 million sampled destinations need about 40 million
+zone pairs' skims, spread over 96 GB of flipped files (three times the
+laptop's memory), at roughly 0.1 ms per read from the SSD. Disaggregate
+accessibility runs at 40% CPU.
+
+**What settles it.** The multiprocess runs already put several reads in
+flight (one per process). If trip_destination speeds up with processes
+more than the steps that use the CPU fully do, the disk's waiting is what
+they saved, and this would bring part of it to one process.
+
 ## Smaller candidates noticed
 
 - **A skim file with only the skims the steps read.** Steps declare their
