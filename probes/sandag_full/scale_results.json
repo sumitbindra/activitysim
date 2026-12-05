@@ -97357,5 +97357,2740 @@
   "note": null,
   "disk_free_gb_before": 39.0,
   "asim_core_commit": "c4a3a2e9"
+ },
+ {
+  "label": "100000_flipped_prefetch_p4",
+  "households": 100000,
+  "skims": "flipped_prefetch",
+  "processes": 4,
+  "status": "finished",
+  "started": "2026-12-05 00:38:46",
+  "elapsed_s": 929.5,
+  "skims_s": 4.219917800044641,
+  "build_s": 9.0571242000442,
+  "steps_s": 914.4707390998956,
+  "cpu_s": 2435.9375,
+  "all_processes_own_peak_mb": 19170.1015625,
+  "groups": [
+   {
+    "group": "mp_init_proto_pop",
+    "where": "main process",
+    "wall_s": 1.5676121001597494,
+    "process_wall_s": [],
+    "process_own_peak_mb": [],
+    "disk_read_mb": 1.61376953125
+   },
+   {
+    "group": "mp_disaggregate_accessibility",
+    "where": "4 processes",
+    "wall_s": 117.9469821001403,
+    "process_wall_s": [
+     113.15335899987258,
+     112.94123370014131,
+     113.5352396001108,
+     114.15051149995998
+    ],
+    "process_own_peak_mb": [
+     4257.92578125,
+     4271.94140625,
+     3996.796875,
+     3895.50390625
+    ],
+    "disk_read_mb": 23341.34521484375
+   },
+   {
+    "group": "mp_initialize_hhs",
+    "where": "main process",
+    "wall_s": 4.240173299796879,
+    "process_wall_s": [],
+    "process_own_peak_mb": [],
+    "disk_read_mb": 63.8603515625
+   },
+   {
+    "group": "mp_accessibility",
+    "where": "main process (rows in the split's order)",
+    "wall_s": 122.46957549988292,
+    "process_wall_s": [],
+    "process_own_peak_mb": [],
+    "disk_read_mb": 1357.47216796875
+   },
+   {
+    "group": "mp_households",
+    "where": "4 processes",
+    "wall_s": 520.8150919999462,
+    "process_wall_s": [
+     505.27013449999504,
+     507.3814142998308,
+     503.9118660998065,
+     505.18770770006813
+    ],
+    "process_own_peak_mb": [
+     4086.9375,
+     4096.25,
+     4107.203125,
+     4096.06640625
+    ],
+    "disk_read_mb": 89692.47265625
+   },
+   {
+    "group": "mp_summarize",
+    "where": "main process",
+    "wall_s": 145.864999699872,
+    "process_wall_s": [],
+    "process_own_peak_mb": [],
+    "disk_read_mb": 641.0341796875
+   }
+  ],
+  "steps_done": 52,
+  "own_peak_mb": 16422.16796875,
+  "own_peak_step": "compute_disaggregate_accessibility",
+  "process_peak_mb": 36056.42578125,
+  "process_peak_step": "trip_destination",
+  "min_available_mb": 206.36328125,
+  "min_available_step": "av_ownership",
+  "min_room_mb": 2334.8671875,
+  "rows": {
+   "households": 100000,
+   "persons": 256854,
+   "tours": 353591,
+   "trips": 1005674,
+   "vehicles": 178337
+  },
+  "declared_skims": 1056,
+  "flipped_built": [],
+  "flipped_gb": 96.18257614597678,
+  "output_mb": 2083.0678424835205,
+  "outputs": {
+   "autotrips_AM_high.omx": 7.318489074707031,
+   "autotrips_AM_low.omx": 6.726059913635254,
+   "autotrips_AM_med.omx": 7.087725639343262,
+   "autotrips_EA_high.omx": 5.409578323364258,
+   "autotrips_EA_low.omx": 5.3946638107299805,
+   "autotrips_EA_med.omx": 5.405864715576172,
+   "autotrips_EV_high.omx": 6.340703010559082,
+   "autotrips_EV_low.omx": 6.002028465270996,
+   "autotrips_EV_med.omx": 6.15443229675293,
+   "autotrips_MD_high.omx": 8.2975435256958,
+   "autotrips_MD_low.omx": 7.424332618713379,
+   "autotrips_MD_med.omx": 7.828011512756348,
+   "autotrips_PM_high.omx": 7.505621910095215,
+   "autotrips_PM_low.omx": 6.8345794677734375,
+   "autotrips_PM_med.omx": 7.203250885009766,
+   "data_dict.csv": 0.026513099670410156,
+   "data_dict.txt": 0.045149803161621094,
+   "final_accessibility.csv": 4.099147796630859,
+   "final_checkpoints.csv": 0.0061244964599609375,
+   "final_disaggregate_accessibility.csv": 43.247517585754395,
+   "final_households.csv": 81.67074394226074,
+   "final_joint_tour_participants.csv": 1.5670166015625,
+   "final_land_use.csv": 9.378324508666992,
+   "final_persons.csv": 123.91938972473145,
+   "final_proto_disaggregate_accessibility.csv": 104.12504863739014,
+   "final_tours.csv": 72.5804328918457,
+   "final_trips.csv": 1426.7800064086914,
+   "final_vehicles.csv": 10.83463191986084,
+   "nmottrips_AM.omx": 2.418661117553711,
+   "nmottrips_EA.omx": 1.8140888214111328,
+   "nmottrips_EV.omx": 2.100748062133789,
+   "nmottrips_MD.omx": 2.7479610443115234,
+   "nmottrips_PM.omx": 2.428548812866211,
+   "skim_usage.txt": 0.006117820739746094,
+   "trantrips_AM.omx": 18.45344352722168,
+   "trantrips_EA.omx": 18.378579139709473,
+   "trantrips_EV.omx": 18.448216438293457,
+   "trantrips_MD.omx": 18.568832397460938,
+   "trantrips_PM.omx": 18.489712715148926
+  },
+  "error": null,
+  "traceback": null,
+  "disk_read_mb": 115290.814453125,
+  "projection": null,
+  "steps": [
+   {
+    "kind": "step",
+    "step": "initialize_proto_population",
+    "wall_s": 1.4426504001021385,
+    "cpu_s": 1.421875,
+    "own_peak_mb": 2481.34765625,
+    "process_peak_mb": 1918.30078125,
+    "min_available_mb": 20159.10546875,
+    "disk_read_mb": 1.61376953125,
+    "stats": null,
+    "t": "00:39:03"
+   },
+   {
+    "kind": "step",
+    "step": "compute_disaggregate_accessibility",
+    "group": "mp_disaggregate_accessibility",
+    "wall_s": 106.29051339998841,
+    "cpu_s": 396.1875,
+    "own_peak_mb": 16422.16796875,
+    "process_peak_mb": 31318.0234375,
+    "min_available_mb": 435.44921875,
+    "processes": 4,
+    "process_wall_s": [
+     105.2,
+     104.8,
+     105.5,
+     106.3
+    ],
+    "stats": null,
+    "t": "00:41:01"
+   },
+   {
+    "kind": "step",
+    "step": "initialize_landuse",
+    "wall_s": 0.06937570008449256,
+    "cpu_s": 0.03125,
+    "own_peak_mb": 2772.265625,
+    "process_peak_mb": 997.56640625,
+    "min_available_mb": 21779.0859375,
+    "disk_read_mb": 21.8056640625,
+    "stats": null,
+    "t": "00:41:02"
+   },
+   {
+    "kind": "step",
+    "step": "initialize_households",
+    "wall_s": 3.7471905001439154,
+    "cpu_s": 3.703125,
+    "own_peak_mb": 3529.71484375,
+    "process_peak_mb": 1823.7578125,
+    "min_available_mb": 21013.7734375,
+    "disk_read_mb": 38.375,
+    "stats": null,
+    "t": "00:41:05"
+   },
+   {
+    "kind": "step",
+    "step": "compute_accessibility",
+    "wall_s": 122.37093119998462,
+    "cpu_s": 118.03125,
+    "own_peak_mb": 7171.71875,
+    "process_peak_mb": 6588.67578125,
+    "min_available_mb": 16093.6171875,
+    "disk_read_mb": 1357.47216796875,
+    "stats": null,
+    "t": "00:43:08"
+   },
+   {
+    "kind": "step",
+    "step": "av_ownership",
+    "group": "mp_households",
+    "wall_s": 0.040098699973896146,
+    "cpu_s": 0.125,
+    "own_peak_mb": 10624.91015625,
+    "process_peak_mb": 8249.8984375,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "auto_ownership_simulate",
+    "group": "mp_households",
+    "wall_s": 0.09122900012880564,
+    "cpu_s": 0.34375,
+    "own_peak_mb": 10664.3203125,
+    "process_peak_mb": 8286.328125,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "work_from_home",
+    "group": "mp_households",
+    "wall_s": 0.024395300075411797,
+    "cpu_s": 0.078125,
+    "own_peak_mb": 10649.8203125,
+    "process_peak_mb": 8269.15625,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "external_worker_identification",
+    "group": "mp_households",
+    "wall_s": 0.028958299895748496,
+    "cpu_s": 0.09375,
+    "own_peak_mb": 10650.69140625,
+    "process_peak_mb": 8326.14453125,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "external_workplace_location",
+    "group": "mp_households",
+    "wall_s": 0.12451549991965294,
+    "cpu_s": 0.34375,
+    "own_peak_mb": 11452.07421875,
+    "process_peak_mb": 8403.6796875,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "school_location",
+    "group": "mp_households",
+    "wall_s": 14.75676430016756,
+    "cpu_s": 52.390625,
+    "own_peak_mb": 14210.07421875,
+    "process_peak_mb": 19544.609375,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     14.4,
+     14.8,
+     14.2,
+     14.5
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "workplace_location",
+    "group": "mp_households",
+    "wall_s": 45.01647859998047,
+    "cpu_s": 170.765625,
+    "own_peak_mb": 14882.390625,
+    "process_peak_mb": 27664.55859375,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     44.7,
+     45.0,
+     45.0,
+     44.6
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "transit_pass_subsidy",
+    "group": "mp_households",
+    "wall_s": 0.9839006999973208,
+    "cpu_s": 0.453125,
+    "own_peak_mb": 10850.73046875,
+    "process_peak_mb": 9399.12109375,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.9,
+     0.2,
+     0.6,
+     1.0
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "transit_pass_ownership",
+    "group": "mp_households",
+    "wall_s": 0.04786329995840788,
+    "cpu_s": 0.1875,
+    "own_peak_mb": 10898.140625,
+    "process_peak_mb": 9441.65234375,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "vehicle_type_choice",
+    "group": "mp_households",
+    "wall_s": 16.621487099910155,
+    "cpu_s": 65.796875,
+    "own_peak_mb": 13961.64453125,
+    "process_peak_mb": 12503.45703125,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     16.6,
+     16.6,
+     16.2,
+     16.4
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "adjust_auto_operating_cost",
+    "group": "mp_households",
+    "wall_s": 0.0006788000464439392,
+    "cpu_s": 0.0,
+    "own_peak_mb": 10913.359375,
+    "process_peak_mb": 9468.5859375,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "transponder_ownership",
+    "group": "mp_households",
+    "wall_s": 0.04492049990221858,
+    "cpu_s": 0.171875,
+    "own_peak_mb": 10932.16796875,
+    "process_peak_mb": 9488.7734375,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "free_parking",
+    "group": "mp_households",
+    "wall_s": 0.018376100109890103,
+    "cpu_s": 0.0625,
+    "own_peak_mb": 10934.9375,
+    "process_peak_mb": 9492.609375,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "telecommute_frequency",
+    "group": "mp_households",
+    "wall_s": 0.02442130004055798,
+    "cpu_s": 0.109375,
+    "own_peak_mb": 10945.6796875,
+    "process_peak_mb": 9501.49609375,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "telecommute_status",
+    "group": "mp_households",
+    "wall_s": 0.018504499923437834,
+    "cpu_s": 0.0625,
+    "own_peak_mb": 10940.66796875,
+    "process_peak_mb": 9496.08984375,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "cdap_simulate",
+    "group": "mp_households",
+    "wall_s": 0.3994142999872565,
+    "cpu_s": 1.515625,
+    "own_peak_mb": 11180.4453125,
+    "process_peak_mb": 9741.30078125,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.4,
+     0.4,
+     0.4,
+     0.4
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "mandatory_tour_frequency",
+    "group": "mp_households",
+    "wall_s": 0.08276859996840358,
+    "cpu_s": 0.28125,
+    "own_peak_mb": 10926.64453125,
+    "process_peak_mb": 9488.05078125,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "mandatory_tour_scheduling",
+    "group": "mp_households",
+    "wall_s": 24.849517099792138,
+    "cpu_s": 92.515625,
+    "own_peak_mb": 13476.8828125,
+    "process_peak_mb": 15282.046875,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     24.4,
+     24.7,
+     24.8,
+     24.7
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "school_escorting",
+    "group": "mp_households",
+    "wall_s": 12.953309699892998,
+    "cpu_s": 49.90625,
+    "own_peak_mb": 13958.29296875,
+    "process_peak_mb": 13159.26171875,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     13.0,
+     12.8,
+     12.8,
+     12.6
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "joint_tour_frequency_composition",
+    "group": "mp_households",
+    "wall_s": 0.5829742001369596,
+    "cpu_s": 2.28125,
+    "own_peak_mb": 11466.94140625,
+    "process_peak_mb": 10722.2421875,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.6,
+     0.6,
+     0.6,
+     0.6
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "external_joint_tour_identification",
+    "group": "mp_households",
+    "wall_s": 0.012133399955928326,
+    "cpu_s": 0.03125,
+    "own_peak_mb": 11174.69921875,
+    "process_peak_mb": 10436.609375,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "joint_tour_participation",
+    "group": "mp_households",
+    "wall_s": 0.34910460002720356,
+    "cpu_s": 1.265625,
+    "own_peak_mb": 11534.91796875,
+    "process_peak_mb": 10719.69140625,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.3,
+     0.3,
+     0.3,
+     0.3
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "joint_tour_destination",
+    "group": "mp_households",
+    "wall_s": 4.959679399849847,
+    "cpu_s": 18.453125,
+    "own_peak_mb": 12975.453125,
+    "process_peak_mb": 14101.109375,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     4.7,
+     5.0,
+     4.9,
+     4.9
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "external_joint_tour_destination",
+    "group": "mp_households",
+    "wall_s": 0.19663640018552542,
+    "cpu_s": 0.671875,
+    "own_peak_mb": 11959.6484375,
+    "process_peak_mb": 10490.53515625,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.2,
+     0.2,
+     0.2,
+     0.2
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "joint_tour_scheduling",
+    "group": "mp_households",
+    "wall_s": 2.270476199919358,
+    "cpu_s": 8.796875,
+    "own_peak_mb": 11631.01171875,
+    "process_peak_mb": 10877.87890625,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     2.1,
+     2.3,
+     2.2,
+     2.1
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "non_mandatory_tour_frequency",
+    "group": "mp_households",
+    "wall_s": 4.368365200003609,
+    "cpu_s": 17.390625,
+    "own_peak_mb": 13467.640625,
+    "process_peak_mb": 12732.92578125,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     4.4,
+     4.4,
+     4.4,
+     4.4
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "external_non_mandatory_identification",
+    "group": "mp_households",
+    "wall_s": 0.058048299979418516,
+    "cpu_s": 0.1875,
+    "own_peak_mb": 11289.01171875,
+    "process_peak_mb": 10565.38671875,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.1,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "non_mandatory_tour_destination",
+    "group": "mp_households",
+    "wall_s": 41.189465700183064,
+    "cpu_s": 157.15625,
+    "own_peak_mb": 15893.89453125,
+    "process_peak_mb": 30474.38671875,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     41.2,
+     39.9,
+     40.7,
+     40.9
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "external_non_mandatory_destination",
+    "group": "mp_households",
+    "wall_s": 0.2683629998937249,
+    "cpu_s": 1.015625,
+    "own_peak_mb": 12069.7734375,
+    "process_peak_mb": 10552.35546875,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.3,
+     0.3,
+     0.3,
+     0.3
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "non_mandatory_tour_scheduling",
+    "group": "mp_households",
+    "wall_s": 31.687245999928564,
+    "cpu_s": 118.59375,
+    "own_peak_mb": 13872.41796875,
+    "process_peak_mb": 17186.97265625,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     31.5,
+     31.7,
+     31.1,
+     31.0
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "vehicle_allocation",
+    "group": "mp_households",
+    "wall_s": 3.2589936000294983,
+    "cpu_s": 9.765625,
+    "own_peak_mb": 11988.06640625,
+    "process_peak_mb": 11839.5703125,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     2.3,
+     2.8,
+     2.9,
+     3.3
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "tour_mode_choice_simulate",
+    "group": "mp_households",
+    "wall_s": 3.329081199830398,
+    "cpu_s": 12.015625,
+    "own_peak_mb": 12814.53515625,
+    "process_peak_mb": 14318.16015625,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     3.3,
+     3.3,
+     3.3,
+     3.2
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "atwork_subtour_frequency",
+    "group": "mp_households",
+    "wall_s": 0.07575630000792444,
+    "cpu_s": 0.28125,
+    "own_peak_mb": 11422.19921875,
+    "process_peak_mb": 11283.53125,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "atwork_subtour_destination",
+    "group": "mp_households",
+    "wall_s": 6.035571400076151,
+    "cpu_s": 21.921875,
+    "own_peak_mb": 14522.33984375,
+    "process_peak_mb": 15959.06640625,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     6.0,
+     5.9,
+     5.9,
+     6.0
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "atwork_subtour_scheduling",
+    "group": "mp_households",
+    "wall_s": 0.7204263999592513,
+    "cpu_s": 2.671875,
+    "own_peak_mb": 11681.27734375,
+    "process_peak_mb": 11624.7578125,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.7,
+     0.7,
+     0.7,
+     0.6
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "atwork_subtour_mode_choice",
+    "group": "mp_households",
+    "wall_s": 0.29143729992210865,
+    "cpu_s": 1.046875,
+    "own_peak_mb": 12430.8359375,
+    "process_peak_mb": 11737.2265625,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.3,
+     0.3,
+     0.3,
+     0.3
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "stop_frequency",
+    "group": "mp_households",
+    "wall_s": 0.8327819001860917,
+    "cpu_s": 3.25,
+    "own_peak_mb": 12106.3359375,
+    "process_peak_mb": 12067.90234375,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.8,
+     0.8,
+     0.8,
+     0.8
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "trip_purpose",
+    "group": "mp_households",
+    "wall_s": 0.13977580005303025,
+    "cpu_s": 0.546875,
+    "own_peak_mb": 11483.99609375,
+    "process_peak_mb": 11443.7265625,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "trip_destination",
+    "group": "mp_households",
+    "wall_s": 241.05727240000851,
+    "cpu_s": 878.8125,
+    "own_peak_mb": 16386.45703125,
+    "process_peak_mb": 36056.42578125,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     239.5,
+     241.1,
+     238.2,
+     239.5
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "trip_purpose_and_destination",
+    "group": "mp_households",
+    "wall_s": 0.3283439998049289,
+    "cpu_s": 0.34375,
+    "own_peak_mb": 11509.03515625,
+    "process_peak_mb": 3310.02734375,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.3
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "trip_scheduling",
+    "group": "mp_households",
+    "wall_s": 0.6228509999345988,
+    "cpu_s": 2.078125,
+    "own_peak_mb": 11834.375,
+    "process_peak_mb": 3653.953125,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     0.5,
+     0.6,
+     0.5,
+     0.5
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "trip_mode_choice",
+    "group": "mp_households",
+    "wall_s": 12.745209999848157,
+    "cpu_s": 46.578125,
+    "own_peak_mb": 14971.15234375,
+    "process_peak_mb": 11889.70703125,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     12.7,
+     12.5,
+     12.7,
+     12.6
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "parking_location",
+    "group": "mp_households",
+    "wall_s": 8.242816199781373,
+    "cpu_s": 31.890625,
+    "own_peak_mb": 12976.44140625,
+    "process_peak_mb": 4837.796875,
+    "min_available_mb": 206.36328125,
+    "processes": 4,
+    "process_wall_s": [
+     7.7,
+     8.2,
+     7.7,
+     8.2
+    ],
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "write_data_dictionary",
+    "wall_s": 0.04747219989076257,
+    "cpu_s": 0.015625,
+    "own_peak_mb": 3841.34765625,
+    "process_peak_mb": 1898.671875,
+    "min_available_mb": 21638.15234375,
+    "disk_read_mb": 1.72705078125,
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "track_skim_usage",
+    "wall_s": 0.0010005999356508255,
+    "cpu_s": 0.0,
+    "own_peak_mb": 3841.34765625,
+    "process_peak_mb": 1898.6796875,
+    "min_available_mb": 21639.7109375,
+    "disk_read_mb": 3.0390625,
+    "stats": null,
+    "t": "00:51:49"
+   },
+   {
+    "kind": "step",
+    "step": "write_trip_matrices",
+    "wall_s": 129.4604489998892,
+    "cpu_s": 128.59375,
+    "own_peak_mb": 7363.27734375,
+    "process_peak_mb": 8371.36328125,
+    "min_available_mb": 14930.71484375,
+    "disk_read_mb": 479.685546875,
+    "stats": null,
+    "t": "00:53:59"
+   },
+   {
+    "kind": "step",
+    "step": "write_tables",
+    "wall_s": 15.838861899916083,
+    "cpu_s": 15.703125,
+    "own_peak_mb": 5859.8359375,
+    "process_peak_mb": 4195.1640625,
+    "min_available_mb": 17957.38671875,
+    "disk_read_mb": 154.85986328125,
+    "stats": null,
+    "t": "00:54:15"
+   }
+  ],
+  "memory_trace": [
+   {
+    "s": 5.1,
+    "working_set_mb": 2957,
+    "own_mb": 3580,
+    "available_mb": 18866,
+    "room_mb": 17866,
+    "commit_mb": 21161,
+    "disk_read_mb": 155
+   },
+   {
+    "s": 10.1,
+    "working_set_mb": 1190,
+    "own_mb": 1738,
+    "available_mb": 20657,
+    "room_mb": 19751,
+    "commit_mb": 19277,
+    "disk_read_mb": 159
+   },
+   {
+    "s": 15.2,
+    "working_set_mb": 1318,
+    "own_mb": 1866,
+    "available_mb": 20529,
+    "room_mb": 19633,
+    "commit_mb": 19394,
+    "disk_read_mb": 162
+   },
+   {
+    "s": 20.3,
+    "working_set_mb": 6987,
+    "own_mb": 9922,
+    "available_mb": 15072,
+    "room_mb": 11568,
+    "commit_mb": 27459,
+    "disk_read_mb": 166
+   },
+   {
+    "s": 25.3,
+    "working_set_mb": 8707,
+    "own_mb": 11607,
+    "available_mb": 13019,
+    "room_mb": 9922,
+    "commit_mb": 29105,
+    "disk_read_mb": 167
+   },
+   {
+    "s": 30.4,
+    "working_set_mb": 8103,
+    "own_mb": 10923,
+    "available_mb": 13853,
+    "room_mb": 10622,
+    "commit_mb": 28406,
+    "disk_read_mb": 177
+   },
+   {
+    "s": 35.5,
+    "working_set_mb": 8224,
+    "own_mb": 11032,
+    "available_mb": 13816,
+    "room_mb": 10529,
+    "commit_mb": 28499,
+    "disk_read_mb": 177
+   },
+   {
+    "s": 40.5,
+    "working_set_mb": 9939,
+    "own_mb": 13146,
+    "available_mb": 11657,
+    "room_mb": 8098,
+    "commit_mb": 30929,
+    "disk_read_mb": 1359
+   },
+   {
+    "s": 45.6,
+    "working_set_mb": 17678,
+    "own_mb": 15540,
+    "available_mb": 5568,
+    "room_mb": 5953,
+    "commit_mb": 33074,
+    "disk_read_mb": 4383
+   },
+   {
+    "s": 50.7,
+    "working_set_mb": 20650,
+    "own_mb": 14109,
+    "available_mb": 3548,
+    "room_mb": 7330,
+    "commit_mb": 31697,
+    "disk_read_mb": 7047
+   },
+   {
+    "s": 55.7,
+    "working_set_mb": 23582,
+    "own_mb": 14200,
+    "available_mb": 1661,
+    "room_mb": 7303,
+    "commit_mb": 31724,
+    "disk_read_mb": 9051
+   },
+   {
+    "s": 60.8,
+    "working_set_mb": 23450,
+    "own_mb": 14287,
+    "available_mb": 1946,
+    "room_mb": 7204,
+    "commit_mb": 31823,
+    "disk_read_mb": 10640
+   },
+   {
+    "s": 65.8,
+    "working_set_mb": 24358,
+    "own_mb": 13898,
+    "available_mb": 2151,
+    "room_mb": 7593,
+    "commit_mb": 31434,
+    "disk_read_mb": 12089
+   },
+   {
+    "s": 70.9,
+    "working_set_mb": 25990,
+    "own_mb": 14760,
+    "available_mb": 740,
+    "room_mb": 6714,
+    "commit_mb": 32314,
+    "disk_read_mb": 13812
+   },
+   {
+    "s": 75.9,
+    "working_set_mb": 23479,
+    "own_mb": 12571,
+    "available_mb": 3707,
+    "room_mb": 8919,
+    "commit_mb": 30108,
+    "disk_read_mb": 14399
+   },
+   {
+    "s": 81.0,
+    "working_set_mb": 26659,
+    "own_mb": 15247,
+    "available_mb": 539,
+    "room_mb": 6229,
+    "commit_mb": 32798,
+    "disk_read_mb": 15762
+   },
+   {
+    "s": 86.0,
+    "working_set_mb": 26158,
+    "own_mb": 14064,
+    "available_mb": 1164,
+    "room_mb": 7436,
+    "commit_mb": 31591,
+    "disk_read_mb": 17170
+   },
+   {
+    "s": 91.1,
+    "working_set_mb": 27718,
+    "own_mb": 14476,
+    "available_mb": 1714,
+    "room_mb": 7032,
+    "commit_mb": 31995,
+    "disk_read_mb": 17979
+   },
+   {
+    "s": 96.1,
+    "working_set_mb": 28081,
+    "own_mb": 14893,
+    "available_mb": 1499,
+    "room_mb": 6620,
+    "commit_mb": 32407,
+    "disk_read_mb": 18594
+   },
+   {
+    "s": 101.2,
+    "working_set_mb": 27244,
+    "own_mb": 13979,
+    "available_mb": 2344,
+    "room_mb": 7536,
+    "commit_mb": 31491,
+    "disk_read_mb": 18602
+   },
+   {
+    "s": 106.2,
+    "working_set_mb": 27828,
+    "own_mb": 14466,
+    "available_mb": 1705,
+    "room_mb": 7011,
+    "commit_mb": 32016,
+    "disk_read_mb": 18726
+   },
+   {
+    "s": 111.3,
+    "working_set_mb": 29082,
+    "own_mb": 16714,
+    "available_mb": 593,
+    "room_mb": 4782,
+    "commit_mb": 34245,
+    "disk_read_mb": 19983
+   },
+   {
+    "s": 116.3,
+    "working_set_mb": 29520,
+    "own_mb": 15945,
+    "available_mb": 1049,
+    "room_mb": 5579,
+    "commit_mb": 33448,
+    "disk_read_mb": 21041
+   },
+   {
+    "s": 121.4,
+    "working_set_mb": 29162,
+    "own_mb": 16577,
+    "available_mb": 1132,
+    "room_mb": 4951,
+    "commit_mb": 34077,
+    "disk_read_mb": 21899
+   },
+   {
+    "s": 126.4,
+    "working_set_mb": 29239,
+    "own_mb": 17308,
+    "available_mb": 828,
+    "room_mb": 4218,
+    "commit_mb": 34809,
+    "disk_read_mb": 22711
+   },
+   {
+    "s": 131.5,
+    "working_set_mb": 10849,
+    "own_mb": 12000,
+    "available_mb": 13026,
+    "room_mb": 9538,
+    "commit_mb": 29489,
+    "disk_read_mb": 23306
+   },
+   {
+    "s": 136.6,
+    "working_set_mb": 1364,
+    "own_mb": 3108,
+    "available_mb": 21447,
+    "room_mb": 18555,
+    "commit_mb": 20472,
+    "disk_read_mb": 23568
+   },
+   {
+    "s": 141.6,
+    "working_set_mb": 1812,
+    "own_mb": 3016,
+    "available_mb": 21008,
+    "room_mb": 18655,
+    "commit_mb": 20372,
+    "disk_read_mb": 24097
+   },
+   {
+    "s": 146.7,
+    "working_set_mb": 3221,
+    "own_mb": 4159,
+    "available_mb": 19608,
+    "room_mb": 17538,
+    "commit_mb": 21489,
+    "disk_read_mb": 24460
+   },
+   {
+    "s": 151.7,
+    "working_set_mb": 3026,
+    "own_mb": 3922,
+    "available_mb": 19843,
+    "room_mb": 17774,
+    "commit_mb": 21253,
+    "disk_read_mb": 24543
+   },
+   {
+    "s": 156.8,
+    "working_set_mb": 4323,
+    "own_mb": 5195,
+    "available_mb": 18490,
+    "room_mb": 16501,
+    "commit_mb": 22526,
+    "disk_read_mb": 24604
+   },
+   {
+    "s": 161.8,
+    "working_set_mb": 3519,
+    "own_mb": 4361,
+    "available_mb": 19313,
+    "room_mb": 17337,
+    "commit_mb": 21690,
+    "disk_read_mb": 24627
+   },
+   {
+    "s": 166.9,
+    "working_set_mb": 2544,
+    "own_mb": 3364,
+    "available_mb": 20271,
+    "room_mb": 18329,
+    "commit_mb": 20698,
+    "disk_read_mb": 24655
+   },
+   {
+    "s": 171.9,
+    "working_set_mb": 4106,
+    "own_mb": 4886,
+    "available_mb": 18733,
+    "room_mb": 16810,
+    "commit_mb": 22217,
+    "disk_read_mb": 24679
+   },
+   {
+    "s": 177.0,
+    "working_set_mb": 3259,
+    "own_mb": 4011,
+    "available_mb": 19487,
+    "room_mb": 17698,
+    "commit_mb": 21329,
+    "disk_read_mb": 24747
+   },
+   {
+    "s": 182.1,
+    "working_set_mb": 4714,
+    "own_mb": 5449,
+    "available_mb": 17952,
+    "room_mb": 16252,
+    "commit_mb": 22775,
+    "disk_read_mb": 24862
+   },
+   {
+    "s": 187.1,
+    "working_set_mb": 3805,
+    "own_mb": 4522,
+    "available_mb": 18851,
+    "room_mb": 17168,
+    "commit_mb": 21859,
+    "disk_read_mb": 24867
+   },
+   {
+    "s": 192.2,
+    "working_set_mb": 2859,
+    "own_mb": 3562,
+    "available_mb": 19781,
+    "room_mb": 18127,
+    "commit_mb": 20900,
+    "disk_read_mb": 24873
+   },
+   {
+    "s": 197.2,
+    "working_set_mb": 4469,
+    "own_mb": 5168,
+    "available_mb": 18202,
+    "room_mb": 16535,
+    "commit_mb": 22492,
+    "disk_read_mb": 24875
+   },
+   {
+    "s": 202.3,
+    "working_set_mb": 3733,
+    "own_mb": 4424,
+    "available_mb": 18922,
+    "room_mb": 17275,
+    "commit_mb": 21752,
+    "disk_read_mb": 24879
+   },
+   {
+    "s": 207.3,
+    "working_set_mb": 3067,
+    "own_mb": 3755,
+    "available_mb": 19607,
+    "room_mb": 17948,
+    "commit_mb": 21079,
+    "disk_read_mb": 24880
+   },
+   {
+    "s": 212.4,
+    "working_set_mb": 4682,
+    "own_mb": 5368,
+    "available_mb": 17987,
+    "room_mb": 16336,
+    "commit_mb": 22691,
+    "disk_read_mb": 24883
+   },
+   {
+    "s": 217.4,
+    "working_set_mb": 3941,
+    "own_mb": 4609,
+    "available_mb": 18709,
+    "room_mb": 17094,
+    "commit_mb": 21933,
+    "disk_read_mb": 24892
+   },
+   {
+    "s": 222.5,
+    "working_set_mb": 3111,
+    "own_mb": 3757,
+    "available_mb": 19547,
+    "room_mb": 17947,
+    "commit_mb": 21080,
+    "disk_read_mb": 24898
+   },
+   {
+    "s": 227.5,
+    "working_set_mb": 4782,
+    "own_mb": 5413,
+    "available_mb": 17882,
+    "room_mb": 16282,
+    "commit_mb": 22745,
+    "disk_read_mb": 24904
+   },
+   {
+    "s": 232.6,
+    "working_set_mb": 3239,
+    "own_mb": 3852,
+    "available_mb": 19432,
+    "room_mb": 17849,
+    "commit_mb": 21178,
+    "disk_read_mb": 24905
+   },
+   {
+    "s": 237.7,
+    "working_set_mb": 4909,
+    "own_mb": 5508,
+    "available_mb": 17748,
+    "room_mb": 16208,
+    "commit_mb": 22819,
+    "disk_read_mb": 24906
+   },
+   {
+    "s": 242.7,
+    "working_set_mb": 6563,
+    "own_mb": 7141,
+    "available_mb": 16094,
+    "room_mb": 14571,
+    "commit_mb": 24456,
+    "disk_read_mb": 24906
+   },
+   {
+    "s": 247.8,
+    "working_set_mb": 4114,
+    "own_mb": 4668,
+    "available_mb": 18555,
+    "room_mb": 17051,
+    "commit_mb": 21976,
+    "disk_read_mb": 24914
+   },
+   {
+    "s": 252.8,
+    "working_set_mb": 5806,
+    "own_mb": 6352,
+    "available_mb": 16861,
+    "room_mb": 15370,
+    "commit_mb": 23657,
+    "disk_read_mb": 24924
+   },
+   {
+    "s": 257.9,
+    "working_set_mb": 4146,
+    "own_mb": 4682,
+    "available_mb": 18527,
+    "room_mb": 17023,
+    "commit_mb": 22004,
+    "disk_read_mb": 24926
+   },
+   {
+    "s": 263.0,
+    "working_set_mb": 2407,
+    "own_mb": 2915,
+    "available_mb": 20223,
+    "room_mb": 18804,
+    "commit_mb": 20223,
+    "disk_read_mb": 24931
+   },
+   {
+    "s": 268.0,
+    "working_set_mb": 2747,
+    "own_mb": 3150,
+    "available_mb": 19836,
+    "room_mb": 18575,
+    "commit_mb": 20452,
+    "disk_read_mb": 24949
+   },
+   {
+    "s": 273.1,
+    "working_set_mb": 2849,
+    "own_mb": 3242,
+    "available_mb": 19798,
+    "room_mb": 18493,
+    "commit_mb": 20534,
+    "disk_read_mb": 24949
+   },
+   {
+    "s": 278.2,
+    "working_set_mb": 3131,
+    "own_mb": 3525,
+    "available_mb": 19536,
+    "room_mb": 18208,
+    "commit_mb": 20820,
+    "disk_read_mb": 24951
+   },
+   {
+    "s": 283.3,
+    "working_set_mb": 10071,
+    "own_mb": 12881,
+    "available_mb": 12686,
+    "room_mb": 8834,
+    "commit_mb": 30193,
+    "disk_read_mb": 25070
+   },
+   {
+    "s": 288.3,
+    "working_set_mb": 10811,
+    "own_mb": 13574,
+    "available_mb": 11965,
+    "room_mb": 8105,
+    "commit_mb": 30922,
+    "disk_read_mb": 25122
+   },
+   {
+    "s": 293.4,
+    "working_set_mb": 16669,
+    "own_mb": 15886,
+    "available_mb": 7978,
+    "room_mb": 5623,
+    "commit_mb": 33404,
+    "disk_read_mb": 27250
+   },
+   {
+    "s": 298.5,
+    "working_set_mb": 17852,
+    "own_mb": 15317,
+    "available_mb": 7397,
+    "room_mb": 6286,
+    "commit_mb": 32741,
+    "disk_read_mb": 27611
+   },
+   {
+    "s": 303.5,
+    "working_set_mb": 12591,
+    "own_mb": 14485,
+    "available_mb": 10927,
+    "room_mb": 7218,
+    "commit_mb": 31809,
+    "disk_read_mb": 29115
+   },
+   {
+    "s": 308.6,
+    "working_set_mb": 12523,
+    "own_mb": 14386,
+    "available_mb": 11042,
+    "room_mb": 7326,
+    "commit_mb": 31701,
+    "disk_read_mb": 29117
+   },
+   {
+    "s": 313.7,
+    "working_set_mb": 16275,
+    "own_mb": 15874,
+    "available_mb": 7983,
+    "room_mb": 5681,
+    "commit_mb": 33346,
+    "disk_read_mb": 30551
+   },
+   {
+    "s": 318.7,
+    "working_set_mb": 20592,
+    "own_mb": 15658,
+    "available_mb": 5185,
+    "room_mb": 5904,
+    "commit_mb": 33123,
+    "disk_read_mb": 32967
+   },
+   {
+    "s": 323.8,
+    "working_set_mb": 20275,
+    "own_mb": 15335,
+    "available_mb": 5446,
+    "room_mb": 6187,
+    "commit_mb": 32840,
+    "disk_read_mb": 33164
+   },
+   {
+    "s": 328.8,
+    "working_set_mb": 24876,
+    "own_mb": 15982,
+    "available_mb": 2643,
+    "room_mb": 5617,
+    "commit_mb": 33410,
+    "disk_read_mb": 34769
+   },
+   {
+    "s": 333.9,
+    "working_set_mb": 26143,
+    "own_mb": 15938,
+    "available_mb": 2015,
+    "room_mb": 5655,
+    "commit_mb": 33372,
+    "disk_read_mb": 35387
+   },
+   {
+    "s": 338.9,
+    "working_set_mb": 26094,
+    "own_mb": 15899,
+    "available_mb": 1597,
+    "room_mb": 5675,
+    "commit_mb": 33352,
+    "disk_read_mb": 36596
+   },
+   {
+    "s": 344.0,
+    "working_set_mb": 28153,
+    "own_mb": 16162,
+    "available_mb": 1648,
+    "room_mb": 5410,
+    "commit_mb": 33617,
+    "disk_read_mb": 37305
+   },
+   {
+    "s": 349.0,
+    "working_set_mb": 11717,
+    "own_mb": 13737,
+    "available_mb": 13386,
+    "room_mb": 7963,
+    "commit_mb": 31064,
+    "disk_read_mb": 38681
+   },
+   {
+    "s": 354.1,
+    "working_set_mb": 13573,
+    "own_mb": 15624,
+    "available_mb": 11572,
+    "room_mb": 6078,
+    "commit_mb": 32950,
+    "disk_read_mb": 38691
+   },
+   {
+    "s": 359.2,
+    "working_set_mb": 13510,
+    "own_mb": 15554,
+    "available_mb": 11645,
+    "room_mb": 6163,
+    "commit_mb": 32864,
+    "disk_read_mb": 38691
+   },
+   {
+    "s": 364.3,
+    "working_set_mb": 13486,
+    "own_mb": 15516,
+    "available_mb": 11671,
+    "room_mb": 6205,
+    "commit_mb": 32822,
+    "disk_read_mb": 38692
+   },
+   {
+    "s": 369.3,
+    "working_set_mb": 13188,
+    "own_mb": 15491,
+    "available_mb": 11689,
+    "room_mb": 6090,
+    "commit_mb": 32937,
+    "disk_read_mb": 38991
+   },
+   {
+    "s": 374.4,
+    "working_set_mb": 13763,
+    "own_mb": 15096,
+    "available_mb": 10986,
+    "room_mb": 6511,
+    "commit_mb": 32516,
+    "disk_read_mb": 39657
+   },
+   {
+    "s": 379.5,
+    "working_set_mb": 15199,
+    "own_mb": 15579,
+    "available_mb": 9416,
+    "room_mb": 6006,
+    "commit_mb": 33021,
+    "disk_read_mb": 40646
+   },
+   {
+    "s": 384.6,
+    "working_set_mb": 15591,
+    "own_mb": 15175,
+    "available_mb": 9047,
+    "room_mb": 6413,
+    "commit_mb": 32614,
+    "disk_read_mb": 41296
+   },
+   {
+    "s": 389.6,
+    "working_set_mb": 16601,
+    "own_mb": 15283,
+    "available_mb": 8221,
+    "room_mb": 6325,
+    "commit_mb": 32702,
+    "disk_read_mb": 41879
+   },
+   {
+    "s": 394.7,
+    "working_set_mb": 14134,
+    "own_mb": 15510,
+    "available_mb": 11162,
+    "room_mb": 6091,
+    "commit_mb": 32936,
+    "disk_read_mb": 42306
+   },
+   {
+    "s": 399.8,
+    "working_set_mb": 14165,
+    "own_mb": 15523,
+    "available_mb": 11111,
+    "room_mb": 6081,
+    "commit_mb": 32946,
+    "disk_read_mb": 42308
+   },
+   {
+    "s": 404.8,
+    "working_set_mb": 12826,
+    "own_mb": 14146,
+    "available_mb": 12490,
+    "room_mb": 7461,
+    "commit_mb": 31566,
+    "disk_read_mb": 42311
+   },
+   {
+    "s": 409.9,
+    "working_set_mb": 15789,
+    "own_mb": 15143,
+    "available_mb": 10057,
+    "room_mb": 6433,
+    "commit_mb": 32594,
+    "disk_read_mb": 43573
+   },
+   {
+    "s": 414.9,
+    "working_set_mb": 14138,
+    "own_mb": 15461,
+    "available_mb": 11129,
+    "room_mb": 6159,
+    "commit_mb": 32868,
+    "disk_read_mb": 43837
+   },
+   {
+    "s": 420.0,
+    "working_set_mb": 13532,
+    "own_mb": 14914,
+    "available_mb": 11750,
+    "room_mb": 6689,
+    "commit_mb": 32339,
+    "disk_read_mb": 44032
+   },
+   {
+    "s": 425.0,
+    "working_set_mb": 17236,
+    "own_mb": 15795,
+    "available_mb": 9260,
+    "room_mb": 5775,
+    "commit_mb": 33252,
+    "disk_read_mb": 44714
+   },
+   {
+    "s": 430.1,
+    "working_set_mb": 20514,
+    "own_mb": 16967,
+    "available_mb": 6672,
+    "room_mb": 4619,
+    "commit_mb": 34408,
+    "disk_read_mb": 45664
+   },
+   {
+    "s": 435.2,
+    "working_set_mb": 23548,
+    "own_mb": 16502,
+    "available_mb": 5541,
+    "room_mb": 5077,
+    "commit_mb": 33950,
+    "disk_read_mb": 46844
+   },
+   {
+    "s": 440.2,
+    "working_set_mb": 22839,
+    "own_mb": 15788,
+    "available_mb": 6273,
+    "room_mb": 5800,
+    "commit_mb": 33227,
+    "disk_read_mb": 46845
+   },
+   {
+    "s": 445.3,
+    "working_set_mb": 28457,
+    "own_mb": 17037,
+    "available_mb": 3066,
+    "room_mb": 4535,
+    "commit_mb": 34492,
+    "disk_read_mb": 48393
+   },
+   {
+    "s": 450.4,
+    "working_set_mb": 29063,
+    "own_mb": 16484,
+    "available_mb": 3156,
+    "room_mb": 5101,
+    "commit_mb": 33926,
+    "disk_read_mb": 48758
+   },
+   {
+    "s": 455.4,
+    "working_set_mb": 30313,
+    "own_mb": 16909,
+    "available_mb": 2527,
+    "room_mb": 4652,
+    "commit_mb": 34375,
+    "disk_read_mb": 49091
+   },
+   {
+    "s": 460.5,
+    "working_set_mb": 13700,
+    "own_mb": 15550,
+    "available_mb": 11684,
+    "room_mb": 6031,
+    "commit_mb": 32996,
+    "disk_read_mb": 49491
+   },
+   {
+    "s": 465.6,
+    "working_set_mb": 15404,
+    "own_mb": 16002,
+    "available_mb": 9810,
+    "room_mb": 5574,
+    "commit_mb": 33453,
+    "disk_read_mb": 50280
+   },
+   {
+    "s": 470.6,
+    "working_set_mb": 16226,
+    "own_mb": 16007,
+    "available_mb": 9046,
+    "room_mb": 5578,
+    "commit_mb": 33449,
+    "disk_read_mb": 50799
+   },
+   {
+    "s": 475.7,
+    "working_set_mb": 17503,
+    "own_mb": 16350,
+    "available_mb": 7875,
+    "room_mb": 5242,
+    "commit_mb": 33785,
+    "disk_read_mb": 51408
+   },
+   {
+    "s": 480.8,
+    "working_set_mb": 17675,
+    "own_mb": 15497,
+    "available_mb": 7930,
+    "room_mb": 6076,
+    "commit_mb": 32952,
+    "disk_read_mb": 52043
+   },
+   {
+    "s": 485.8,
+    "working_set_mb": 18882,
+    "own_mb": 15564,
+    "available_mb": 6885,
+    "room_mb": 6014,
+    "commit_mb": 33013,
+    "disk_read_mb": 52732
+   },
+   {
+    "s": 490.9,
+    "working_set_mb": 14010,
+    "own_mb": 14305,
+    "available_mb": 11184,
+    "room_mb": 7295,
+    "commit_mb": 31732,
+    "disk_read_mb": 53190
+   },
+   {
+    "s": 495.9,
+    "working_set_mb": 15927,
+    "own_mb": 15432,
+    "available_mb": 9642,
+    "room_mb": 6067,
+    "commit_mb": 32960,
+    "disk_read_mb": 53902
+   },
+   {
+    "s": 501.0,
+    "working_set_mb": 17075,
+    "own_mb": 16236,
+    "available_mb": 9398,
+    "room_mb": 5353,
+    "commit_mb": 33674,
+    "disk_read_mb": 54868
+   },
+   {
+    "s": 506.1,
+    "working_set_mb": 14991,
+    "own_mb": 15567,
+    "available_mb": 10926,
+    "room_mb": 6039,
+    "commit_mb": 32988,
+    "disk_read_mb": 55151
+   },
+   {
+    "s": 511.2,
+    "working_set_mb": 18109,
+    "own_mb": 16925,
+    "available_mb": 8246,
+    "room_mb": 4683,
+    "commit_mb": 34344,
+    "disk_read_mb": 56180
+   },
+   {
+    "s": 516.3,
+    "working_set_mb": 19871,
+    "own_mb": 16091,
+    "available_mb": 6616,
+    "room_mb": 5461,
+    "commit_mb": 33566,
+    "disk_read_mb": 57659
+   },
+   {
+    "s": 521.3,
+    "working_set_mb": 20815,
+    "own_mb": 16439,
+    "available_mb": 5779,
+    "room_mb": 5157,
+    "commit_mb": 33870,
+    "disk_read_mb": 58101
+   },
+   {
+    "s": 526.4,
+    "working_set_mb": 22362,
+    "own_mb": 16365,
+    "available_mb": 4335,
+    "room_mb": 5154,
+    "commit_mb": 33873,
+    "disk_read_mb": 59322
+   },
+   {
+    "s": 531.5,
+    "working_set_mb": 26310,
+    "own_mb": 17352,
+    "available_mb": 888,
+    "room_mb": 4088,
+    "commit_mb": 34939,
+    "disk_read_mb": 61723
+   },
+   {
+    "s": 536.6,
+    "working_set_mb": 25948,
+    "own_mb": 16557,
+    "available_mb": 1490,
+    "room_mb": 4933,
+    "commit_mb": 34094,
+    "disk_read_mb": 64723
+   },
+   {
+    "s": 541.6,
+    "working_set_mb": 26426,
+    "own_mb": 16977,
+    "available_mb": 1616,
+    "room_mb": 4551,
+    "commit_mb": 34476,
+    "disk_read_mb": 66504
+   },
+   {
+    "s": 546.7,
+    "working_set_mb": 25904,
+    "own_mb": 16452,
+    "available_mb": 2736,
+    "room_mb": 5088,
+    "commit_mb": 33939,
+    "disk_read_mb": 66505
+   },
+   {
+    "s": 551.7,
+    "working_set_mb": 27498,
+    "own_mb": 16802,
+    "available_mb": 1573,
+    "room_mb": 4700,
+    "commit_mb": 34327,
+    "disk_read_mb": 67607
+   },
+   {
+    "s": 556.8,
+    "working_set_mb": 28118,
+    "own_mb": 17843,
+    "available_mb": 527,
+    "room_mb": 3623,
+    "commit_mb": 35404,
+    "disk_read_mb": 69607
+   },
+   {
+    "s": 561.8,
+    "working_set_mb": 27721,
+    "own_mb": 18585,
+    "available_mb": 630,
+    "room_mb": 2926,
+    "commit_mb": 36102,
+    "disk_read_mb": 71700
+   },
+   {
+    "s": 566.9,
+    "working_set_mb": 26425,
+    "own_mb": 16276,
+    "available_mb": 2904,
+    "room_mb": 5247,
+    "commit_mb": 33780,
+    "disk_read_mb": 72952
+   },
+   {
+    "s": 571.9,
+    "working_set_mb": 26357,
+    "own_mb": 16206,
+    "available_mb": 2809,
+    "room_mb": 5327,
+    "commit_mb": 33700,
+    "disk_read_mb": 72958
+   },
+   {
+    "s": 577.0,
+    "working_set_mb": 26982,
+    "own_mb": 16283,
+    "available_mb": 2545,
+    "room_mb": 5208,
+    "commit_mb": 33819,
+    "disk_read_mb": 73432
+   },
+   {
+    "s": 582.0,
+    "working_set_mb": 29336,
+    "own_mb": 17886,
+    "available_mb": 546,
+    "room_mb": 3600,
+    "commit_mb": 35427,
+    "disk_read_mb": 75507
+   },
+   {
+    "s": 587.1,
+    "working_set_mb": 28694,
+    "own_mb": 17097,
+    "available_mb": 1423,
+    "room_mb": 4270,
+    "commit_mb": 34757,
+    "disk_read_mb": 77463
+   },
+   {
+    "s": 592.1,
+    "working_set_mb": 29069,
+    "own_mb": 16637,
+    "available_mb": 1733,
+    "room_mb": 4808,
+    "commit_mb": 34219,
+    "disk_read_mb": 78957
+   },
+   {
+    "s": 597.2,
+    "working_set_mb": 29277,
+    "own_mb": 16325,
+    "available_mb": 1939,
+    "room_mb": 5207,
+    "commit_mb": 33820,
+    "disk_read_mb": 79221
+   },
+   {
+    "s": 602.2,
+    "working_set_mb": 30492,
+    "own_mb": 17909,
+    "available_mb": 757,
+    "room_mb": 3616,
+    "commit_mb": 35411,
+    "disk_read_mb": 80978
+   },
+   {
+    "s": 607.3,
+    "working_set_mb": 28885,
+    "own_mb": 16292,
+    "available_mb": 2168,
+    "room_mb": 5107,
+    "commit_mb": 33920,
+    "disk_read_mb": 82619
+   },
+   {
+    "s": 612.4,
+    "working_set_mb": 29696,
+    "own_mb": 16258,
+    "available_mb": 1869,
+    "room_mb": 5259,
+    "commit_mb": 33769,
+    "disk_read_mb": 82997
+   },
+   {
+    "s": 617.4,
+    "working_set_mb": 31390,
+    "own_mb": 16926,
+    "available_mb": 716,
+    "room_mb": 4516,
+    "commit_mb": 34511,
+    "disk_read_mb": 84035
+   },
+   {
+    "s": 622.5,
+    "working_set_mb": 29943,
+    "own_mb": 16387,
+    "available_mb": 2211,
+    "room_mb": 5106,
+    "commit_mb": 33921,
+    "disk_read_mb": 85388
+   },
+   {
+    "s": 627.6,
+    "working_set_mb": 31673,
+    "own_mb": 16346,
+    "available_mb": 1264,
+    "room_mb": 5148,
+    "commit_mb": 33879,
+    "disk_read_mb": 86627
+   },
+   {
+    "s": 632.6,
+    "working_set_mb": 32465,
+    "own_mb": 16487,
+    "available_mb": 791,
+    "room_mb": 5028,
+    "commit_mb": 33999,
+    "disk_read_mb": 87042
+   },
+   {
+    "s": 637.7,
+    "working_set_mb": 32440,
+    "own_mb": 16443,
+    "available_mb": 764,
+    "room_mb": 5049,
+    "commit_mb": 33978,
+    "disk_read_mb": 87200
+   },
+   {
+    "s": 642.7,
+    "working_set_mb": 30833,
+    "own_mb": 17472,
+    "available_mb": 1254,
+    "room_mb": 4021,
+    "commit_mb": 35006,
+    "disk_read_mb": 89021
+   },
+   {
+    "s": 647.8,
+    "working_set_mb": 30474,
+    "own_mb": 17209,
+    "available_mb": 1113,
+    "room_mb": 4304,
+    "commit_mb": 34724,
+    "disk_read_mb": 91348
+   },
+   {
+    "s": 652.9,
+    "working_set_mb": 29970,
+    "own_mb": 17332,
+    "available_mb": 1115,
+    "room_mb": 4198,
+    "commit_mb": 34829,
+    "disk_read_mb": 93292
+   },
+   {
+    "s": 658.0,
+    "working_set_mb": 30108,
+    "own_mb": 15737,
+    "available_mb": 1601,
+    "room_mb": 5798,
+    "commit_mb": 33229,
+    "disk_read_mb": 94439
+   },
+   {
+    "s": 663.1,
+    "working_set_mb": 31307,
+    "own_mb": 16231,
+    "available_mb": 712,
+    "room_mb": 5303,
+    "commit_mb": 33724,
+    "disk_read_mb": 95105
+   },
+   {
+    "s": 668.1,
+    "working_set_mb": 30479,
+    "own_mb": 17335,
+    "available_mb": 687,
+    "room_mb": 4199,
+    "commit_mb": 34828,
+    "disk_read_mb": 97038
+   },
+   {
+    "s": 673.2,
+    "working_set_mb": 30203,
+    "own_mb": 16421,
+    "available_mb": 1285,
+    "room_mb": 5113,
+    "commit_mb": 33914,
+    "disk_read_mb": 97627
+   },
+   {
+    "s": 678.3,
+    "working_set_mb": 29772,
+    "own_mb": 16892,
+    "available_mb": 1110,
+    "room_mb": 4628,
+    "commit_mb": 34399,
+    "disk_read_mb": 99327
+   },
+   {
+    "s": 683.3,
+    "working_set_mb": 29030,
+    "own_mb": 16094,
+    "available_mb": 1843,
+    "room_mb": 5443,
+    "commit_mb": 33584,
+    "disk_read_mb": 99330
+   },
+   {
+    "s": 688.4,
+    "working_set_mb": 30628,
+    "own_mb": 17108,
+    "available_mb": 978,
+    "room_mb": 4379,
+    "commit_mb": 34649,
+    "disk_read_mb": 100896
+   },
+   {
+    "s": 693.5,
+    "working_set_mb": 30046,
+    "own_mb": 15855,
+    "available_mb": 2054,
+    "room_mb": 5668,
+    "commit_mb": 33359,
+    "disk_read_mb": 102227
+   },
+   {
+    "s": 698.6,
+    "working_set_mb": 32090,
+    "own_mb": 16942,
+    "available_mb": 710,
+    "room_mb": 4569,
+    "commit_mb": 34458,
+    "disk_read_mb": 102979
+   },
+   {
+    "s": 703.6,
+    "working_set_mb": 31379,
+    "own_mb": 15788,
+    "available_mb": 1481,
+    "room_mb": 5757,
+    "commit_mb": 33270,
+    "disk_read_mb": 104027
+   },
+   {
+    "s": 708.7,
+    "working_set_mb": 32377,
+    "own_mb": 16821,
+    "available_mb": 647,
+    "room_mb": 4726,
+    "commit_mb": 34302,
+    "disk_read_mb": 104628
+   },
+   {
+    "s": 713.8,
+    "working_set_mb": 32027,
+    "own_mb": 17372,
+    "available_mb": 650,
+    "room_mb": 4175,
+    "commit_mb": 34852,
+    "disk_read_mb": 106378
+   },
+   {
+    "s": 718.8,
+    "working_set_mb": 32585,
+    "own_mb": 16305,
+    "available_mb": 694,
+    "room_mb": 5245,
+    "commit_mb": 33782,
+    "disk_read_mb": 107235
+   },
+   {
+    "s": 723.9,
+    "working_set_mb": 32119,
+    "own_mb": 16308,
+    "available_mb": 970,
+    "room_mb": 5224,
+    "commit_mb": 33803,
+    "disk_read_mb": 108405
+   },
+   {
+    "s": 729.0,
+    "working_set_mb": 32228,
+    "own_mb": 16686,
+    "available_mb": 755,
+    "room_mb": 4855,
+    "commit_mb": 34172,
+    "disk_read_mb": 109131
+   },
+   {
+    "s": 734.1,
+    "working_set_mb": 32114,
+    "own_mb": 16960,
+    "available_mb": 782,
+    "room_mb": 4560,
+    "commit_mb": 34467,
+    "disk_read_mb": 110331
+   },
+   {
+    "s": 739.1,
+    "working_set_mb": 32492,
+    "own_mb": 16083,
+    "available_mb": 1074,
+    "room_mb": 5445,
+    "commit_mb": 33582,
+    "disk_read_mb": 111110
+   },
+   {
+    "s": 744.2,
+    "working_set_mb": 22826,
+    "own_mb": 15032,
+    "available_mb": 6254,
+    "room_mb": 6498,
+    "commit_mb": 32529,
+    "disk_read_mb": 112133
+   },
+   {
+    "s": 749.3,
+    "working_set_mb": 6130,
+    "own_mb": 16036,
+    "available_mb": 18569,
+    "room_mb": 5515,
+    "commit_mb": 33512,
+    "disk_read_mb": 112885
+   },
+   {
+    "s": 754.3,
+    "working_set_mb": 9548,
+    "own_mb": 16445,
+    "available_mb": 15828,
+    "room_mb": 5095,
+    "commit_mb": 33932,
+    "disk_read_mb": 113764
+   },
+   {
+    "s": 759.4,
+    "working_set_mb": 6364,
+    "own_mb": 16098,
+    "available_mb": 18238,
+    "room_mb": 5456,
+    "commit_mb": 33571,
+    "disk_read_mb": 114061
+   },
+   {
+    "s": 764.5,
+    "working_set_mb": 4677,
+    "own_mb": 15683,
+    "available_mb": 20082,
+    "room_mb": 5889,
+    "commit_mb": 33138,
+    "disk_read_mb": 114108
+   },
+   {
+    "s": 769.5,
+    "working_set_mb": 5965,
+    "own_mb": 14709,
+    "available_mb": 18572,
+    "room_mb": 6868,
+    "commit_mb": 32159,
+    "disk_read_mb": 114366
+   },
+   {
+    "s": 774.6,
+    "working_set_mb": 2483,
+    "own_mb": 10022,
+    "available_mb": 20870,
+    "room_mb": 11559,
+    "commit_mb": 27468,
+    "disk_read_mb": 114490
+   },
+   {
+    "s": 779.6,
+    "working_set_mb": 2392,
+    "own_mb": 5221,
+    "available_mb": 21076,
+    "room_mb": 16396,
+    "commit_mb": 22631,
+    "disk_read_mb": 114589
+   },
+   {
+    "s": 784.8,
+    "working_set_mb": 2748,
+    "own_mb": 4605,
+    "available_mb": 20653,
+    "room_mb": 16958,
+    "commit_mb": 22070,
+    "disk_read_mb": 114764
+   },
+   {
+    "s": 789.8,
+    "working_set_mb": 7547,
+    "own_mb": 6734,
+    "available_mb": 15729,
+    "room_mb": 14814,
+    "commit_mb": 24213,
+    "disk_read_mb": 114828
+   },
+   {
+    "s": 794.9,
+    "working_set_mb": 7863,
+    "own_mb": 6851,
+    "available_mb": 15428,
+    "room_mb": 14695,
+    "commit_mb": 24332,
+    "disk_read_mb": 114996
+   },
+   {
+    "s": 799.9,
+    "working_set_mb": 7248,
+    "own_mb": 6237,
+    "available_mb": 16034,
+    "room_mb": 15315,
+    "commit_mb": 23712,
+    "disk_read_mb": 115022
+   },
+   {
+    "s": 805.0,
+    "working_set_mb": 7220,
+    "own_mb": 6211,
+    "available_mb": 16081,
+    "room_mb": 15341,
+    "commit_mb": 23686,
+    "disk_read_mb": 115024
+   },
+   {
+    "s": 810.0,
+    "working_set_mb": 7142,
+    "own_mb": 6157,
+    "available_mb": 16176,
+    "room_mb": 15410,
+    "commit_mb": 23617,
+    "disk_read_mb": 115024
+   },
+   {
+    "s": 815.1,
+    "working_set_mb": 7098,
+    "own_mb": 6115,
+    "available_mb": 16212,
+    "room_mb": 15452,
+    "commit_mb": 23575,
+    "disk_read_mb": 115025
+   },
+   {
+    "s": 820.1,
+    "working_set_mb": 7160,
+    "own_mb": 6165,
+    "available_mb": 16166,
+    "room_mb": 15403,
+    "commit_mb": 23624,
+    "disk_read_mb": 115026
+   },
+   {
+    "s": 825.2,
+    "working_set_mb": 7109,
+    "own_mb": 6117,
+    "available_mb": 16221,
+    "room_mb": 15440,
+    "commit_mb": 23587,
+    "disk_read_mb": 115032
+   },
+   {
+    "s": 830.2,
+    "working_set_mb": 7165,
+    "own_mb": 6166,
+    "available_mb": 16165,
+    "room_mb": 15401,
+    "commit_mb": 23627,
+    "disk_read_mb": 115034
+   },
+   {
+    "s": 835.3,
+    "working_set_mb": 7113,
+    "own_mb": 6117,
+    "available_mb": 16209,
+    "room_mb": 15458,
+    "commit_mb": 23570,
+    "disk_read_mb": 115051
+   },
+   {
+    "s": 840.3,
+    "working_set_mb": 7232,
+    "own_mb": 6224,
+    "available_mb": 16096,
+    "room_mb": 15350,
+    "commit_mb": 23677,
+    "disk_read_mb": 115055
+   },
+   {
+    "s": 845.4,
+    "working_set_mb": 7297,
+    "own_mb": 6296,
+    "available_mb": 16067,
+    "room_mb": 15281,
+    "commit_mb": 23746,
+    "disk_read_mb": 115056
+   },
+   {
+    "s": 850.4,
+    "working_set_mb": 7261,
+    "own_mb": 6258,
+    "available_mb": 16069,
+    "room_mb": 15319,
+    "commit_mb": 23708,
+    "disk_read_mb": 115057
+   },
+   {
+    "s": 855.5,
+    "working_set_mb": 7354,
+    "own_mb": 6342,
+    "available_mb": 15983,
+    "room_mb": 15236,
+    "commit_mb": 23791,
+    "disk_read_mb": 115058
+   },
+   {
+    "s": 860.6,
+    "working_set_mb": 7125,
+    "own_mb": 6140,
+    "available_mb": 16202,
+    "room_mb": 15441,
+    "commit_mb": 23586,
+    "disk_read_mb": 115062
+   },
+   {
+    "s": 865.6,
+    "working_set_mb": 7344,
+    "own_mb": 6358,
+    "available_mb": 15956,
+    "room_mb": 15248,
+    "commit_mb": 23779,
+    "disk_read_mb": 115065
+   },
+   {
+    "s": 870.7,
+    "working_set_mb": 7412,
+    "own_mb": 6424,
+    "available_mb": 15914,
+    "room_mb": 15181,
+    "commit_mb": 23846,
+    "disk_read_mb": 115065
+   },
+   {
+    "s": 875.7,
+    "working_set_mb": 7326,
+    "own_mb": 6337,
+    "available_mb": 16012,
+    "room_mb": 15253,
+    "commit_mb": 23774,
+    "disk_read_mb": 115065
+   },
+   {
+    "s": 880.8,
+    "working_set_mb": 7365,
+    "own_mb": 6378,
+    "available_mb": 15967,
+    "room_mb": 15214,
+    "commit_mb": 23813,
+    "disk_read_mb": 115066
+   },
+   {
+    "s": 885.8,
+    "working_set_mb": 7276,
+    "own_mb": 6307,
+    "available_mb": 16055,
+    "room_mb": 15293,
+    "commit_mb": 23734,
+    "disk_read_mb": 115074
+   },
+   {
+    "s": 890.9,
+    "working_set_mb": 7314,
+    "own_mb": 6328,
+    "available_mb": 16020,
+    "room_mb": 15268,
+    "commit_mb": 23759,
+    "disk_read_mb": 115074
+   },
+   {
+    "s": 895.9,
+    "working_set_mb": 7256,
+    "own_mb": 6282,
+    "available_mb": 16082,
+    "room_mb": 15330,
+    "commit_mb": 23697,
+    "disk_read_mb": 115074
+   },
+   {
+    "s": 901.0,
+    "working_set_mb": 7270,
+    "own_mb": 6285,
+    "available_mb": 16052,
+    "room_mb": 15330,
+    "commit_mb": 23697,
+    "disk_read_mb": 115105
+   },
+   {
+    "s": 906.1,
+    "working_set_mb": 7437,
+    "own_mb": 6426,
+    "available_mb": 15870,
+    "room_mb": 15182,
+    "commit_mb": 23845,
+    "disk_read_mb": 115106
+   },
+   {
+    "s": 911.1,
+    "working_set_mb": 7214,
+    "own_mb": 6197,
+    "available_mb": 16109,
+    "room_mb": 15411,
+    "commit_mb": 23616,
+    "disk_read_mb": 115106
+   },
+   {
+    "s": 916.2,
+    "working_set_mb": 4199,
+    "own_mb": 5861,
+    "available_mb": 18697,
+    "room_mb": 15697,
+    "commit_mb": 23331,
+    "disk_read_mb": 115256
+   },
+   {
+    "s": 921.3,
+    "working_set_mb": 4199,
+    "own_mb": 5861,
+    "available_mb": 18291,
+    "room_mb": 15700,
+    "commit_mb": 23327,
+    "disk_read_mb": 115259
+   },
+   {
+    "s": 926.3,
+    "working_set_mb": 4153,
+    "own_mb": 5817,
+    "available_mb": 18036,
+    "room_mb": 15797,
+    "commit_mb": 23230,
+    "disk_read_mb": 115261
+   }
+  ],
+  "at_stop": null,
+  "note": null,
+  "disk_free_gb_before": 39.0,
+  "asim_core_commit": "f7594027"
  }
 ]
