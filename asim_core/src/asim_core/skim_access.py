@@ -27,6 +27,10 @@ Alternatives, all giving exactly the same values:
   from what was read (``probes/skim_layout``). Periods the step reads few
   skims of, and batches too big to hold, are looked up as with
   ``memory_map``.
+* ``flipped_prefetch``: ``flipped``, and before a batch's rows are read,
+  their pages are asked of the operating system all at once, so the drive
+  reads them together instead of one page fault after another
+  (``skim_flipped.py``).
 
 The time this takes is part of the step's time.
 """
@@ -219,10 +223,11 @@ class FlippedSkims:
     MIN_DECLARED = 8
     DENSE_SHARE = 1 / 8
 
-    def __init__(self, store, names: Iterable[str]):
+    def __init__(self, store, names: Iterable[str], prefetch: bool = False):
         from .skim_flipped import group_of
 
         self._store = store
+        self._prefetch = prefetch
         self._group_of = group_of
         declared: dict[str, int] = {}
         for name in names:
@@ -271,7 +276,7 @@ class FlippedSkims:
         size = len(pairs) * flipped.k * flipped.itemsize
         if counts[1] >= 2 or size > self.BLOCK_BYTES:
             return None
-        block = flipped.gather(pairs)
+        block = flipped.gather(pairs, prefetch=self._prefetch)
         counts[1] += 1
         self.blocks_read += 1
         if held is not None:  # a dead pairs object's block under a reused id
@@ -305,3 +310,12 @@ def flipped(store, names: Iterable[str]):
     if getattr(store, "two_zone", False):  # the TAZ skims, for each batch's TAZ pairs (MAZ tables as before)
         return store.with_taz_access(FlippedSkims(store.taz, [n for n in names if n in store.taz]))
     return FlippedSkims(store, names)
+
+
+@register("skim_access", "flipped_prefetch", agreement="exact",
+          description="flipped, and each batch's pages asked of the operating system all at once before they're "
+                      "read (Windows PrefetchVirtualMemory, Linux madvise), so the drive reads them together")
+def flipped_prefetch(store, names: Iterable[str]):
+    if getattr(store, "two_zone", False):
+        return store.with_taz_access(FlippedSkims(store.taz, [n for n in names if n in store.taz], prefetch=True))
+    return FlippedSkims(store, names, prefetch=True)

@@ -134,6 +134,11 @@ of the files, as the skim cache has).
 
 ## 4. Many skim reads at once, in one process
 
+**Built** for flipped skims: `skim_access: flipped_prefetch`
+(experiments.md, "Asking for a batch's skim pages at once"). On full MTC
+with memory capped, trip_destination 44% faster with a tenth of the bytes
+read; the laptop test (Windows, SANDAG at full scale) is next.
+
 **What it is.** When a step's skim reads go to disk, one process asks for
 one page at a time: it touches a page, waits for the SSD, then the next.
 Instead, before a batch's values are gathered, all of its pages would be

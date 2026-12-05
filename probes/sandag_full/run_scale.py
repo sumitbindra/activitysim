@@ -349,6 +349,7 @@ def hh(n: int) -> int:
 SKIM_SEAMS = {
     "default": {},
     "flipped": {"skim_access": "flipped"},
+    "flipped_prefetch": {"skim_access": "flipped_prefetch"},  # each batch's pages asked for at once first
 }  # (flipped_sorted, in earlier runs: flipped with trip destination's logsums in the skim files' order, removed)
 
 
