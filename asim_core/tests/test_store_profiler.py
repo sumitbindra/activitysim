@@ -47,18 +47,24 @@ def test_saving_without_a_copy_writes_the_same_file(tmp_path):
 
 
 @pytest.mark.parametrize("env", [None, "mimalloc"])
-def test_parquet_files_use_the_system_allocator_unless_one_is_chosen(tmp_path, env):
-    """Reading or writing a table's file switches pyarrow to the system allocator (pyarrow's own keeps
-    the memory it frees), unless ARROW_DEFAULT_MEMORY_POOL chooses one; the file is the same either way."""
+def test_main_process_uses_the_system_allocator_unless_one_is_chosen(tmp_path, env):
+    """The main process of a run in processes switches pyarrow to the system allocator (pyarrow's own
+    keeps the memory it frees), unless ARROW_DEFAULT_MEMORY_POOL chooses one; reading or writing a
+    table's file alone (the workers) leaves pyarrow's; the file is the same either way."""
     import os
     import subprocess
 
     src = str(Path(__file__).resolve().parents[1] / "src")
     code = (f"import sys; sys.path.insert(0, {src!r})\n"
             "import numpy as np, pandas as pd, pyarrow as pa\n"
-            "from asim_core.store import write_frame, release_arrow_memory\n"
+            "from asim_core.store import read_frame, write_frame, release_arrow_memory, use_system_arrow_allocator\n"
+            "default = pa.default_memory_pool().backend_name\n"
             "df = pd.DataFrame({'a': np.arange(1000), 'c': pd.Categorical(['x', 'y'] * 500)})\n"
             f"p = write_frame(df, {str(tmp_path / str(env))!r}, 't')\n"
+            f"read_frame({str(tmp_path / str(env))!r}, 't')\n"
+            "assert pa.default_memory_pool().backend_name == default\n"
+            "use_system_arrow_allocator()\n"
+            f"write_frame(df, {str(tmp_path / 'after')!r}, 't')\n"
             "release_arrow_memory()\n"
             "print(pa.default_memory_pool().backend_name, p)\n")
     run_env = {k: v for k, v in os.environ.items() if k != "ARROW_DEFAULT_MEMORY_POOL"}
@@ -70,7 +76,8 @@ def test_parquet_files_use_the_system_allocator_unless_one_is_chosen(tmp_path, e
     from asim_core.store import write_frame
 
     df = pd.DataFrame({"a": np.arange(1000), "c": pd.Categorical(["x", "y"] * 500)})
-    assert Path(path).read_bytes() == write_frame(df, tmp_path / "here", "t").read_bytes()
+    here = write_frame(df, tmp_path / "here", "t").read_bytes()
+    assert Path(path).read_bytes() == here == (tmp_path / "after" / Path(path).name).read_bytes()
 
 
 def test_column_length_is_checked():
