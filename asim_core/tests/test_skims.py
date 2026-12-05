@@ -473,7 +473,7 @@ def test_page_runs_are_the_rows_pages_in_runs_of_adjacent_pages():
     for row_bytes in (100, 844, 4096, 9000):
         starts = np.sort(rng.integers(0, 200, 300)) * row_bytes + 37  # repeats, neighbours and gaps
         first, count = page_runs(starts, row_bytes, 4096)
-        got = np.concatenate([np.arange(f, f + c) for f, c in zip(first, count)])
+        got = np.concatenate([np.arange(f, f + c) for f, c in zip(first, count, strict=True)])
         want = np.unique(np.concatenate([np.arange(b // 4096, (b + row_bytes - 1) // 4096 + 1) for b in starts]))
         assert np.array_equal(got, want), row_bytes
         assert np.all(first[1:] > first[:-1] + count[:-1])  # runs apart: none touches the next
@@ -520,10 +520,11 @@ def test_flipped_prefetch_asks_for_the_rows_pages_and_reads_the_same_values(tmp_
 
     native = skim_flipped._WINDOWS_PREFETCH  # this system's own call (None but on Windows)
     monkeypatch.setattr(skim_flipped, "_WINDOWS_PREFETCH", None)
+    monkeypatch.setattr(skim_flipped, "MADV_WILLNEED", getattr(mmap, "MADV_WILLNEED", 3))  # Windows' mmap has none
     real, group._mmap = group._mmap, Advice()
     assert np.array_equal(group.gather(pairs, prefetch=True), want)
     calls = group._mmap.calls
-    assert {c[0] for c in calls} == {mmap.MADV_WILLNEED} and all(c[1] % page == 0 for c in calls)
+    assert {c[0] for c in calls} == {skim_flipped.MADV_WILLNEED} and all(c[1] % page == 0 for c in calls)
     asked = np.concatenate([np.arange(c[1] // page, (c[1] + c[2]) // page) for c in calls])
     assert np.array_equal(asked, needed) and group.pages_prefetched == len(needed)
     group._mmap = Advice(fail=True)
@@ -538,7 +539,7 @@ def test_flipped_prefetch_asks_for_the_rows_pages_and_reads_the_same_values(tmp_
     (addresses, sizes), = seen
     assert np.all(addresses % page == 0)
     base = group.data.ctypes.data
-    got = np.concatenate([np.arange(a // page, (a + n) // page) for a, n in zip(addresses, sizes)])
+    got = np.concatenate([np.arange(a // page, (a + n) // page) for a, n in zip(addresses, sizes, strict=True)])
     want_pages = np.unique(np.concatenate([np.arange((base + r * group.row_bytes) // page,
                                                      (base + (r + 1) * group.row_bytes - 1) // page + 1)
                                            for r in rows]))
