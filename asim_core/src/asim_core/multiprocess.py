@@ -60,7 +60,7 @@ import pandas as pd
 
 from .component import StepRecord
 from .profiler import Profiler, StepProfile
-from .store import Store, Table, read_frame, release_arrow_memory, write_frame
+from .store import Store, Table, read_frame, release_arrow_memory, use_system_arrow_allocator, write_frame
 
 THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS")
 
@@ -199,7 +199,7 @@ def write_tables(store: Store, folder: Path) -> list[str]:
     folder.mkdir(parents=True, exist_ok=True)
     for name, t in store.tables.items():
         write_frame(t.to_pandas(copy=False), folder, name)
-    release_arrow_memory()  # what writing the files took (see store.use_system_arrow_allocator)
+    release_arrow_memory()  # what writing the files took
     return list(store.tables)
 
 
@@ -373,6 +373,7 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
     from .runner import Runner
 
     profiler = profiler or Profiler(split_memory=True)
+    use_system_arrow_allocator()  # this process merges the workers' tables (see the function)
     history: list[StepRecord] = [StepRecord("init", datetime.now(), {})]  # 1.x's first multiprocess checkpoint
     timings = []
     declared = whole_model_skims(groups, components, store, skims, out_dir)

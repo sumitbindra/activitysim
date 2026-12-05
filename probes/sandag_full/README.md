@@ -434,16 +434,21 @@ number, per step and run):
     pages (the earlier stop rule: this run came before 6f82f6e). The
     whole run read 213.5 GB. 2,512,179 trips, one fewer than in one
     process (multiprocess runs differ, as 1.x's do); no flipped file built.
-  - **Why the main process held 10.7 GB going into the output steps**
-    (5.9 GB in one process): pyarrow's own allocator kept the memory of
-    the workers' tables it had read back. asim_core now uses the system
-    allocator (`asim_core/docs/multiprocess.md`, "Memory the Parquet files
-    left behind"); on SANDAG's example in 4 processes that halved the main
-    process going into the output steps (1.9 to 0.9 GB) and cut
-    `write_trip_matrices`' peak by a third. Not yet measured here. What
-    `write_trip_matrices` adds is then mostly the 244 columns
-    `SAVE_TRIPS_TABLE` keeps on the trips, as 1.x does: about 2 KB per
-    trip, 5 GB at 250,000 households.
+  - **Why the main process held 10.7 GB going into the output steps** (5.9
+    GB in one process): pyarrow's own allocator kept the memory of the
+    workers' tables it had read back (`asim_core/docs/multiprocess.md`,
+    "Memory the Parquet files left behind"). With pyarrow's system allocator
+    in every process, 100,000 households, 4 processes, against the run
+    before it: the main process went into the output steps with 3.8 GB
+    instead of 6.8, and `write_trip_matrices` peaked at 7.4 GB instead of
+    10.3; but each households worker peaked 0.5 GB higher from its first
+    step (4.1 GB instead of 3.6), and the disaggregate accessibility workers
+    0.8 GB more together, so the highest the processes held together rose
+    from 17.2 to 19.2 GB, in the workers. Steps 914 s against 906. asim_core
+    now uses the system allocator in the main process only (not yet measured
+    here). What `write_trip_matrices` adds is then mostly the 244 columns
+    `SAVE_TRIPS_TABLE` keeps on the trips, as 1.x does: about 2 KB per trip,
+    5 GB at 250,000 households.
 - **Up to 250,000 households memory doesn't limit this laptop; with the
   default skims, time does.** The default skims fill the working set
   with skim pages (20 to 24 GB; Windows drops them as needed), and steps

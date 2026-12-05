@@ -216,23 +216,46 @@ tables to merge them, so it kept about as much again as the tables it had
 read, to the end of the run: at 250,000 households on the 32 GB laptop
 (SANDAG at full scale, 4 processes) the main process held 10.7 GB going
 into the output steps against 5.9 GB in one process, and peaked at
-19.2 GB in `write_trip_matrices`. asim_core now uses pyarrow's system
-allocator, and gives freed memory back after reading or writing a set of
-tables (`store.use_system_arrow_allocator`, `release_arrow_memory`), unless
-`ARROW_DEFAULT_MEMORY_POOL` chooses an allocator. Only where memory comes
-from changes: the same files, values and time. SANDAG's example, all
-55,269 households, 4 processes, this machine, two runs each:
+19.2 GB in `write_trip_matrices`. The main process of a run in processes
+now uses pyarrow's system allocator, and gives freed memory back after
+reading or writing a set of tables (`store.use_system_arrow_allocator`,
+`release_arrow_memory`), unless `ARROW_DEFAULT_MEMORY_POOL` chooses an
+allocator. The workers keep pyarrow's own: they read their tables once, at
+the start, and on Windows the system allocator left each of them 0.5 GB
+higher from their first step. Only where memory comes from changes: the
+same files and values. In 2 processes the output files are still 1.x's,
+39 of 39.
 
-| | pyarrow's own allocator | system allocator |
-|---|---|---|
-| main process going into the output steps | 1,915, 1,890 MB | **928, 941 MB** |
-| `write_trip_matrices`, highest | 2,391, 2,368 MB | **1,594, 1,614 MB** |
-| each households worker, highest | 1,149 to 1,184 MB | 1,093 to 1,123 MB |
-| all steps | 159 (a faster moment), 178 s | 174, 179 s |
+SANDAG's example, all 55,269 households, 4 processes, this machine (the
+run before the change twice; "all" is the system allocator in every
+process, as first tried):
+
+| | pyarrow's own | system, all | **system, main process** |
+|---|---|---|---|
+| main process going into the output steps | 1,915, 1,890 MB | 928, 941 MB | **942 MB** |
+| `write_trip_matrices`, highest | 2,391, 2,368 MB | 1,594, 1,614 MB | **1,619 MB** |
+| households workers together, highest | 4,647 MB | 4,407 MB | **4,640 MB** |
+| all steps | 159, 178 s | 174, 179 s | 185 s |
 
 The main process now goes into the output steps with less than a run in
-one process holds (1,381 MB). In 2 processes the output files are still
-1.x's, 39 of 39.
+one process holds (1,381 MB). Times on this machine vary by about 15%
+from run to run. On the laptop, SANDAG at full scale, 100,000 households,
+4 processes, before the change and with the system allocator in every
+process:
+
+| | pyarrow's own | system, all |
+|---|---|---|
+| main process going into the output steps | 6,818 MB | 3,841 MB |
+| `write_trip_matrices`, highest | 10,337 MB | 7,363 MB |
+| each households worker, highest | 3,552 to 3,613 MB | 4,087 to 4,107 MB |
+| all processes together, highest | 17,158 MB | 19,170 MB |
+| all steps | 906 s | 914 s |
+
+There the most the processes hold together comes while the workers run,
+and the main process's saving comes later, in the output steps, so the
+workers' 2 GB more raised it. With the system allocator in the main
+process only, the laptop's workers should be back to the first column;
+not yet measured there.
 
 ## Not done yet
 
