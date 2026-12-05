@@ -1,0 +1,14 @@
+Map the memory-mapped skim cache once (memmap_skim_access setting)
+
+MemMapSkimFactory chose how to read its skim cache file with a hard-coded
+flag, JIT = True ("FIXME - this should be a network_los setting"), so every
+skim lookup mapped the file again. The new network_los.yaml setting
+memmap_skim_access chooses between map_once, the new default (the file
+mapped once for the run, the existing JIT = False branch), and jit, the
+previous behavior. Results are the same either way; on full-scale MTC the
+whole model ran in 278 s instead of 319 s.
+
+The docstrings now explain that the pages read are the operating system's
+file cache, which memory logs count in the process's resident memory. A
+test compares both ways with the NumpyArraySkimFactory, and the change log
+has an entry.
