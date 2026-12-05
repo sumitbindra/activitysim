@@ -9,6 +9,7 @@ with index lookups (``Table.positions``) instead of building merged copies.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
@@ -109,6 +110,39 @@ class Table:
         return f"Table({self.name!r}, rows={len(self)}, columns={len(self._columns)})"
 
 
+_ARROW_ALLOCATOR_CHOSEN = False
+
+
+def use_system_arrow_allocator() -> None:
+    """
+    Parquet files are read and written through pyarrow, which by default
+    allocates with an allocator of its own (mimalloc, on Windows too). That
+    allocator keeps the memory it frees: after the main process of a run in
+    4 processes read back and merged the workers' tables (SANDAG's example,
+    all households), it held 0.9 GB that nothing used, to the end of the
+    run. pyarrow's system allocator gives freed memory back (on Linux once
+    ``release_arrow_memory`` is called). Only where memory comes from
+    changes, not the values. Left alone if ``ARROW_DEFAULT_MEMORY_POOL``
+    chooses pyarrow's allocator.
+    """
+    global _ARROW_ALLOCATOR_CHOSEN
+    if _ARROW_ALLOCATOR_CHOSEN:
+        return
+    _ARROW_ALLOCATOR_CHOSEN = True
+    if os.environ.get("ARROW_DEFAULT_MEMORY_POOL"):
+        return
+    import pyarrow as pa
+
+    pa.set_memory_pool(pa.system_memory_pool())
+
+
+def release_arrow_memory() -> None:
+    """Give back to the operating system the memory pyarrow's allocator has freed but kept."""
+    import pyarrow as pa
+
+    pa.default_memory_pool().release_unused()
+
+
 def write_frame(df: pd.DataFrame, folder: Path, name: str) -> Path:
     """
     A table saved as ``<name>.parquet``; one Parquet can't hold (a column of
@@ -116,6 +150,8 @@ def write_frame(df: pd.DataFrame, folder: Path, name: str) -> Path:
     ``<name>.pickle.gz`` instead, as 1.x saves such tables.
     """
     import pyarrow as pa
+
+    use_system_arrow_allocator()
 
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
@@ -133,6 +169,7 @@ def write_frame(df: pd.DataFrame, folder: Path, name: str) -> Path:
 
 def read_frame(folder: Path, name: str) -> pd.DataFrame:
     """A table saved by ``write_frame``."""
+    use_system_arrow_allocator()
     path = Path(folder) / f"{name}.parquet"
     if path.exists():
         return pd.read_parquet(path)

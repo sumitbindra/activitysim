@@ -46,6 +46,33 @@ def test_saving_without_a_copy_writes_the_same_file(tmp_path):
     pd.testing.assert_frame_equal(read_frame(tmp_path / "shared", "trips"), t.to_pandas())
 
 
+@pytest.mark.parametrize("env", [None, "mimalloc"])
+def test_parquet_files_use_the_system_allocator_unless_one_is_chosen(tmp_path, env):
+    """Reading or writing a table's file switches pyarrow to the system allocator (pyarrow's own keeps
+    the memory it frees), unless ARROW_DEFAULT_MEMORY_POOL chooses one; the file is the same either way."""
+    import os
+    import subprocess
+
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    code = (f"import sys; sys.path.insert(0, {src!r})\n"
+            "import numpy as np, pandas as pd, pyarrow as pa\n"
+            "from asim_core.store import write_frame, release_arrow_memory\n"
+            "df = pd.DataFrame({'a': np.arange(1000), 'c': pd.Categorical(['x', 'y'] * 500)})\n"
+            f"p = write_frame(df, {str(tmp_path / str(env))!r}, 't')\n"
+            "release_arrow_memory()\n"
+            "print(pa.default_memory_pool().backend_name, p)\n")
+    run_env = {k: v for k, v in os.environ.items() if k != "ARROW_DEFAULT_MEMORY_POOL"}
+    if env:
+        run_env["ARROW_DEFAULT_MEMORY_POOL"] = env
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env=run_env)
+    backend, path = out.stdout.strip().splitlines()[-1].split(" ", 1)
+    assert backend == (env or "system")
+    from asim_core.store import write_frame
+
+    df = pd.DataFrame({"a": np.arange(1000), "c": pd.Categorical(["x", "y"] * 500)})
+    assert Path(path).read_bytes() == write_frame(df, tmp_path / "here", "t").read_bytes()
+
+
 def test_column_length_is_checked():
     t = Table("t", np.array([1, 2]), "id")
     with pytest.raises(ValueError, match="2 rows"):
