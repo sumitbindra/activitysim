@@ -377,6 +377,17 @@ python asim_core/harness/profile_step.py --engine asim_core --step trip_destinat
   --seams '{"skim_access": "flipped_prefetch"}'
 ```
 
+**1.x's own pair-major switch is not the same thing.** 1.x can memory-map
+its skims, and a constant (`ROW_MAJOR_LAYOUT`) puts each zone pair's
+skims together in its file. On full MTC that made 1.x three times slower
+than its default memory-mapped order (`probes/skim_layout/README.md`;
+asim1 findings, 31). 1.x looks up one skim at a time and maps the file
+again for each lookup, so one skim's values for N pairs cost about N page
+faults every time. The flipped files keep only a period's declared skims,
+read all of a pair's skims in one call from a file mapped once, and
+prefetch a batch's pages. Bringing that to 1.x would mean changing how its
+formulas look up skims, not only the file order.
+
 ## Tried and removed: trip destination's logsums in the skim files' order
 
 **What it was.** Trip destination computes two mode choice logsums (origin
