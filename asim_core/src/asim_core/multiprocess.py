@@ -60,7 +60,7 @@ import pandas as pd
 
 from .component import StepRecord
 from .profiler import Profiler, StepProfile
-from .store import Store, Table, read_frame, write_frame
+from .store import Store, Table, read_frame, release_arrow_memory, write_frame
 
 THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS")
 
@@ -199,6 +199,7 @@ def write_tables(store: Store, folder: Path) -> list[str]:
     folder.mkdir(parents=True, exist_ok=True)
     for name, t in store.tables.items():
         write_frame(t.to_pandas(copy=False), folder, name)
+    release_arrow_memory()  # what writing the files took (see store.use_system_arrow_allocator)
     return list(store.tables)
 
 
@@ -206,6 +207,7 @@ def read_tables(folder: Path, names: Sequence[str]) -> Store:
     store = Store()
     for name in names:
         store.add(Table.from_pandas(name, read_frame(folder, name)))
+    release_arrow_memory()
     return store
 
 
@@ -293,6 +295,8 @@ def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_d
     # 1.x decides how to put the tables together from process 0's tables, with the group's slice rules
     rules_after = slice_rules(stores[0], group.slice_tables, group.exclude)
     merged = coalesce(stores, rules_after)
+    del stores
+    release_arrow_memory()  # the workers' tables, read and now merged
     result = GroupResult(group.name, n, time.perf_counter() - t0, [r["wall_s"] for r in results],
                          [r["profile"] for r in results])
     return merged, result

@@ -208,6 +208,32 @@ At this size that outweighs the gain; at the laptop's 100,000 households
 (the households' steps about 68 minutes, disaggregate accessibility 17 in
 one process) it is small.
 
+**Memory the Parquet files left behind.** The tables go between the
+processes as Parquet files, read and written through pyarrow. By default
+pyarrow allocates with an allocator of its own (mimalloc, on Windows too)
+that keeps the memory it frees. The main process reads back every worker's
+tables to merge them, so it kept about as much again as the tables it had
+read, to the end of the run: at 250,000 households on the 32 GB laptop
+(SANDAG at full scale, 4 processes) the main process held 10.7 GB going
+into the output steps against 5.9 GB in one process, and peaked at
+19.2 GB in `write_trip_matrices`. asim_core now uses pyarrow's system
+allocator, and gives freed memory back after reading or writing a set of
+tables (`store.use_system_arrow_allocator`, `release_arrow_memory`), unless
+`ARROW_DEFAULT_MEMORY_POOL` chooses an allocator. Only where memory comes
+from changes: the same files, values and time. SANDAG's example, all
+55,269 households, 4 processes, this machine, two runs each:
+
+| | pyarrow's own allocator | system allocator |
+|---|---|---|
+| main process going into the output steps | 1,915, 1,890 MB | **928, 941 MB** |
+| `write_trip_matrices`, highest | 2,391, 2,368 MB | **1,594, 1,614 MB** |
+| each households worker, highest | 1,149 to 1,184 MB | 1,093 to 1,123 MB |
+| all steps | 159 (a faster moment), 178 s | 174, 179 s |
+
+The main process now goes into the output steps with less than a run in
+one process holds (1,381 MB). In 2 processes the output files are still
+1.x's, 39 of 39.
+
 ## Not done yet
 
 - **Windows**: checked on a 24-CPU Windows PC (`harness/windows_check.py`,
