@@ -44,6 +44,7 @@ import numpy as np
 FOLDER = "flipped"
 BUILD_BLOCK_BYTES = 256 << 20  # origins copied at a time when building
 PREFETCH_CHUNK = 1 << 14  # ranges per PrefetchVirtualMemory call
+MADV_WILLNEED = getattr(mmap, "MADV_WILLNEED", None)  # Linux and macOS; Windows' mmap has no madvise
 
 
 def page_runs(first_byte: np.ndarray, row_bytes: int, page: int = mmap.PAGESIZE) -> tuple[np.ndarray, np.ndarray]:
@@ -134,12 +135,12 @@ class FlippedGroup:
         if _WINDOWS_PREFETCH is not None:  # virtual addresses
             first, count = page_runs(offsets + self.data.ctypes.data, self.row_bytes, page)
             _WINDOWS_PREFETCH(first * page, count * page)
-        elif self._mmap is not None and hasattr(self._mmap, "madvise"):  # positions in the mapping
+        elif MADV_WILLNEED is not None and hasattr(self._mmap, "madvise"):  # positions in the mapping
             first, count = page_runs(offsets + self._rows_at, self.row_bytes, page)
-            advise, willneed = self._mmap.madvise, mmap.MADV_WILLNEED
+            advise = self._mmap.madvise
             try:
                 for start, n in zip((first * page).tolist(), (count * page).tolist(), strict=True):
-                    advise(willneed, start, n)
+                    advise(MADV_WILLNEED, start, n)
             except (OSError, ValueError):  # a hint only
                 return
         else:
