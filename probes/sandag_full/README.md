@@ -273,16 +273,10 @@ and skims; the parent also records every process's private bytes together.
 python probes/sandag_full/run_scale.py --households 100000 --skims flipped --processes 4
 ```
 
-`--skims flipped_sorted` is `flipped` with trip destination's logsum rows
-in the skim files' order (asim_core's `logsum_order: skim_file`, the same
-results): each piece of rows reads one stretch of one period's flipped
-file, front to back, instead of scattered places in all five. Its runs are
-labelled `<households>_flipped_sorted`; compare trip_destination with the
-`flipped` run of the same sample in the report's per-step table.
-
-```bash
-python probes/sandag_full/run_scale.py --households 25000 --skims flipped_sorted
-```
+The `flipped_sorted` runs in the report were `flipped` with trip
+destination's logsum rows in the skim files' order (asim_core's
+`logsum_order: skim_file`, the same results). It made no difference here
+(below), so the option was removed, from asim_core and from `--skims`.
 
 Runs also record the bytes read from disk: the drives' own counters, for
 the whole system (on Windows a process's own counters leave out the pages

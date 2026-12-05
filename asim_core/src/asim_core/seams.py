@@ -50,9 +50,6 @@ SEAMS = {
                       "nested_logsums(utils, alternatives, nests) -> (n,) array",
     "logsum_keys": "which scheduling option rows share a mode choice logsum: "
                    "logsum_keys(read_columns, has_segments) -> option columns to group by",
-    "logsum_order": "the order trip destination's logsum rows are evaluated in, in pieces (which skim "
-                    "reads come together): logsum_order(ctx, orig_ids, dest_ids, periods) -> row order, "
-                    "or None for the trips' order (a trip's rows never split between pieces)",
     "sample_columns": "which of the choosers' columns sampling copies out to every alternative (trip "
                       "destination): sample_columns(available, read, alt_col, period_col, uses_period) -> names",
     "size_lookup": "size terms for sampling's chooser x alternative rows (trip destination): "

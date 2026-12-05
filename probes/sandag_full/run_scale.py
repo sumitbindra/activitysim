@@ -95,8 +95,7 @@ def common_args(p):
     p.add_argument("--households", type=int, help="households sample size (0: the whole region)")
     p.add_argument("--processes", type=int, default=1,
                    help="worker processes for SANDAG's multiprocess groups (1: the model in one process)")
-    p.add_argument("--skims", choices=list(SKIM_SEAMS), default="default",
-                   help="flipped_sorted: flipped skims, trip destination's logsums in the skim files' order")
+    p.add_argument("--skims", choices=list(SKIM_SEAMS), default="default")
 
 
 # --- the child: one run -------------------------------------------------------------------------
@@ -350,8 +349,7 @@ def hh(n: int) -> int:
 SKIM_SEAMS = {
     "default": {},
     "flipped": {"skim_access": "flipped"},
-    "flipped_sorted": {"skim_access": "flipped", "logsum_order": "skim_file"},
-}
+}  # (flipped_sorted, in earlier runs: flipped with trip destination's logsums in the skim files' order, removed)
 
 
 def procs(r) -> int:
