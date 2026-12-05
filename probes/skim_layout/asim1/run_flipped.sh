@@ -12,6 +12,7 @@
 # (run_asim1.py --split-memory).
 #
 #   bash probes/skim_layout/asim1/run_flipped.sh OUT_DIR [HOUSEHOLDS]     (from the repository root; HOUSEHOLDS 10000)
+#   RUNS="jit_capped flipped_prefetch_capped" CAP_GB=4 bash ...           (some runs only; in_memory's must be there)
 #
 # Builds, untimed, what isn't in OUT_DIR yet: 1.x's cache file (80 s here) and the flipped files from it. Needs about
 # 15 GB of disk.
@@ -39,8 +40,11 @@ for f in glob.glob('$CACHE/*.mmap') + glob.glob('$CACHE/flipped_asim1/*.npy'): p
 own_peak() {  # highest own memory of any step, MB
   $PY -c "import csv; print(round(max(float(r['anon_peak_mb'] or 0) for r in csv.DictReader(open('$1/asim_core_profile.csv')))))"
 }
+ALL="in_memory jit mapped_once flipped flipped_prefetch jit_capped mapped_once_capped flipped_capped flipped_prefetch_capped"
+RUNS=${RUNS:-$ALL}
 one() {  # label, capped (0/1), skims: in_memory, jit (1.x's memory-mapped skims as shipped) or a flipped_skims.py patch
   label=$1; capped=$2; skims=$3
+  [[ " $RUNS " == *" $label "* ]] || return
   [ $capped = 1 ] && [ -z "$CG" ] && return
   args="--configs $OUT/overlay_memmap configs --set cache_dir=$CACHE"; patch=$skims
   [ $skims = in_memory ] && args="--configs $OUT/overlay_inmem configs"
@@ -77,6 +81,6 @@ one jit_capped 1 jit
 one mapped_once_capped 1 mapped_once
 one flipped_capped 1 flipped
 one flipped_prefetch_capped 1 flipped_prefetch
-for r in jit mapped_once flipped flipped_prefetch jit_capped mapped_once_capped flipped_capped flipped_prefetch_capped; do
-  [ -d $OUT/$r ] && echo "$r against in_memory: $($PY asim_core/harness/compare_asim1_runs.py $OUT/in_memory $OUT/$r 2>&1 | tail -1)"
+for r in $RUNS; do
+  [ $r != in_memory ] && [ -d $OUT/$r ] && echo "$r against in_memory: $($PY asim_core/harness/compare_asim1_runs.py $OUT/in_memory $OUT/$r 2>&1 | tail -1)"
 done
