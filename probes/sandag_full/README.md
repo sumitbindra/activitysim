@@ -396,6 +396,22 @@ number, per step and run):
   - 100,000 households, the households' group: 1,390 s and 772 GB in 4
     processes (568 MB/s), 1,238 s and 798 GB in 6 (660 MB/s): about the
     same reads (3% more at 6), read 16% faster. Whole runs 2,006 and 1,796 s.
+- **`flipped_prefetch`** (4 December 2026, asim_core 76c670a; each
+  batch's flipped-file pages asked of Windows at once,
+  PrefetchVirtualMemory; laptop idle):
+  - 25,000 households, one process, against `flipped`: trip_destination
+    168 s and 14.1 GB read (86 MB/s), was 626 s and 150.9 GB (247 MB/s),
+    73% less time; disaggregate accessibility 281 s and 19.5 GB (71 MB/s),
+    was 855 s and 190.7 GB (228 MB/s); whole run 839 s, was 2,016 s
+    (43.1 GB read, was 391.8 GB). The same 3 failed trips; no flipped file
+    built. Pages fetched once in bulk are read once, not again and again.
+  - So 100,000 households in 6 processes was run too (trip_destination at
+    least 15% faster). It was **stopped for memory** 52 s in, as the six
+    workers started disaggregate accessibility: their own memory 20.5 GB,
+    with prefetched skim pages on top (working set 25.5 GB), 0.1 GB
+    available. The plain `flipped` run at 6 processes (1,796 s; households'
+    group 1,238 s and 798 GB; disaggregate accessibility 285 s and 178 GB)
+    had no comparison; not retried.
 - **Up to 250,000 households memory doesn't limit this laptop; with the
   default skims, time does.** The default skims fill the working set
   with skim pages (20 to 24 GB; Windows drops them as needed), and steps
