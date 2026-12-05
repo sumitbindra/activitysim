@@ -1,0 +1,100 @@
+# Skim layout: flipped skims
+
+An experiment, separate from asim_core: it uses asim_core's skim file and
+lookups and changes nothing in them.
+
+**The idea.** asim_core's skim file holds one skim after another: each
+skim has every origin and every destination. A trip in mode choice needs
+one value from each of the skims its period's formulas name, so its values
+sit in that many places, one skim's size apart. A flipped file holds, for
+each origin and destination, all of a period's mode choice skims side by
+side: a trip's values in one place. The values are only moved, so results
+can't change.
+
+**`flip_mtc.py`** (Linux): full MTC, trip mode choice's 148 skims per
+period, the 442,682 real trips of the 50,000-household 1.x run with their
+periods. It builds a flipped file per period, then times the trips' skim
+reads four ways, each from disk (the files dropped from the system cache)
+and again from memory, and checks the values are the same.
+
+```bash
+python probes/skim_layout/flip_mtc.py /tmp/flip_mtc
+```
+
+Results on this repository's cloud machine (4 CPUs, 15 GB, a disk reading
+about 1 to 2 GB/s), 2 December 2026, four runs each. The flipped files: 6.4
+GB for the five periods, built in 64 s. Every way gave the same values.
+
+| Way | From disk | From memory |
+|---|---|---|
+| skim file, a skim at a time, trips' order (asim_core's default) | 9.0 to 9.9 s | 0.76 to 1.25 s |
+| skim file, each skim read whole | **2.2 to 2.9 s** | 1.4 to 2.0 s |
+| flipped files | 4.1 to 4.4 s | **0.46 to 0.56 s** |
+| flipped files, file order | 4.4 to 4.9 s | 0.57 to 0.70 s |
+
+- **From memory**, the usual case for MTC: the flipped files are the
+  fastest, about twice as fast as the default. For comparison, the whole
+  trip mode choice step takes about 4.8 s.
+- **From disk**: the flipped files read 2 to 2.5 times faster than the
+  default, but reading each skim whole is faster still at MTC's size.
+  Whole skims are read in long runs: 6.4 GB in 2 to 3 s. The flipped
+  files' reads are short and scattered: about one 4 KB piece per trip.
+- **Sorting the reads into file order** didn't help here.
+
+**SANDAG at full scale** (4,947 zones, 209 skims a period), midday trips of
+100,000 households on a 32 GB Windows laptop (`probes/sandag_full`,
+`flip_test.py`): the default 157.6 s from disk and 4.31 s from memory;
+whole skims 17.0 and 7.43 s; the flipped file in file order 17.4 and
+0.67 s, reading only 2.2 GB of its 20.5 GB. On a made-up file of the same
+size on Linux, the flipped file was the slowest from disk: Linux reads
+128 KB around each piece, and with random trips that covered the whole
+file.
+
+## 1.x's own switch: `ROW_MAJOR_LAYOUT` (`asim1/`)
+
+1.x can memory-map its skims (`skim_dict_factory: MemMapSkimFactory` in
+`network_los.yaml`), and a module constant, `ROW_MAJOR_LAYOUT` in
+`activitysim/core/skim_dictionary.py`, switches its cache file from one
+skim after another to each zone pair's skims together, as the flipped
+files are. `asim1/run.sh` runs 1.x on full MTC zones, the whole model,
+with the skims in memory, then memory-mapped in each order, with the
+process's memory capped at 8 GB (a cgroup v1 limit, which counts the page
+cache too) and not, and checks every run's results against the first.
+`asim1/transpose_cache.py` writes the pair-major cache file from the
+skim-major one (1.x's own build of it took over 30 minutes and didn't
+finish); `asim1/fault_check.py` times one skim lookup the way 1.x does
+it, in each order.
+
+```bash
+bash probes/skim_layout/asim1/run.sh /tmp/asim1_layout
+```
+
+Results on this repository's cloud machine, 10,000 households, 5 December
+2026 (1.x's code as merged that day; the harness's `no_numexpr` patch, as
+the saved 1.x runs). Every memory-mapped run gave the in-memory run's
+results exactly.
+
+| 1.x's skims | Time | Process memory, highest | Disk read |
+|---|---|---|---|
+| in memory (1.x's default) | 279 s | 8.8 GB | 1.1 GB |
+| memory-mapped, one skim after another, capped at 8 GB | 361 s | 1.5 GB | 8.8 GB |
+| the same, not capped | 367 s | 1.5 GB | 8.2 GB |
+| memory-mapped, each pair's skims together, capped | 827 s | 8.1 GB | 7.0 GB |
+| the same, not capped | 914 s | 8.0 GB | 8.1 GB |
+
+- **1.x's memory-mapped skims in its default order** use a sixth of the
+  memory for 30% more time, capped or not. The time goes to the steps
+  that look up many zone pairs: trip_destination 68 to 89 s, workplace
+  location 24 to 36 s, mandatory tour scheduling 26 to 75 s.
+- **The switch makes 1.x three times slower** and takes back the memory
+  saved. The steps' CPU time is their whole time: they wait on page
+  mapping, not the disk. 1.x looks up one skim at a time, opening the file
+  again for each lookup. With each pair's 826 values together (3.3 KB),
+  one skim's values for N pairs are on about N pages, each mapped again at
+  every lookup. `fault_check.py`, one skim for 100,000 pairs, file in
+  memory: 134 page faults and 3 ms one skim after another; 52,534 faults
+  and 213 ms with the switch.
+- **Why the flipped files differ**: each holds only one period's declared
+  skims, a batch reads all of a pair's skims in one call, the file is
+  mapped once, and `flipped_prefetch` asks for a batch's pages at once.
+  The switch alone gives 1.x none of this.
