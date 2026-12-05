@@ -182,3 +182,31 @@ with the skims fitting).
   each zone pair's 826 skims of all five periods in one row (3.3 KB), and
   the file opened again at every lookup, which the prototype doesn't do.
   Not tried: that layout mapped once.
+
+### On the example models that ship with ActivitySim (`asim1/check_examples.sh`)
+
+Does the prototype work beyond MTC? Each example below ran five ways:
+its skims in memory (as it ships), 1.x's memory-mapped skims as shipped,
+and each of the three patches. Every run gave the in-memory run's tables
+exactly (`compare_asim1_runs.py`: every table the run saves, every
+column). 2,000 households each (MTC in two processes: all 5,000),
+5 December 2026.
+
+| example | what it tests |
+|---|---|
+| MWCOG | one zone; its own steps (work from home, transit passes, telecommuting) |
+| ARC | one zone; its own trip scheduling and departure steps |
+| MTC extended | MTC with input checks, disaggregate accessibility, vehicle type choice, school escorting, vehicle allocation |
+| SEMCOG | two zones: MAZ-to-MAZ walk and bike tables beside TAZ skims (1,934 skims, 51 zones), 53 steps |
+| MTC in two processes | each worker process maps the files the first process built |
+
+These check the results, not the time: the examples' skims stay in
+memory, and several checks shared the machine at once. SANDAG's two-zone
+placeholder (`placeholder_sandag`) isn't here: part of its data
+(`maz_to_maz_bike.csv`) comes with `activitysim create`, not in the
+repository. ActivitySim no longer supports three-zone models.
+
+```bash
+bash probes/skim_layout/asim1/check_examples.sh /tmp/asim1_examples          # all five
+bash probes/skim_layout/asim1/check_examples.sh /tmp/asim1_examples semcog   # one
+```

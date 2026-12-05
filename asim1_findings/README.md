@@ -52,7 +52,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 29 | Trips chosen again in `trip_purpose_and_destination` keep the destination logsum of their first destination (or none); school escort trips are not set apart there | Bug | Measured (MTC 100 and SANDAG 5,000 households with `testing_fail_trip_destination`: 217 and 65 trips) | Not reported |
 | 30 | SANDAG's `adjust_auto_operating_cost` scales vehicle operating costs to the target mean over each process's vehicles, so in a multiprocess run every trip's operating cost depends on the number of processes; `tour_id_temp` (a per-process counter) goes to the output | Reproducibility; model extension | Measured (SANDAG example, 5,000 households, 1 and 2 processes: every vehicle's cost ±0.18%, 12,335 trips' costs, 8,636 tour logsums, 2 trip modes) | Not reported |
 | 31 | Memory-mapped skims (`MemMapSkimFactory`): the default order takes a sixth of the memory for 30% more time; the other order (`ROW_MAJOR_LAYOUT = False`) makes the run three times slower, uses as much memory as skims in memory, and its cache file takes over 30 minutes to build | Speed and memory | Measured (MTC full zones, 10,000 households, whole model; results identical) | Not reported |
-| 32 | Memory-mapped skims: mapping the cache file once (1.x's own unused `JIT = False` branch) runs as fast as skims in memory with a seventh of the memory; with memory short, files by time period and zone pair keep that speed, where 1.x's order reads the file 30 times over and takes 2.2 times as long | Speed and memory | Measured (MTC full zones, 10,000 households, whole model, prototype; results identical) | Not reported |
+| 32 | Memory-mapped skims: mapping the cache file once (1.x's own unused `JIT = False` branch) runs as fast as skims in memory with a seventh of the memory; with memory short, files by time period and zone pair keep that speed, where 1.x's order reads the file 30 times over and takes 2.2 times as long | Speed and memory | Measured (MTC full zones, 10,000 households, whole model, prototype; results identical, also on the shipped examples, two-zone and in two processes) | Not reported |
 
 ---
 
@@ -1305,9 +1305,26 @@ FIXME says, with the file mapped once as `MemMapSkimFactory`'s default.
 Where memory is short, offer the cache file written as a file per time
 period, zone pair after zone pair. The prototype is under 200 lines and
 leaves how formulas look up skims as it is
-(`probes/skim_layout/asim1/flipped_skims.py`). Not tried: runs in several
-processes (each maps the same files, which the operating system keeps
-once), two-zone (MAZ) models.
+(`probes/skim_layout/asim1/flipped_skims.py`). Every patch also gave the
+in-memory results exactly on the example models that ship with
+ActivitySim: MWCOG, ARC, MTC extended, SEMCOG (two zones) and MTC in two
+processes (`probes/skim_layout/asim1/check_examples.sh`; timed on full
+MTC only).
+
+**What a change to 1.x would touch.** Two parts, each useful alone:
+
+1. *Mapped once*: `get_skim_data`'s `JIT` from a new `network_los.yaml`
+   setting (`NetworkSettings` in `activitysim/core/configuration/network.py`),
+   with its description and a test: about 10 lines of code.
+2. *Flipped files*: in `activitysim/core/skim_dict_factory.py` (or a
+   module beside it), a class in place of `JitMemMapSkimData` that writes
+   the files from the cache file and looks up as 1.x indexes its skims,
+   the page prefetch for Linux and Windows, and a setting to choose it:
+   about 190 lines of code (the prototype's 128 and the 74 of
+   `asim_core.skim_flipped` it uses, less the probe's own wiring). Tests
+   against the cache file (lookups by one period and by each row's, a
+   position below zero, one past the end) and the user guide's page on
+   skims.
 
 ```bash
 bash probes/skim_layout/asim1/run_flipped.sh /tmp/asim1_flipped
