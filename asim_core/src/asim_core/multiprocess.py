@@ -207,7 +207,7 @@ def read_tables(folder: Path, names: Sequence[str]) -> Store:
     store = Store()
     for name in names:
         store.add(Table.from_pandas(name, read_frame(folder, name)))
-    release_arrow_memory()
+    release_arrow_memory()  # on Windows, SANDAG full scale: 0.2 GB less per households worker
     return store
 
 
