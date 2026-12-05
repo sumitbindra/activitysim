@@ -309,24 +309,6 @@ def test_trip_destination_original_sampling_matches_1x_exactly(tmp_path, mtc_ski
         assert result.status == "exact", result
 
 
-@pytest.mark.skipif(not BASELINE.exists(), reason="no ActivitySim 1.x baseline run")
-def test_trip_destination_logsums_in_skim_file_order_match_1x_exactly(tmp_path, mtc_skims):
-    """The logsum rows sorted by period and zone pair (logsum_order: skim_file), behind --seams."""
-    from asim_core import components
-    from asim_core.seams import Engine
-
-    st = Asim1State(BASELINE)
-    comp = components.trip_destination(CONFIGS)
-    store = st.load_store(st.previous_step(comp.name))
-    Runner([comp], tmp_path / "run", skims=mtc_skims, engine=Engine({"logsum_order": "skim_file"})).run(
-        [comp.name], store)
-    ref = st.read("trips", comp.name)
-    assert list(store["trips"].index) == list(ref.index)
-    for col in comp.provides["trips"]:
-        result = compare_column(comp.name, store["trips"], col, ref[col])
-        assert result.status == "exact", result
-
-
 def _spec_with_rows(configs, name, rows):
     """A copy of an MTC spec file with rows added, (expression, coefficients) each, for a configs dir put first."""
     text = (REPO / "activitysim/examples/prototype_mtc/configs" / name).read_text().rstrip("\n")

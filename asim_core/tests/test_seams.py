@@ -110,32 +110,3 @@ def test_sample_columns_choices():
     assert Engine({"sample_columns": "all_columns"}).sample_columns(available, reads, "dest", "trip_period",
                                                                      False) == ["purpose", "income",
                                                                                 "trip_period", "age"]
-
-
-def test_logsum_order_skim_file_sorts_by_period_then_zone_pair():
-    """Rows come out grouped by time period, then in the skim files' order (origin, then destination)."""
-    from types import SimpleNamespace
-
-    from asim_core.logsums import logsum_order_skim_file, logsum_order_trips
-    from asim_core.skims import ZonePairs
-
-    zones = np.array([10, 20, 30])  # zone IDs; their skim positions are 0, 1, 2
-    ctx = SimpleNamespace(two_zone=False, skim_positions=lambda ids: np.searchsorted(zones, ids),
-                          zone_pairs=lambda o, d: ZonePairs(o, d, len(zones)))
-    orig = np.array([30, 10, 20, 10, 30, 10])
-    dest = np.array([10, 30, 20, 10, 10, 20])
-    period = np.array(["PM", "AM", "PM", "AM", "AM", "AM"], dtype=object)
-    order = logsum_order_skim_file(ctx, orig, dest, [period])
-    assert list(period[order]) == ["AM"] * 4 + ["PM"] * 2
-    assert list(zip(orig[order], dest[order])) == [(10, 10), (10, 20), (10, 30), (30, 10), (20, 20), (30, 10)]
-    assert list(logsum_order_skim_file(ctx, orig, dest, [])) == [3, 5, 1, 2, 0, 4]  # no periods: pairs only
-    assert logsum_order_trips(ctx, orig, dest, [period]) is None
-
-
-def test_preprocessor_results_made_in_pieces_go_back_in_row_order():
-    from asim_core.components.trip_destination import _in_row_order
-
-    pieces = [(np.array([3, 0]), np.array([1.5, 2.5])), (np.array([1, 2]), np.array([np.nan, 4.0]))]
-    np.testing.assert_array_equal(_in_row_order(pieces, 4), [2.5, np.nan, 4.0, 1.5])
-    assert _in_row_order([(np.array([0, 1]), 7), (np.array([2]), 7)], 3) == 7  # a constant stays one
-    np.testing.assert_array_equal(_in_row_order([(np.array([1]), 7), (np.array([0]), 8)], 2), [8, 7])

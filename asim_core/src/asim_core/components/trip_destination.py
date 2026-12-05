@@ -535,24 +535,20 @@ def choose_destinations(ctx, purpose, sel, trip_ids, cols, space, objs, sample_t
         for name, values in c_seg.items():
             if name not in c_ls:
                 c_ls[name] = values[rows_of]
-        order = _logsum_order(ctx, model, bound["od"], c_ls)
-        if order is not None:  # another order than the trips' (the logsum_order seam)
-            od, dp = _logsums_in_order(ctx, model, bound, c_ls, purpose, seg_ids[rows_of], order)
-        else:
-            od, dp = np.empty(len(rows_of)), np.empty(len(rows_of))
-            start = 0
-            while start < len(rows_of):  # pieces never splitting a trip: its draws happen once
-                end = min(start + LOGSUM_ROWS, len(rows_of))
-                while end < len(rows_of) and rows_of[end] == rows_of[end - 1]:
-                    end += 1
-                part = {k: v[start:end] for k, v in c_ls.items()}
-                draw_ids = seg_ids[rows_of[start:end]]
-                # 1.x runs the second preprocessor on the rows the first annotated (the same frame)
-                od[start:end] = model.evaluate(ctx, bound["od"], part, end - start, purpose, draw_ids,
-                                               logsums_only=True, channel=CHANNEL)
-                dp[start:end] = model.evaluate(ctx, bound["dp"], part, end - start, purpose, draw_ids,
-                                               logsums_only=True, channel=CHANNEL)
-                start = end
+        od, dp = np.empty(len(rows_of)), np.empty(len(rows_of))
+        start = 0
+        while start < len(rows_of):  # pieces never splitting a trip: its draws happen once
+            end = min(start + LOGSUM_ROWS, len(rows_of))
+            while end < len(rows_of) and rows_of[end] == rows_of[end - 1]:
+                end += 1
+            part = {k: v[start:end] for k, v in c_ls.items()}
+            draw_ids = seg_ids[rows_of[start:end]]
+            # 1.x runs the second preprocessor on the rows the first annotated (the same frame)
+            od[start:end] = model.evaluate(ctx, bound["od"], part, end - start, purpose, draw_ids,
+                                           logsums_only=True, channel=CHANNEL)
+            dp[start:end] = model.evaluate(ctx, bound["dp"], part, end - start, purpose, draw_ids,
+                                           logsums_only=True, channel=CHANNEL)
+            start = end
     else:
         od = dp = np.zeros(len(rows_of))
     sample["od_logsum"], sample["dp_logsum"] = od, dp
@@ -563,63 +559,6 @@ def choose_destinations(ctx, purpose, sel, trip_ids, cols, space, objs, sample_t
     chosen[has] = z
     logsums[has] = ls
     return chosen, logsums
-
-
-def _logsum_order(ctx, model, bound, c) -> np.ndarray | None:
-    """The logsum_order seam's order for one leg's rows (None: the trips' order)."""
-    period_cols = sorted({w[2] for w in model.skim_wrappers.values() if w[2]} & set(c))
-    return ctx.engine.logsum_order(ctx, c[bound.orig], c[bound.dest], [c[p] for p in period_cols])
-
-
-def _logsums_in_order(ctx, model, bound, c_ls, purpose, trip_ids, od_order):
-    """
-    Both legs' logsums, each leg's rows evaluated in the logsum_order seam's
-    order (e.g. the skim files'; ``od_order``: the od leg's), in pieces of
-    LOGSUM_ROWS rows. The same logsums as the trips' order:
-
-    * the preprocessors' random draws are made first, for every trip as the
-      pieces in the trips' order make them: each trip's od draws, then its dp
-      draws, from its own stream;
-    * the dp rows see the od preprocessor's results for the same rows, as
-      when both legs are evaluated on the same rows (1.x: the same frame).
-    """
-    n = len(trip_ids)
-    trips, inv = np.unique(trip_ids, return_inverse=True)
-    draws = {}
-    for leg in ("od", "dp"):
-        pre = bound[leg].preprocessor
-        if pre is not None and pre.n_random:
-            draws[leg] = ctx.random.normal(CHANNEL, trips, pre.n_random)[inv]
-    c = dict(c_ls)
-    out = {}
-    for leg in ("od", "dp"):
-        b = bound[leg]
-        order = od_order if leg == "od" else _logsum_order(ctx, model, b, c)
-        values = np.empty(n)
-        made: dict[str, list] = {}
-        for start in range(0, n, LOGSUM_ROWS):
-            rows = order[start:start + LOGSUM_ROWS]
-            part = {k: (v[rows] if np.ndim(v) else v) for k, v in c.items()}
-            values[rows] = model.evaluate(ctx, b, part, len(rows), purpose, trip_ids[rows], logsums_only=True,
-                                          channel=CHANNEL, draws=draws[leg][rows] if leg in draws else None)
-            if leg == "od" and b.preprocessor is not None:
-                for name in b.preprocessor.targets:
-                    made.setdefault(name, []).append((rows, part[name]))
-        c.update({name: _in_row_order(pieces, n) for name, pieces in made.items()})
-        out[leg] = values
-    return out["od"], out["dp"]
-
-
-def _in_row_order(pieces, n):
-    """A preprocessor result made piece by piece, put back in the rows' order (a constant stays one)."""
-    first = pieces[0][1]
-    if all(np.ndim(v) == 0 for _, v in pieces) and all(v is first or v == first for _, v in pieces):
-        return first
-    arrays = [np.broadcast_to(np.asarray(v), (len(rows),)) for rows, v in pieces]
-    out = np.empty(n, dtype=np.result_type(*arrays))
-    for (rows, _), a in zip(pieces, arrays):
-        out[rows] = a
-    return out
 
 
 def _maz_sample(ctx, seg_ids, c_seg, taz_sample, space, max_rows) -> dict:
