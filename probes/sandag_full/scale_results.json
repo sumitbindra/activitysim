@@ -91005,5 +91005,2541 @@
   "note": null,
   "disk_free_gb_before": 39.0,
   "asim_core_commit": "4fd90290"
+ },
+ {
+  "label": "100000_flipped_prefetch_p4",
+  "households": 100000,
+  "skims": "flipped_prefetch",
+  "processes": 4,
+  "status": "finished",
+  "started": "2026-12-04 20:21:31",
+  "elapsed_s": 920.6,
+  "skims_s": 4.28647270007059,
+  "build_s": 9.01794599997811,
+  "steps_s": 905.6078615000006,
+  "cpu_s": 2389.59375,
+  "all_processes_own_peak_mb": 17157.73828125,
+  "groups": [
+   {
+    "group": "mp_init_proto_pop",
+    "where": "main process",
+    "wall_s": 1.5144253000617027,
+    "process_wall_s": [],
+    "process_own_peak_mb": [],
+    "disk_read_mb": 1.24658203125
+   },
+   {
+    "group": "mp_disaggregate_accessibility",
+    "where": "4 processes",
+    "wall_s": 109.4668834998738,
+    "process_wall_s": [
+     105.00780660007149,
+     103.48098320001736,
+     104.73256190004759,
+     103.73856020020321
+    ],
+    "process_own_peak_mb": [
+     3564.43359375,
+     4017.37890625,
+     4009.84375,
+     4005.5
+    ],
+    "disk_read_mb": 15262.123046875
+   },
+   {
+    "group": "mp_initialize_hhs",
+    "where": "main process",
+    "wall_s": 4.213240700075403,
+    "process_wall_s": [],
+    "process_own_peak_mb": [],
+    "disk_read_mb": 120.54052734375
+   },
+   {
+    "group": "mp_accessibility",
+    "where": "main process (rows in the split's order)",
+    "wall_s": 122.40955650014803,
+    "process_wall_s": [],
+    "process_own_peak_mb": [],
+    "disk_read_mb": 1805.33447265625
+   },
+   {
+    "group": "mp_households",
+    "where": "4 processes",
+    "wall_s": 520.636028100038,
+    "process_wall_s": [
+     503.07112139998935,
+     507.6623250001576,
+     500.63082069996744,
+     502.36245610006154
+    ],
+    "process_own_peak_mb": [
+     3552.3125,
+     3576.953125,
+     3613.11328125,
+     3602.10546875
+    ],
+    "disk_read_mb": 88804.93310546875
+   },
+   {
+    "group": "mp_summarize",
+    "where": "main process",
+    "wall_s": 145.80208780011162,
+    "process_wall_s": [],
+    "process_own_peak_mb": [],
+    "disk_read_mb": 1145.61767578125
+   }
+  ],
+  "steps_done": 52,
+  "own_peak_mb": 15597.15625,
+  "own_peak_step": "compute_disaggregate_accessibility",
+  "process_peak_mb": 38024.8046875,
+  "process_peak_step": "trip_destination",
+  "min_available_mb": 3.3984375,
+  "min_available_step": "av_ownership",
+  "min_available_with_skim_pages_mb": 9069.3046875,
+  "rows": {
+   "households": 100000,
+   "persons": 256854,
+   "tours": 353591,
+   "trips": 1005674,
+   "vehicles": 178337
+  },
+  "declared_skims": 1056,
+  "flipped_built": [],
+  "flipped_gb": 96.18257614597678,
+  "output_mb": 2083.0678424835205,
+  "outputs": {
+   "autotrips_AM_high.omx": 7.318489074707031,
+   "autotrips_AM_low.omx": 6.726059913635254,
+   "autotrips_AM_med.omx": 7.087725639343262,
+   "autotrips_EA_high.omx": 5.409578323364258,
+   "autotrips_EA_low.omx": 5.3946638107299805,
+   "autotrips_EA_med.omx": 5.405864715576172,
+   "autotrips_EV_high.omx": 6.340703010559082,
+   "autotrips_EV_low.omx": 6.002028465270996,
+   "autotrips_EV_med.omx": 6.15443229675293,
+   "autotrips_MD_high.omx": 8.2975435256958,
+   "autotrips_MD_low.omx": 7.424332618713379,
+   "autotrips_MD_med.omx": 7.828011512756348,
+   "autotrips_PM_high.omx": 7.505621910095215,
+   "autotrips_PM_low.omx": 6.8345794677734375,
+   "autotrips_PM_med.omx": 7.203250885009766,
+   "data_dict.csv": 0.026513099670410156,
+   "data_dict.txt": 0.045149803161621094,
+   "final_accessibility.csv": 4.099147796630859,
+   "final_checkpoints.csv": 0.0061244964599609375,
+   "final_disaggregate_accessibility.csv": 43.247517585754395,
+   "final_households.csv": 81.67074394226074,
+   "final_joint_tour_participants.csv": 1.5670166015625,
+   "final_land_use.csv": 9.378324508666992,
+   "final_persons.csv": 123.91938972473145,
+   "final_proto_disaggregate_accessibility.csv": 104.12504863739014,
+   "final_tours.csv": 72.5804328918457,
+   "final_trips.csv": 1426.7800064086914,
+   "final_vehicles.csv": 10.83463191986084,
+   "nmottrips_AM.omx": 2.418661117553711,
+   "nmottrips_EA.omx": 1.8140888214111328,
+   "nmottrips_EV.omx": 2.100748062133789,
+   "nmottrips_MD.omx": 2.7479610443115234,
+   "nmottrips_PM.omx": 2.428548812866211,
+   "skim_usage.txt": 0.006117820739746094,
+   "trantrips_AM.omx": 18.45344352722168,
+   "trantrips_EA.omx": 18.378579139709473,
+   "trantrips_EV.omx": 18.448216438293457,
+   "trantrips_MD.omx": 18.568832397460938,
+   "trantrips_PM.omx": 18.489712715148926
+  },
+  "error": null,
+  "traceback": null,
+  "disk_read_mb": 107327.419921875,
+  "projection": null,
+  "steps": [
+   {
+    "kind": "step",
+    "step": "initialize_proto_population",
+    "wall_s": 1.3982863000128418,
+    "cpu_s": 1.359375,
+    "own_peak_mb": 2479.7265625,
+    "process_peak_mb": 1926.2109375,
+    "min_available_mb": 21117.3515625,
+    "disk_read_mb": 1.18408203125,
+    "stats": null,
+    "t": "20:21:48"
+   },
+   {
+    "kind": "step",
+    "step": "compute_disaggregate_accessibility",
+    "group": "mp_disaggregate_accessibility",
+    "wall_s": 96.94208110007457,
+    "cpu_s": 371.859375,
+    "own_peak_mb": 15597.15625,
+    "process_peak_mb": 33352.71875,
+    "min_available_mb": 349.84375,
+    "processes": 4,
+    "process_wall_s": [
+     96.9,
+     95.7,
+     96.8,
+     95.9
+    ],
+    "stats": null,
+    "t": "20:23:37"
+   },
+   {
+    "kind": "step",
+    "step": "initialize_landuse",
+    "wall_s": 0.06322780018672347,
+    "cpu_s": 0.0625,
+    "own_peak_mb": 2735.22265625,
+    "process_peak_mb": 1454.52734375,
+    "min_available_mb": 22095.4140625,
+    "disk_read_mb": 19.07275390625,
+    "stats": null,
+    "t": "20:23:38"
+   },
+   {
+    "kind": "step",
+    "step": "initialize_households",
+    "wall_s": 3.759980200091377,
+    "cpu_s": 3.75,
+    "own_peak_mb": 3694.15625,
+    "process_peak_mb": 2473.64453125,
+    "min_available_mb": 21035.80078125,
+    "disk_read_mb": 97.63134765625,
+    "stats": null,
+    "t": "20:23:41"
+   },
+   {
+    "kind": "step",
+    "step": "compute_accessibility",
+    "wall_s": 122.30273549980484,
+    "cpu_s": 118.09375,
+    "own_peak_mb": 7348.171875,
+    "process_peak_mb": 7247.15625,
+    "min_available_mb": 16022.03125,
+    "disk_read_mb": 1805.33447265625,
+    "stats": null,
+    "t": "20:25:44"
+   },
+   {
+    "kind": "step",
+    "step": "av_ownership",
+    "group": "mp_households",
+    "wall_s": 0.035721599822863936,
+    "cpu_s": 0.125,
+    "own_peak_mb": 8570.07421875,
+    "process_peak_mb": 6555.23828125,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "auto_ownership_simulate",
+    "group": "mp_households",
+    "wall_s": 0.10840079979971051,
+    "cpu_s": 0.34375,
+    "own_peak_mb": 8612.99609375,
+    "process_peak_mb": 6593.33203125,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "work_from_home",
+    "group": "mp_households",
+    "wall_s": 0.033465499989688396,
+    "cpu_s": 0.109375,
+    "own_peak_mb": 8595.42578125,
+    "process_peak_mb": 6578.55859375,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "external_worker_identification",
+    "group": "mp_households",
+    "wall_s": 0.029864000156521797,
+    "cpu_s": 0.09375,
+    "own_peak_mb": 8595.78125,
+    "process_peak_mb": 6632.59375,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "external_workplace_location",
+    "group": "mp_households",
+    "wall_s": 0.11795699992217124,
+    "cpu_s": 0.328125,
+    "own_peak_mb": 9405.5234375,
+    "process_peak_mb": 6722.65625,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "school_location",
+    "group": "mp_households",
+    "wall_s": 13.647980500012636,
+    "cpu_s": 49.453125,
+    "own_peak_mb": 12122.86328125,
+    "process_peak_mb": 17820.296875,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     13.1,
+     13.4,
+     13.3,
+     13.6
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "workplace_location",
+    "group": "mp_households",
+    "wall_s": 44.86560399993323,
+    "cpu_s": 168.25,
+    "own_peak_mb": 12836.76171875,
+    "process_peak_mb": 28088.98828125,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     44.1,
+     44.1,
+     44.6,
+     44.9
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "transit_pass_subsidy",
+    "group": "mp_households",
+    "wall_s": 1.0991054999176413,
+    "cpu_s": 0.484375,
+    "own_peak_mb": 8816.51953125,
+    "process_peak_mb": 9098.984375,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     1.1,
+     0.7,
+     0.6,
+     0.3
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "transit_pass_ownership",
+    "group": "mp_households",
+    "wall_s": 0.04544829996302724,
+    "cpu_s": 0.125,
+    "own_peak_mb": 8863.5,
+    "process_peak_mb": 9142.81640625,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "vehicle_type_choice",
+    "group": "mp_households",
+    "wall_s": 16.7961480000522,
+    "cpu_s": 66.15625,
+    "own_peak_mb": 11930.03125,
+    "process_peak_mb": 12201.27734375,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     16.2,
+     16.8,
+     16.6,
+     16.6
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "adjust_auto_operating_cost",
+    "group": "mp_households",
+    "wall_s": 0.0007714000530540943,
+    "cpu_s": 0.0,
+    "own_peak_mb": 8801.91015625,
+    "process_peak_mb": 9087.14453125,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "transponder_ownership",
+    "group": "mp_households",
+    "wall_s": 0.035023000091314316,
+    "cpu_s": 0.140625,
+    "own_peak_mb": 8842.69921875,
+    "process_peak_mb": 9125.125,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "free_parking",
+    "group": "mp_households",
+    "wall_s": 0.017344099935144186,
+    "cpu_s": 0.078125,
+    "own_peak_mb": 8847.49609375,
+    "process_peak_mb": 9131.5390625,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "telecommute_frequency",
+    "group": "mp_households",
+    "wall_s": 0.02382860006764531,
+    "cpu_s": 0.09375,
+    "own_peak_mb": 8852.39453125,
+    "process_peak_mb": 9131.52734375,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "telecommute_status",
+    "group": "mp_households",
+    "wall_s": 0.01914090011268854,
+    "cpu_s": 0.078125,
+    "own_peak_mb": 8853.07421875,
+    "process_peak_mb": 9130.97265625,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "cdap_simulate",
+    "group": "mp_households",
+    "wall_s": 0.40862439991906285,
+    "cpu_s": 1.578125,
+    "own_peak_mb": 9116.921875,
+    "process_peak_mb": 9395.36328125,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.4,
+     0.4,
+     0.4,
+     0.4
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "mandatory_tour_frequency",
+    "group": "mp_households",
+    "wall_s": 0.08682750002481043,
+    "cpu_s": 0.28125,
+    "own_peak_mb": 8889.4609375,
+    "process_peak_mb": 9168.55859375,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "mandatory_tour_scheduling",
+    "group": "mp_households",
+    "wall_s": 25.043729699915275,
+    "cpu_s": 92.578125,
+    "own_peak_mb": 11419.94921875,
+    "process_peak_mb": 14872.9296875,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     24.8,
+     25.0,
+     24.6,
+     24.4
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "school_escorting",
+    "group": "mp_households",
+    "wall_s": 12.832514900015667,
+    "cpu_s": 49.328125,
+    "own_peak_mb": 11828.28515625,
+    "process_peak_mb": 12724.33984375,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     12.7,
+     12.4,
+     12.8,
+     12.8
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "joint_tour_frequency_composition",
+    "group": "mp_households",
+    "wall_s": 0.5794995001051575,
+    "cpu_s": 2.21875,
+    "own_peak_mb": 9432.5859375,
+    "process_peak_mb": 10342.72265625,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.6,
+     0.6,
+     0.6,
+     0.6
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "external_joint_tour_identification",
+    "group": "mp_households",
+    "wall_s": 0.009017999982461333,
+    "cpu_s": 0.03125,
+    "own_peak_mb": 9124.109375,
+    "process_peak_mb": 10035.76953125,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "joint_tour_participation",
+    "group": "mp_households",
+    "wall_s": 0.3359555001370609,
+    "cpu_s": 1.25,
+    "own_peak_mb": 9489.84375,
+    "process_peak_mb": 10338.75,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.3,
+     0.3,
+     0.3,
+     0.3
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "joint_tour_destination",
+    "group": "mp_households",
+    "wall_s": 4.798177700024098,
+    "cpu_s": 17.6875,
+    "own_peak_mb": 10954.26171875,
+    "process_peak_mb": 13687.28125,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     4.6,
+     4.7,
+     4.7,
+     4.8
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "external_joint_tour_destination",
+    "group": "mp_households",
+    "wall_s": 0.20890440000221133,
+    "cpu_s": 0.8125,
+    "own_peak_mb": 9960.6171875,
+    "process_peak_mb": 10149.2578125,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.2,
+     0.2,
+     0.2,
+     0.2
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "joint_tour_scheduling",
+    "group": "mp_households",
+    "wall_s": 2.358118599979207,
+    "cpu_s": 9.015625,
+    "own_peak_mb": 9622.62109375,
+    "process_peak_mb": 10499.79296875,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     2.2,
+     2.4,
+     2.3,
+     2.2
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "non_mandatory_tour_frequency",
+    "group": "mp_households",
+    "wall_s": 4.467841400066391,
+    "cpu_s": 17.484375,
+    "own_peak_mb": 11368.875,
+    "process_peak_mb": 12279.22265625,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     4.4,
+     4.3,
+     4.4,
+     4.5
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "external_non_mandatory_identification",
+    "group": "mp_households",
+    "wall_s": 0.04099619993939996,
+    "cpu_s": 0.125,
+    "own_peak_mb": 9244.25,
+    "process_peak_mb": 10160.30078125,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "non_mandatory_tour_destination",
+    "group": "mp_households",
+    "wall_s": 40.51275400002487,
+    "cpu_s": 154.609375,
+    "own_peak_mb": 13838.58984375,
+    "process_peak_mb": 29863.31640625,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     39.8,
+     40.5,
+     40.1,
+     39.0
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "external_non_mandatory_destination",
+    "group": "mp_households",
+    "wall_s": 0.33361009997315705,
+    "cpu_s": 1.0625,
+    "own_peak_mb": 10036.27734375,
+    "process_peak_mb": 9985.8046875,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.3,
+     0.3,
+     0.3,
+     0.3
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "non_mandatory_tour_scheduling",
+    "group": "mp_households",
+    "wall_s": 32.55971379997209,
+    "cpu_s": 117.203125,
+    "own_peak_mb": 11836.203125,
+    "process_peak_mb": 16604.7734375,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     32.6,
+     32.3,
+     32.2,
+     32.4
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "vehicle_allocation",
+    "group": "mp_households",
+    "wall_s": 3.4095457000657916,
+    "cpu_s": 9.4375,
+    "own_peak_mb": 9958.33203125,
+    "process_peak_mb": 11273.3515625,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     2.8,
+     2.5,
+     2.3,
+     3.4
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "tour_mode_choice_simulate",
+    "group": "mp_households",
+    "wall_s": 3.393978500040248,
+    "cpu_s": 11.984375,
+    "own_peak_mb": 10784.98046875,
+    "process_peak_mb": 13749.4296875,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     3.3,
+     3.4,
+     3.2,
+     3.3
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "atwork_subtour_frequency",
+    "group": "mp_households",
+    "wall_s": 0.07784759998321533,
+    "cpu_s": 0.296875,
+    "own_peak_mb": 9411.10546875,
+    "process_peak_mb": 10733.359375,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "atwork_subtour_destination",
+    "group": "mp_households",
+    "wall_s": 5.873334399890155,
+    "cpu_s": 21.671875,
+    "own_peak_mb": 12484.25390625,
+    "process_peak_mb": 15441.375,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     5.9,
+     5.8,
+     5.7,
+     5.8
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "atwork_subtour_scheduling",
+    "group": "mp_households",
+    "wall_s": 0.6298805000260472,
+    "cpu_s": 2.515625,
+    "own_peak_mb": 9610.1328125,
+    "process_peak_mb": 11022.66015625,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.6,
+     0.6,
+     0.6,
+     0.6
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "atwork_subtour_mode_choice",
+    "group": "mp_households",
+    "wall_s": 0.30788370012305677,
+    "cpu_s": 1.1875,
+    "own_peak_mb": 10361.6328125,
+    "process_peak_mb": 11147.37109375,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.3,
+     0.3,
+     0.3,
+     0.3
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "stop_frequency",
+    "group": "mp_households",
+    "wall_s": 0.8966585998423398,
+    "cpu_s": 3.34375,
+    "own_peak_mb": 10038.00390625,
+    "process_peak_mb": 11469.58984375,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.8,
+     0.9,
+     0.8,
+     0.8
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "trip_purpose",
+    "group": "mp_households",
+    "wall_s": 0.147855999879539,
+    "cpu_s": 0.5,
+    "own_peak_mb": 9444.484375,
+    "process_peak_mb": 10868.05859375,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "trip_destination",
+    "group": "mp_households",
+    "wall_s": 244.68254210008308,
+    "cpu_s": 868.84375,
+    "own_peak_mb": 14344.484375,
+    "process_peak_mb": 38024.8046875,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     238.5,
+     244.7,
+     235.0,
+     237.9
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "trip_purpose_and_destination",
+    "group": "mp_households",
+    "wall_s": 0.32940790010616183,
+    "cpu_s": 0.40625,
+    "own_peak_mb": 9549.12109375,
+    "process_peak_mb": 3340.2265625,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.3
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "trip_scheduling",
+    "group": "mp_households",
+    "wall_s": 0.736118600005284,
+    "cpu_s": 2.21875,
+    "own_peak_mb": 9807.0,
+    "process_peak_mb": 3636.98046875,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     0.6,
+     0.6,
+     0.7,
+     0.5
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "trip_mode_choice",
+    "group": "mp_households",
+    "wall_s": 12.939687199890614,
+    "cpu_s": 47.203125,
+    "own_peak_mb": 12932.546875,
+    "process_peak_mb": 11877.10546875,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     12.9,
+     12.2,
+     12.8,
+     12.9
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "parking_location",
+    "group": "mp_households",
+    "wall_s": 8.063651000149548,
+    "cpu_s": 30.0625,
+    "own_peak_mb": 10930.2890625,
+    "process_peak_mb": 4824.9296875,
+    "min_available_mb": 3.3984375,
+    "processes": 4,
+    "process_wall_s": [
+     7.9,
+     6.4,
+     8.1,
+     8.1
+    ],
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "write_data_dictionary",
+    "wall_s": 0.04691509995609522,
+    "cpu_s": 0.03125,
+    "own_peak_mb": 6818.171875,
+    "process_peak_mb": 4699.0625,
+    "min_available_mb": 18977.06640625,
+    "disk_read_mb": 4.42236328125,
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "track_skim_usage",
+    "wall_s": 0.0019436997827142477,
+    "cpu_s": 0.0,
+    "own_peak_mb": 6818.13671875,
+    "process_peak_mb": 4699.05078125,
+    "min_available_mb": 18993.40625,
+    "disk_read_mb": 5.0625,
+    "stats": null,
+    "t": "20:34:25"
+   },
+   {
+    "kind": "step",
+    "step": "write_trip_matrices",
+    "wall_s": 129.84827439999208,
+    "cpu_s": 128.515625,
+    "own_peak_mb": 10336.80859375,
+    "process_peak_mb": 11166.94140625,
+    "min_available_mb": 12302.7890625,
+    "disk_read_mb": 1122.22509765625,
+    "stats": null,
+    "t": "20:36:35"
+   },
+   {
+    "kind": "step",
+    "step": "write_tables",
+    "wall_s": 15.385240599978715,
+    "cpu_s": 15.125,
+    "own_peak_mb": 8799.671875,
+    "process_peak_mb": 6954.49609375,
+    "min_available_mb": 15434.125,
+    "disk_read_mb": 12.51708984375,
+    "stats": null,
+    "t": "20:36:50"
+   }
+  ],
+  "memory_trace": [
+   {
+    "s": 5.0,
+    "working_set_mb": 2888,
+    "own_mb": 3464,
+    "available_mb": 20055,
+    "with_skim_pages_mb": 20055,
+    "disk_read_mb": 151
+   },
+   {
+    "s": 10.1,
+    "working_set_mb": 1190,
+    "own_mb": 1737,
+    "available_mb": 21757,
+    "with_skim_pages_mb": 21757,
+    "disk_read_mb": 153
+   },
+   {
+    "s": 15.2,
+    "working_set_mb": 1319,
+    "own_mb": 1867,
+    "available_mb": 21635,
+    "with_skim_pages_mb": 21635,
+    "disk_read_mb": 155
+   },
+   {
+    "s": 20.2,
+    "working_set_mb": 6869,
+    "own_mb": 9649,
+    "available_mb": 16124,
+    "with_skim_pages_mb": 16124,
+    "disk_read_mb": 168
+   },
+   {
+    "s": 25.3,
+    "working_set_mb": 8389,
+    "own_mb": 11164,
+    "available_mb": 14691,
+    "with_skim_pages_mb": 14691,
+    "disk_read_mb": 170
+   },
+   {
+    "s": 30.4,
+    "working_set_mb": 7244,
+    "own_mb": 9988,
+    "available_mb": 15897,
+    "with_skim_pages_mb": 15897,
+    "disk_read_mb": 170
+   },
+   {
+    "s": 35.5,
+    "working_set_mb": 7246,
+    "own_mb": 9983,
+    "available_mb": 15896,
+    "with_skim_pages_mb": 15896,
+    "disk_read_mb": 170
+   },
+   {
+    "s": 40.5,
+    "working_set_mb": 13456,
+    "own_mb": 13221,
+    "available_mb": 10155,
+    "with_skim_pages_mb": 10391,
+    "disk_read_mb": 260
+   },
+   {
+    "s": 45.6,
+    "working_set_mb": 20615,
+    "own_mb": 13867,
+    "available_mb": 4682,
+    "with_skim_pages_mb": 11429,
+    "disk_read_mb": 411
+   },
+   {
+    "s": 50.7,
+    "working_set_mb": 24205,
+    "own_mb": 13745,
+    "available_mb": 2389,
+    "with_skim_pages_mb": 12849,
+    "disk_read_mb": 2563
+   },
+   {
+    "s": 55.7,
+    "working_set_mb": 26610,
+    "own_mb": 13439,
+    "available_mb": 1231,
+    "with_skim_pages_mb": 14403,
+    "disk_read_mb": 4444
+   },
+   {
+    "s": 60.8,
+    "working_set_mb": 26439,
+    "own_mb": 13818,
+    "available_mb": 1440,
+    "with_skim_pages_mb": 14060,
+    "disk_read_mb": 5807
+   },
+   {
+    "s": 65.9,
+    "working_set_mb": 25103,
+    "own_mb": 11778,
+    "available_mb": 3319,
+    "with_skim_pages_mb": 16645,
+    "disk_read_mb": 6584
+   },
+   {
+    "s": 70.9,
+    "working_set_mb": 28166,
+    "own_mb": 13293,
+    "available_mb": 1197,
+    "with_skim_pages_mb": 16070,
+    "disk_read_mb": 7734
+   },
+   {
+    "s": 76.0,
+    "working_set_mb": 28574,
+    "own_mb": 13118,
+    "available_mb": 1044,
+    "with_skim_pages_mb": 16500,
+    "disk_read_mb": 9076
+   },
+   {
+    "s": 81.1,
+    "working_set_mb": 28537,
+    "own_mb": 13533,
+    "available_mb": 1435,
+    "with_skim_pages_mb": 16439,
+    "disk_read_mb": 9895
+   },
+   {
+    "s": 86.1,
+    "working_set_mb": 28497,
+    "own_mb": 13839,
+    "available_mb": 1783,
+    "with_skim_pages_mb": 16441,
+    "disk_read_mb": 10522
+   },
+   {
+    "s": 91.2,
+    "working_set_mb": 27828,
+    "own_mb": 13074,
+    "available_mb": 3145,
+    "with_skim_pages_mb": 17899,
+    "disk_read_mb": 10566
+   },
+   {
+    "s": 96.3,
+    "working_set_mb": 28035,
+    "own_mb": 13349,
+    "available_mb": 2815,
+    "with_skim_pages_mb": 17501,
+    "disk_read_mb": 10586
+   },
+   {
+    "s": 101.3,
+    "working_set_mb": 31041,
+    "own_mb": 15761,
+    "available_mb": 704,
+    "with_skim_pages_mb": 15984,
+    "disk_read_mb": 11882
+   },
+   {
+    "s": 106.4,
+    "working_set_mb": 30830,
+    "own_mb": 15333,
+    "available_mb": 1319,
+    "with_skim_pages_mb": 16816,
+    "disk_read_mb": 13083
+   },
+   {
+    "s": 111.5,
+    "working_set_mb": 30360,
+    "own_mb": 15783,
+    "available_mb": 1342,
+    "with_skim_pages_mb": 15919,
+    "disk_read_mb": 13812
+   },
+   {
+    "s": 116.5,
+    "working_set_mb": 32023,
+    "own_mb": 17065,
+    "available_mb": 525,
+    "with_skim_pages_mb": 15483,
+    "disk_read_mb": 14528
+   },
+   {
+    "s": 121.6,
+    "working_set_mb": 17913,
+    "own_mb": 12456,
+    "available_mb": 8805,
+    "with_skim_pages_mb": 14261,
+    "disk_read_mb": 15081
+   },
+   {
+    "s": 126.6,
+    "working_set_mb": 1377,
+    "own_mb": 2845,
+    "available_mb": 22191,
+    "with_skim_pages_mb": 22191,
+    "disk_read_mb": 15411
+   },
+   {
+    "s": 131.7,
+    "working_set_mb": 2058,
+    "own_mb": 3139,
+    "available_mb": 21467,
+    "with_skim_pages_mb": 21467,
+    "disk_read_mb": 15725
+   },
+   {
+    "s": 136.7,
+    "working_set_mb": 3616,
+    "own_mb": 4080,
+    "available_mb": 19904,
+    "with_skim_pages_mb": 19904,
+    "disk_read_mb": 16400
+   },
+   {
+    "s": 141.8,
+    "working_set_mb": 3275,
+    "own_mb": 3695,
+    "available_mb": 20289,
+    "with_skim_pages_mb": 20289,
+    "disk_read_mb": 16500
+   },
+   {
+    "s": 146.8,
+    "working_set_mb": 4666,
+    "own_mb": 5060,
+    "available_mb": 18878,
+    "with_skim_pages_mb": 18878,
+    "disk_read_mb": 16551
+   },
+   {
+    "s": 151.9,
+    "working_set_mb": 3866,
+    "own_mb": 4236,
+    "available_mb": 19655,
+    "with_skim_pages_mb": 19655,
+    "disk_read_mb": 16596
+   },
+   {
+    "s": 157.0,
+    "working_set_mb": 5347,
+    "own_mb": 5690,
+    "available_mb": 18193,
+    "with_skim_pages_mb": 18193,
+    "disk_read_mb": 16621
+   },
+   {
+    "s": 162.0,
+    "working_set_mb": 4505,
+    "own_mb": 4809,
+    "available_mb": 19019,
+    "with_skim_pages_mb": 19019,
+    "disk_read_mb": 16646
+   },
+   {
+    "s": 167.1,
+    "working_set_mb": 3502,
+    "own_mb": 3779,
+    "available_mb": 20015,
+    "with_skim_pages_mb": 20015,
+    "disk_read_mb": 16660
+   },
+   {
+    "s": 172.2,
+    "working_set_mb": 4990,
+    "own_mb": 5244,
+    "available_mb": 18524,
+    "with_skim_pages_mb": 18524,
+    "disk_read_mb": 16666
+   },
+   {
+    "s": 177.2,
+    "working_set_mb": 4227,
+    "own_mb": 4465,
+    "available_mb": 19295,
+    "with_skim_pages_mb": 19295,
+    "disk_read_mb": 16674
+   },
+   {
+    "s": 182.3,
+    "working_set_mb": 5654,
+    "own_mb": 5880,
+    "available_mb": 17868,
+    "with_skim_pages_mb": 17868,
+    "disk_read_mb": 16679
+   },
+   {
+    "s": 187.3,
+    "working_set_mb": 4817,
+    "own_mb": 5034,
+    "available_mb": 18656,
+    "with_skim_pages_mb": 18656,
+    "disk_read_mb": 16760
+   },
+   {
+    "s": 192.4,
+    "working_set_mb": 4126,
+    "own_mb": 4340,
+    "available_mb": 19308,
+    "with_skim_pages_mb": 19308,
+    "disk_read_mb": 16772
+   },
+   {
+    "s": 197.4,
+    "working_set_mb": 5740,
+    "own_mb": 5951,
+    "available_mb": 17695,
+    "with_skim_pages_mb": 17695,
+    "disk_read_mb": 16775
+   },
+   {
+    "s": 202.5,
+    "working_set_mb": 4914,
+    "own_mb": 5122,
+    "available_mb": 18406,
+    "with_skim_pages_mb": 18406,
+    "disk_read_mb": 16782
+   },
+   {
+    "s": 207.6,
+    "working_set_mb": 4255,
+    "own_mb": 4443,
+    "available_mb": 19164,
+    "with_skim_pages_mb": 19164,
+    "disk_read_mb": 16793
+   },
+   {
+    "s": 212.6,
+    "working_set_mb": 5681,
+    "own_mb": 5852,
+    "available_mb": 17655,
+    "with_skim_pages_mb": 17655,
+    "disk_read_mb": 17218
+   },
+   {
+    "s": 217.6,
+    "working_set_mb": 5051,
+    "own_mb": 5200,
+    "available_mb": 18305,
+    "with_skim_pages_mb": 18305,
+    "disk_read_mb": 17230
+   },
+   {
+    "s": 222.7,
+    "working_set_mb": 6720,
+    "own_mb": 6857,
+    "available_mb": 16570,
+    "with_skim_pages_mb": 16570,
+    "disk_read_mb": 17250
+   },
+   {
+    "s": 227.8,
+    "working_set_mb": 5123,
+    "own_mb": 5244,
+    "available_mb": 18172,
+    "with_skim_pages_mb": 18172,
+    "disk_read_mb": 17255
+   },
+   {
+    "s": 232.8,
+    "working_set_mb": 6793,
+    "own_mb": 6891,
+    "available_mb": 16500,
+    "with_skim_pages_mb": 16500,
+    "disk_read_mb": 17259
+   },
+   {
+    "s": 237.9,
+    "working_set_mb": 4397,
+    "own_mb": 4477,
+    "available_mb": 18893,
+    "with_skim_pages_mb": 18893,
+    "disk_read_mb": 17290
+   },
+   {
+    "s": 243.0,
+    "working_set_mb": 6117,
+    "own_mb": 6189,
+    "available_mb": 17181,
+    "with_skim_pages_mb": 17181,
+    "disk_read_mb": 17321
+   },
+   {
+    "s": 248.0,
+    "working_set_mb": 4376,
+    "own_mb": 4427,
+    "available_mb": 18937,
+    "with_skim_pages_mb": 18937,
+    "disk_read_mb": 17340
+   },
+   {
+    "s": 253.1,
+    "working_set_mb": 5994,
+    "own_mb": 6045,
+    "available_mb": 17310,
+    "with_skim_pages_mb": 17310,
+    "disk_read_mb": 17343
+   },
+   {
+    "s": 258.1,
+    "working_set_mb": 3062,
+    "own_mb": 3073,
+    "available_mb": 20131,
+    "with_skim_pages_mb": 20131,
+    "disk_read_mb": 17354
+   },
+   {
+    "s": 263.2,
+    "working_set_mb": 3504,
+    "own_mb": 3403,
+    "available_mb": 19803,
+    "with_skim_pages_mb": 19903,
+    "disk_read_mb": 17411
+   },
+   {
+    "s": 268.2,
+    "working_set_mb": 3606,
+    "own_mb": 3509,
+    "available_mb": 19729,
+    "with_skim_pages_mb": 19825,
+    "disk_read_mb": 17414
+   },
+   {
+    "s": 273.3,
+    "working_set_mb": 10021,
+    "own_mb": 12285,
+    "available_mb": 13367,
+    "with_skim_pages_mb": 13367,
+    "disk_read_mb": 17541
+   },
+   {
+    "s": 278.4,
+    "working_set_mb": 9467,
+    "own_mb": 11361,
+    "available_mb": 13896,
+    "with_skim_pages_mb": 13896,
+    "disk_read_mb": 17558
+   },
+   {
+    "s": 283.4,
+    "working_set_mb": 12818,
+    "own_mb": 12748,
+    "available_mb": 11818,
+    "with_skim_pages_mb": 11887,
+    "disk_read_mb": 18646
+   },
+   {
+    "s": 288.5,
+    "working_set_mb": 16855,
+    "own_mb": 13458,
+    "available_mb": 9160,
+    "with_skim_pages_mb": 12556,
+    "disk_read_mb": 20048
+   },
+   {
+    "s": 293.6,
+    "working_set_mb": 11260,
+    "own_mb": 12294,
+    "available_mb": 12942,
+    "with_skim_pages_mb": 12942,
+    "disk_read_mb": 21211
+   },
+   {
+    "s": 298.7,
+    "working_set_mb": 11546,
+    "own_mb": 12552,
+    "available_mb": 12564,
+    "with_skim_pages_mb": 12564,
+    "disk_read_mb": 21218
+   },
+   {
+    "s": 303.7,
+    "working_set_mb": 15078,
+    "own_mb": 13983,
+    "available_mb": 9690,
+    "with_skim_pages_mb": 10784,
+    "disk_read_mb": 22541
+   },
+   {
+    "s": 308.8,
+    "working_set_mb": 19305,
+    "own_mb": 13515,
+    "available_mb": 7127,
+    "with_skim_pages_mb": 12917,
+    "disk_read_mb": 24808
+   },
+   {
+    "s": 313.8,
+    "working_set_mb": 19267,
+    "own_mb": 13474,
+    "available_mb": 7082,
+    "with_skim_pages_mb": 12876,
+    "disk_read_mb": 24863
+   },
+   {
+    "s": 318.9,
+    "working_set_mb": 23920,
+    "own_mb": 14142,
+    "available_mb": 4181,
+    "with_skim_pages_mb": 13959,
+    "disk_read_mb": 26654
+   },
+   {
+    "s": 323.9,
+    "working_set_mb": 25184,
+    "own_mb": 14059,
+    "available_mb": 3567,
+    "with_skim_pages_mb": 14692,
+    "disk_read_mb": 27177
+   },
+   {
+    "s": 329.0,
+    "working_set_mb": 27966,
+    "own_mb": 14143,
+    "available_mb": 2176,
+    "with_skim_pages_mb": 15999,
+    "disk_read_mb": 28311
+   },
+   {
+    "s": 334.0,
+    "working_set_mb": 29229,
+    "own_mb": 14189,
+    "available_mb": 1738,
+    "with_skim_pages_mb": 16778,
+    "disk_read_mb": 28831
+   },
+   {
+    "s": 339.1,
+    "working_set_mb": 12142,
+    "own_mb": 11869,
+    "available_mb": 13114,
+    "with_skim_pages_mb": 13388,
+    "disk_read_mb": 30147
+   },
+   {
+    "s": 344.1,
+    "working_set_mb": 14001,
+    "own_mb": 13775,
+    "available_mb": 11284,
+    "with_skim_pages_mb": 11510,
+    "disk_read_mb": 30151
+   },
+   {
+    "s": 349.2,
+    "working_set_mb": 13917,
+    "own_mb": 13658,
+    "available_mb": 11367,
+    "with_skim_pages_mb": 11625,
+    "disk_read_mb": 30160
+   },
+   {
+    "s": 354.3,
+    "working_set_mb": 13879,
+    "own_mb": 13623,
+    "available_mb": 11390,
+    "with_skim_pages_mb": 11646,
+    "disk_read_mb": 30164
+   },
+   {
+    "s": 359.4,
+    "working_set_mb": 13606,
+    "own_mb": 13666,
+    "available_mb": 11525,
+    "with_skim_pages_mb": 11525,
+    "disk_read_mb": 30460
+   },
+   {
+    "s": 364.4,
+    "working_set_mb": 14744,
+    "own_mb": 13778,
+    "available_mb": 10149,
+    "with_skim_pages_mb": 11115,
+    "disk_read_mb": 31129
+   },
+   {
+    "s": 369.5,
+    "working_set_mb": 15313,
+    "own_mb": 13459,
+    "available_mb": 9470,
+    "with_skim_pages_mb": 11324,
+    "disk_read_mb": 31696
+   },
+   {
+    "s": 374.6,
+    "working_set_mb": 16502,
+    "own_mb": 13870,
+    "available_mb": 8389,
+    "with_skim_pages_mb": 11022,
+    "disk_read_mb": 32211
+   },
+   {
+    "s": 379.6,
+    "working_set_mb": 16804,
+    "own_mb": 13304,
+    "available_mb": 8287,
+    "with_skim_pages_mb": 11788,
+    "disk_read_mb": 32759
+   },
+   {
+    "s": 384.7,
+    "working_set_mb": 14507,
+    "own_mb": 13625,
+    "available_mb": 11005,
+    "with_skim_pages_mb": 11887,
+    "disk_read_mb": 33260
+   },
+   {
+    "s": 389.8,
+    "working_set_mb": 14555,
+    "own_mb": 13655,
+    "available_mb": 10958,
+    "with_skim_pages_mb": 11858,
+    "disk_read_mb": 33264
+   },
+   {
+    "s": 394.8,
+    "working_set_mb": 13598,
+    "own_mb": 12696,
+    "available_mb": 11930,
+    "with_skim_pages_mb": 12832,
+    "disk_read_mb": 33266
+   },
+   {
+    "s": 399.9,
+    "working_set_mb": 16044,
+    "own_mb": 13251,
+    "available_mb": 9950,
+    "with_skim_pages_mb": 12743,
+    "disk_read_mb": 34371
+   },
+   {
+    "s": 405.0,
+    "working_set_mb": 14482,
+    "own_mb": 13605,
+    "available_mb": 11011,
+    "with_skim_pages_mb": 11887,
+    "disk_read_mb": 34620
+   },
+   {
+    "s": 410.1,
+    "working_set_mb": 13801,
+    "own_mb": 13113,
+    "available_mb": 11749,
+    "with_skim_pages_mb": 12436,
+    "disk_read_mb": 34793
+   },
+   {
+    "s": 415.2,
+    "working_set_mb": 17493,
+    "own_mb": 13851,
+    "available_mb": 9284,
+    "with_skim_pages_mb": 12926,
+    "disk_read_mb": 35363
+   },
+   {
+    "s": 420.2,
+    "working_set_mb": 21461,
+    "own_mb": 15405,
+    "available_mb": 6236,
+    "with_skim_pages_mb": 12293,
+    "disk_read_mb": 36455
+   },
+   {
+    "s": 425.3,
+    "working_set_mb": 23890,
+    "own_mb": 14648,
+    "available_mb": 5399,
+    "with_skim_pages_mb": 14641,
+    "disk_read_mb": 37305
+   },
+   {
+    "s": 430.4,
+    "working_set_mb": 24262,
+    "own_mb": 14422,
+    "available_mb": 5238,
+    "with_skim_pages_mb": 15078,
+    "disk_read_mb": 37669
+   },
+   {
+    "s": 435.4,
+    "working_set_mb": 28579,
+    "own_mb": 15085,
+    "available_mb": 3108,
+    "with_skim_pages_mb": 16603,
+    "disk_read_mb": 38936
+   },
+   {
+    "s": 440.5,
+    "working_set_mb": 29362,
+    "own_mb": 14523,
+    "available_mb": 3205,
+    "with_skim_pages_mb": 18044,
+    "disk_read_mb": 39474
+   },
+   {
+    "s": 445.6,
+    "working_set_mb": 30898,
+    "own_mb": 15178,
+    "available_mb": 2182,
+    "with_skim_pages_mb": 17903,
+    "disk_read_mb": 39707
+   },
+   {
+    "s": 450.7,
+    "working_set_mb": 13917,
+    "own_mb": 13575,
+    "available_mb": 11412,
+    "with_skim_pages_mb": 11754,
+    "disk_read_mb": 40137
+   },
+   {
+    "s": 455.8,
+    "working_set_mb": 15463,
+    "own_mb": 13962,
+    "available_mb": 9851,
+    "with_skim_pages_mb": 11351,
+    "disk_read_mb": 40791
+   },
+   {
+    "s": 460.8,
+    "working_set_mb": 16051,
+    "own_mb": 13790,
+    "available_mb": 9386,
+    "with_skim_pages_mb": 11647,
+    "disk_read_mb": 41283
+   },
+   {
+    "s": 465.9,
+    "working_set_mb": 17506,
+    "own_mb": 14362,
+    "available_mb": 7946,
+    "with_skim_pages_mb": 11090,
+    "disk_read_mb": 41853
+   },
+   {
+    "s": 470.9,
+    "working_set_mb": 18009,
+    "own_mb": 13860,
+    "available_mb": 7711,
+    "with_skim_pages_mb": 11860,
+    "disk_read_mb": 42466
+   },
+   {
+    "s": 476.0,
+    "working_set_mb": 18926,
+    "own_mb": 13655,
+    "available_mb": 6978,
+    "with_skim_pages_mb": 12249,
+    "disk_read_mb": 43144
+   },
+   {
+    "s": 481.1,
+    "working_set_mb": 15399,
+    "own_mb": 12638,
+    "available_mb": 9958,
+    "with_skim_pages_mb": 12718,
+    "disk_read_mb": 43690
+   },
+   {
+    "s": 486.1,
+    "working_set_mb": 16006,
+    "own_mb": 13567,
+    "available_mb": 9625,
+    "with_skim_pages_mb": 12064,
+    "disk_read_mb": 44334
+   },
+   {
+    "s": 491.2,
+    "working_set_mb": 16985,
+    "own_mb": 14586,
+    "available_mb": 9404,
+    "with_skim_pages_mb": 11803,
+    "disk_read_mb": 45261
+   },
+   {
+    "s": 496.3,
+    "working_set_mb": 14780,
+    "own_mb": 13344,
+    "available_mb": 11083,
+    "with_skim_pages_mb": 12519,
+    "disk_read_mb": 45675
+   },
+   {
+    "s": 501.3,
+    "working_set_mb": 18569,
+    "own_mb": 15110,
+    "available_mb": 7784,
+    "with_skim_pages_mb": 11243,
+    "disk_read_mb": 46740
+   },
+   {
+    "s": 506.4,
+    "working_set_mb": 19846,
+    "own_mb": 14247,
+    "available_mb": 6488,
+    "with_skim_pages_mb": 12087,
+    "disk_read_mb": 48118
+   },
+   {
+    "s": 511.4,
+    "working_set_mb": 21208,
+    "own_mb": 14807,
+    "available_mb": 5365,
+    "with_skim_pages_mb": 11766,
+    "disk_read_mb": 48695
+   },
+   {
+    "s": 516.5,
+    "working_set_mb": 22148,
+    "own_mb": 14500,
+    "available_mb": 4511,
+    "with_skim_pages_mb": 12158,
+    "disk_read_mb": 49624
+   },
+   {
+    "s": 521.6,
+    "working_set_mb": 26416,
+    "own_mb": 15430,
+    "available_mb": 927,
+    "with_skim_pages_mb": 11912,
+    "disk_read_mb": 52358
+   },
+   {
+    "s": 526.7,
+    "working_set_mb": 25750,
+    "own_mb": 16103,
+    "available_mb": 1236,
+    "with_skim_pages_mb": 10883,
+    "disk_read_mb": 55734
+   },
+   {
+    "s": 531.7,
+    "working_set_mb": 27794,
+    "own_mb": 14977,
+    "available_mb": 802,
+    "with_skim_pages_mb": 13619,
+    "disk_read_mb": 57997
+   },
+   {
+    "s": 536.8,
+    "working_set_mb": 26298,
+    "own_mb": 14388,
+    "available_mb": 1795,
+    "with_skim_pages_mb": 13705,
+    "disk_read_mb": 58373
+   },
+   {
+    "s": 541.8,
+    "working_set_mb": 27255,
+    "own_mb": 14623,
+    "available_mb": 1042,
+    "with_skim_pages_mb": 13675,
+    "disk_read_mb": 59270
+   },
+   {
+    "s": 546.9,
+    "working_set_mb": 27920,
+    "own_mb": 15352,
+    "available_mb": 585,
+    "with_skim_pages_mb": 13153,
+    "disk_read_mb": 61376
+   },
+   {
+    "s": 552.0,
+    "working_set_mb": 28748,
+    "own_mb": 15939,
+    "available_mb": 499,
+    "with_skim_pages_mb": 13308,
+    "disk_read_mb": 63922
+   },
+   {
+    "s": 557.0,
+    "working_set_mb": 29001,
+    "own_mb": 15339,
+    "available_mb": 1301,
+    "with_skim_pages_mb": 14963,
+    "disk_read_mb": 65267
+   },
+   {
+    "s": 562.1,
+    "working_set_mb": 28761,
+    "own_mb": 14504,
+    "available_mb": 1821,
+    "with_skim_pages_mb": 16078,
+    "disk_read_mb": 65581
+   },
+   {
+    "s": 567.2,
+    "working_set_mb": 29088,
+    "own_mb": 14508,
+    "available_mb": 1687,
+    "with_skim_pages_mb": 16267,
+    "disk_read_mb": 65779
+   },
+   {
+    "s": 572.2,
+    "working_set_mb": 30386,
+    "own_mb": 15707,
+    "available_mb": 612,
+    "with_skim_pages_mb": 15291,
+    "disk_read_mb": 67249
+   },
+   {
+    "s": 577.3,
+    "working_set_mb": 30619,
+    "own_mb": 15420,
+    "available_mb": 862,
+    "with_skim_pages_mb": 16062,
+    "disk_read_mb": 68953
+   },
+   {
+    "s": 582.4,
+    "working_set_mb": 31008,
+    "own_mb": 14984,
+    "available_mb": 987,
+    "with_skim_pages_mb": 17011,
+    "disk_read_mb": 70670
+   },
+   {
+    "s": 587.4,
+    "working_set_mb": 31348,
+    "own_mb": 14766,
+    "available_mb": 1082,
+    "with_skim_pages_mb": 17663,
+    "disk_read_mb": 71265
+   },
+   {
+    "s": 592.5,
+    "working_set_mb": 31957,
+    "own_mb": 15189,
+    "available_mb": 443,
+    "with_skim_pages_mb": 17210,
+    "disk_read_mb": 72508
+   },
+   {
+    "s": 597.6,
+    "working_set_mb": 31278,
+    "own_mb": 15057,
+    "available_mb": 843,
+    "with_skim_pages_mb": 17063,
+    "disk_read_mb": 74206
+   },
+   {
+    "s": 602.6,
+    "working_set_mb": 31532,
+    "own_mb": 14612,
+    "available_mb": 918,
+    "with_skim_pages_mb": 17839,
+    "disk_read_mb": 74772
+   },
+   {
+    "s": 607.7,
+    "working_set_mb": 32018,
+    "own_mb": 15004,
+    "available_mb": 688,
+    "with_skim_pages_mb": 17703,
+    "disk_read_mb": 75751
+   },
+   {
+    "s": 612.8,
+    "working_set_mb": 31848,
+    "own_mb": 14769,
+    "available_mb": 1089,
+    "with_skim_pages_mb": 18167,
+    "disk_read_mb": 77070
+   },
+   {
+    "s": 617.8,
+    "working_set_mb": 33244,
+    "own_mb": 14389,
+    "available_mb": 688,
+    "with_skim_pages_mb": 19543,
+    "disk_read_mb": 78292
+   },
+   {
+    "s": 622.9,
+    "working_set_mb": 32887,
+    "own_mb": 14647,
+    "available_mb": 760,
+    "with_skim_pages_mb": 19000,
+    "disk_read_mb": 78862
+   },
+   {
+    "s": 628.0,
+    "working_set_mb": 32790,
+    "own_mb": 14681,
+    "available_mb": 766,
+    "with_skim_pages_mb": 18876,
+    "disk_read_mb": 79110
+   },
+   {
+    "s": 633.0,
+    "working_set_mb": 30900,
+    "own_mb": 15125,
+    "available_mb": 1131,
+    "with_skim_pages_mb": 16907,
+    "disk_read_mb": 80848
+   },
+   {
+    "s": 638.1,
+    "working_set_mb": 31930,
+    "own_mb": 15607,
+    "available_mb": 504,
+    "with_skim_pages_mb": 16827,
+    "disk_read_mb": 83133
+   },
+   {
+    "s": 643.2,
+    "working_set_mb": 30357,
+    "own_mb": 15093,
+    "available_mb": 1122,
+    "with_skim_pages_mb": 16386,
+    "disk_read_mb": 85021
+   },
+   {
+    "s": 648.2,
+    "working_set_mb": 30858,
+    "own_mb": 14362,
+    "available_mb": 1145,
+    "with_skim_pages_mb": 17640,
+    "disk_read_mb": 86176
+   },
+   {
+    "s": 653.3,
+    "working_set_mb": 31181,
+    "own_mb": 15060,
+    "available_mb": 530,
+    "with_skim_pages_mb": 16652,
+    "disk_read_mb": 87234
+   },
+   {
+    "s": 658.4,
+    "working_set_mb": 30891,
+    "own_mb": 15345,
+    "available_mb": 672,
+    "with_skim_pages_mb": 16218,
+    "disk_read_mb": 88351
+   },
+   {
+    "s": 663.5,
+    "working_set_mb": 30491,
+    "own_mb": 15066,
+    "available_mb": 890,
+    "with_skim_pages_mb": 16315,
+    "disk_read_mb": 89821
+   },
+   {
+    "s": 668.5,
+    "working_set_mb": 30808,
+    "own_mb": 14917,
+    "available_mb": 772,
+    "with_skim_pages_mb": 16663,
+    "disk_read_mb": 90479
+   },
+   {
+    "s": 673.6,
+    "working_set_mb": 30927,
+    "own_mb": 15438,
+    "available_mb": 540,
+    "with_skim_pages_mb": 16029,
+    "disk_read_mb": 91508
+   },
+   {
+    "s": 678.7,
+    "working_set_mb": 30235,
+    "own_mb": 15002,
+    "available_mb": 1061,
+    "with_skim_pages_mb": 16294,
+    "disk_read_mb": 92680
+   },
+   {
+    "s": 683.7,
+    "working_set_mb": 31265,
+    "own_mb": 15054,
+    "available_mb": 529,
+    "with_skim_pages_mb": 16740,
+    "disk_read_mb": 93817
+   },
+   {
+    "s": 688.8,
+    "working_set_mb": 31695,
+    "own_mb": 14486,
+    "available_mb": 963,
+    "with_skim_pages_mb": 18172,
+    "disk_read_mb": 94907
+   },
+   {
+    "s": 693.8,
+    "working_set_mb": 31759,
+    "own_mb": 14485,
+    "available_mb": 1024,
+    "with_skim_pages_mb": 18297,
+    "disk_read_mb": 95504
+   },
+   {
+    "s": 698.9,
+    "working_set_mb": 31772,
+    "own_mb": 15401,
+    "available_mb": 538,
+    "with_skim_pages_mb": 16909,
+    "disk_read_mb": 96965
+   },
+   {
+    "s": 704.0,
+    "working_set_mb": 31209,
+    "own_mb": 14169,
+    "available_mb": 1490,
+    "with_skim_pages_mb": 18530,
+    "disk_read_mb": 97855
+   },
+   {
+    "s": 709.0,
+    "working_set_mb": 32222,
+    "own_mb": 15207,
+    "available_mb": 527,
+    "with_skim_pages_mb": 17542,
+    "disk_read_mb": 99203
+   },
+   {
+    "s": 714.1,
+    "working_set_mb": 32598,
+    "own_mb": 14555,
+    "available_mb": 560,
+    "with_skim_pages_mb": 18603,
+    "disk_read_mb": 100077
+   },
+   {
+    "s": 719.2,
+    "working_set_mb": 32429,
+    "own_mb": 15416,
+    "available_mb": 519,
+    "with_skim_pages_mb": 17531,
+    "disk_read_mb": 100904
+   },
+   {
+    "s": 724.3,
+    "working_set_mb": 32437,
+    "own_mb": 14180,
+    "available_mb": 1137,
+    "with_skim_pages_mb": 19394,
+    "disk_read_mb": 101852
+   },
+   {
+    "s": 729.3,
+    "working_set_mb": 32144,
+    "own_mb": 14356,
+    "available_mb": 1180,
+    "with_skim_pages_mb": 18968,
+    "disk_read_mb": 102832
+   },
+   {
+    "s": 734.4,
+    "working_set_mb": 10673,
+    "own_mb": 13786,
+    "available_mb": 13983,
+    "with_skim_pages_mb": 13983,
+    "disk_read_mb": 103645
+   },
+   {
+    "s": 739.5,
+    "working_set_mb": 13586,
+    "own_mb": 14225,
+    "available_mb": 11793,
+    "with_skim_pages_mb": 11793,
+    "disk_read_mb": 104499
+   },
+   {
+    "s": 744.5,
+    "working_set_mb": 9120,
+    "own_mb": 14496,
+    "available_mb": 16103,
+    "with_skim_pages_mb": 16103,
+    "disk_read_mb": 105210
+   },
+   {
+    "s": 749.6,
+    "working_set_mb": 5577,
+    "own_mb": 13754,
+    "available_mb": 19131,
+    "with_skim_pages_mb": 19131,
+    "disk_read_mb": 105444
+   },
+   {
+    "s": 754.7,
+    "working_set_mb": 4856,
+    "own_mb": 13368,
+    "available_mb": 19857,
+    "with_skim_pages_mb": 19857,
+    "disk_read_mb": 105686
+   },
+   {
+    "s": 759.7,
+    "working_set_mb": 6088,
+    "own_mb": 13038,
+    "available_mb": 18569,
+    "with_skim_pages_mb": 18569,
+    "disk_read_mb": 105859
+   },
+   {
+    "s": 764.8,
+    "working_set_mb": 4230,
+    "own_mb": 9882,
+    "available_mb": 19281,
+    "with_skim_pages_mb": 19281,
+    "disk_read_mb": 105954
+   },
+   {
+    "s": 769.9,
+    "working_set_mb": 1727,
+    "own_mb": 4294,
+    "available_mb": 21896,
+    "with_skim_pages_mb": 21896,
+    "disk_read_mb": 106122
+   },
+   {
+    "s": 775.0,
+    "working_set_mb": 5011,
+    "own_mb": 7047,
+    "available_mb": 18626,
+    "with_skim_pages_mb": 18626,
+    "disk_read_mb": 106239
+   },
+   {
+    "s": 780.0,
+    "working_set_mb": 10296,
+    "own_mb": 9662,
+    "available_mb": 13189,
+    "with_skim_pages_mb": 13824,
+    "disk_read_mb": 106345
+   },
+   {
+    "s": 785.0,
+    "working_set_mb": 10474,
+    "own_mb": 9819,
+    "available_mb": 13010,
+    "with_skim_pages_mb": 13665,
+    "disk_read_mb": 106434
+   },
+   {
+    "s": 790.1,
+    "working_set_mb": 9842,
+    "own_mb": 9005,
+    "available_mb": 13642,
+    "with_skim_pages_mb": 14478,
+    "disk_read_mb": 106648
+   },
+   {
+    "s": 795.2,
+    "working_set_mb": 10056,
+    "own_mb": 9220,
+    "available_mb": 13441,
+    "with_skim_pages_mb": 14276,
+    "disk_read_mb": 106651
+   },
+   {
+    "s": 800.2,
+    "working_set_mb": 10052,
+    "own_mb": 9329,
+    "available_mb": 13466,
+    "with_skim_pages_mb": 14189,
+    "disk_read_mb": 106652
+   },
+   {
+    "s": 805.3,
+    "working_set_mb": 9954,
+    "own_mb": 9122,
+    "available_mb": 13556,
+    "with_skim_pages_mb": 14387,
+    "disk_read_mb": 106653
+   },
+   {
+    "s": 810.3,
+    "working_set_mb": 9883,
+    "own_mb": 9084,
+    "available_mb": 13570,
+    "with_skim_pages_mb": 14369,
+    "disk_read_mb": 107074
+   },
+   {
+    "s": 815.4,
+    "working_set_mb": 9960,
+    "own_mb": 9129,
+    "available_mb": 13477,
+    "with_skim_pages_mb": 14308,
+    "disk_read_mb": 107081
+   },
+   {
+    "s": 820.5,
+    "working_set_mb": 9906,
+    "own_mb": 9086,
+    "available_mb": 13413,
+    "with_skim_pages_mb": 14233,
+    "disk_read_mb": 107163
+   },
+   {
+    "s": 825.5,
+    "working_set_mb": 9998,
+    "own_mb": 9160,
+    "available_mb": 13370,
+    "with_skim_pages_mb": 14208,
+    "disk_read_mb": 107176
+   },
+   {
+    "s": 830.6,
+    "working_set_mb": 9959,
+    "own_mb": 9133,
+    "available_mb": 13406,
+    "with_skim_pages_mb": 14232,
+    "disk_read_mb": 107176
+   },
+   {
+    "s": 835.6,
+    "working_set_mb": 10043,
+    "own_mb": 9398,
+    "available_mb": 13323,
+    "with_skim_pages_mb": 13968,
+    "disk_read_mb": 107177
+   },
+   {
+    "s": 840.7,
+    "working_set_mb": 10000,
+    "own_mb": 9352,
+    "available_mb": 13368,
+    "with_skim_pages_mb": 14016,
+    "disk_read_mb": 107182
+   },
+   {
+    "s": 845.7,
+    "working_set_mb": 10112,
+    "own_mb": 9275,
+    "available_mb": 13265,
+    "with_skim_pages_mb": 14102,
+    "disk_read_mb": 107182
+   },
+   {
+    "s": 850.8,
+    "working_set_mb": 10413,
+    "own_mb": 9635,
+    "available_mb": 12917,
+    "with_skim_pages_mb": 13694,
+    "disk_read_mb": 107183
+   },
+   {
+    "s": 855.8,
+    "working_set_mb": 10130,
+    "own_mb": 9295,
+    "available_mb": 13273,
+    "with_skim_pages_mb": 14108,
+    "disk_read_mb": 107185
+   },
+   {
+    "s": 860.9,
+    "working_set_mb": 10160,
+    "own_mb": 9345,
+    "available_mb": 13217,
+    "with_skim_pages_mb": 14031,
+    "disk_read_mb": 107203
+   },
+   {
+    "s": 865.9,
+    "working_set_mb": 10094,
+    "own_mb": 9261,
+    "available_mb": 13290,
+    "with_skim_pages_mb": 14124,
+    "disk_read_mb": 107203
+   },
+   {
+    "s": 871.0,
+    "working_set_mb": 10118,
+    "own_mb": 9297,
+    "available_mb": 13263,
+    "with_skim_pages_mb": 14084,
+    "disk_read_mb": 107204
+   },
+   {
+    "s": 876.1,
+    "working_set_mb": 9996,
+    "own_mb": 9163,
+    "available_mb": 13354,
+    "with_skim_pages_mb": 14187,
+    "disk_read_mb": 107205
+   },
+   {
+    "s": 881.1,
+    "working_set_mb": 10081,
+    "own_mb": 9249,
+    "available_mb": 13244,
+    "with_skim_pages_mb": 14077,
+    "disk_read_mb": 107265
+   },
+   {
+    "s": 886.2,
+    "working_set_mb": 10112,
+    "own_mb": 9266,
+    "available_mb": 13190,
+    "with_skim_pages_mb": 14036,
+    "disk_read_mb": 107275
+   },
+   {
+    "s": 891.3,
+    "working_set_mb": 10082,
+    "own_mb": 9243,
+    "available_mb": 13267,
+    "with_skim_pages_mb": 14106,
+    "disk_read_mb": 107275
+   },
+   {
+    "s": 896.3,
+    "working_set_mb": 10252,
+    "own_mb": 9416,
+    "available_mb": 13078,
+    "with_skim_pages_mb": 13913,
+    "disk_read_mb": 107276
+   },
+   {
+    "s": 901.4,
+    "working_set_mb": 9928,
+    "own_mb": 9091,
+    "available_mb": 13409,
+    "with_skim_pages_mb": 14246,
+    "disk_read_mb": 107282
+   },
+   {
+    "s": 906.5,
+    "working_set_mb": 6895,
+    "own_mb": 8731,
+    "available_mb": 16377,
+    "with_skim_pages_mb": 16377,
+    "disk_read_mb": 107288
+   },
+   {
+    "s": 911.5,
+    "working_set_mb": 6947,
+    "own_mb": 8781,
+    "available_mb": 15832,
+    "with_skim_pages_mb": 15832,
+    "disk_read_mb": 107292
+   },
+   {
+    "s": 916.6,
+    "working_set_mb": 6947,
+    "own_mb": 8781,
+    "available_mb": 15607,
+    "with_skim_pages_mb": 15607,
+    "disk_read_mb": 107292
+   }
+  ],
+  "at_stop": null,
+  "note": null,
+  "disk_free_gb_before": 39.0,
+  "asim_core_commit": "d4d78c9c"
  }
 ]

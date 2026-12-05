@@ -412,6 +412,15 @@ number, per step and run):
     available. The plain `flipped` run at 6 processes (1,796 s; households'
     group 1,238 s and 798 GB; disaggregate accessibility 285 s and 178 GB)
     had no comparison; not retried.
+  - **100,000 households in 4 processes finished in 906 s**, against 2,006 s
+    for `flipped` in 4 processes, 1,796 s in 6 and 5,463 s in one (6.0
+    times faster than one process). Disaggregate accessibility's group
+    109 s and 14.9 GB read (139 MB/s), was 340 s and 194.5 GB (585 MB/s);
+    the households' group 521 s and 86.7 GB (171 MB/s), was 1,390 s and
+    771.7 GB (568 MB/s); the whole run read 104.8 GB, was 970.1 GB. The
+    main process's steps the same (274 s), so now a third of the run. All
+    processes' own peak 17.2 GB, at least 9 GB available counting skim
+    pages; the same 1,005,674 trips; no flipped file built.
 - **Up to 250,000 households memory doesn't limit this laptop; with the
   default skims, time does.** The default skims fill the working set
   with skim pages (20 to 24 GB; Windows drops them as needed), and steps
