@@ -377,6 +377,19 @@ number, per step and run):
   - **8 processes were stopped for memory**, 29 s into the run, as the
     eight workers started disaggregate accessibility: their own memory
     together 27.8 GB, 0.8 GB available. Not retried.
+- **Disk reads** (4 December 2026; the drives' own counters, so the
+  mapped skim pages count; laptop otherwise idle):
+  - 25,000 households, one process: trip_destination 623 s and 148.8 GB
+    read (245 MB/s) with `flipped_sorted`, 626 s and 150.9 GB (247 MB/s)
+    with `flipped`: the logsums in the skim files' order make no
+    difference here. Both are faster than the earlier flipped run's 764 s.
+    Whole runs 2,012 and 2,016 s.
+  - Disaggregate accessibility reads about 190 GB however it runs: 853-855 s
+    in one process (about 229 MB/s), 340 s in 4 (195 GB, 585 MB/s), 285 s
+    in 6 (178 GB, 640 MB/s).
+  - 100,000 households, the households' group: 1,390 s and 772 GB in 4
+    processes (568 MB/s), 1,238 s and 798 GB in 6 (660 MB/s): about the
+    same reads (3% more at 6), read 16% faster. Whole runs 2,006 and 1,796 s.
 - **Up to 250,000 households memory doesn't limit this laptop; with the
   default skims, time does.** The default skims fill the working set
   with skim pages (20 to 24 GB; Windows drops them as needed), and steps
