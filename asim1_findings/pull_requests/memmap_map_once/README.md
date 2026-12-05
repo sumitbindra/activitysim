@@ -8,6 +8,7 @@ review. Nothing here has been sent to ActivitySim.
 | `memmap_map_once.diff` | the change: a plain diff, with no author in it |
 | `COMMIT_MESSAGE.txt` | a suggested commit message |
 | `PULL_REQUEST.md` | the pull request's title and description, to paste on GitHub |
+| `windows_check.py` | the same checks on your own computer (meant for Windows) |
 
 The diff was made against this fork's `main` (e945c4c, "Merge branch
 'ActivitySim:main' into main"). It changes four files: 102 lines added and
@@ -54,3 +55,20 @@ GitHub, and paste the title and description from `PULL_REQUEST.md`.
   repository's 1.x comparisons, with the diff's 1.x first on `PYTHONPATH`;
   the in-memory runs are those of `probes/skim_layout/asim1/check_examples.sh`
   and `run_flipped.sh`.
+
+## On Windows
+
+From the repository root, in the environment with ActivitySim 1.x
+installed (your checkout isn't changed; the script works on copies of 1.x
+in `asim_core/work/pr_memmap_map_once/`):
+
+```bash
+python asim1_findings/pull_requests/memmap_map_once/windows_check.py
+```
+
+It runs 1.x's skim tests with the change, then MTC's example (one process,
+mapped once and `jit`; two processes), and SEMCOG's (two zones), each
+against the same model with skims in memory. It writes
+`asim_core/work/pr_memmap_map_once/report.md`; paste it back. About 20 to
+40 minutes.
+
