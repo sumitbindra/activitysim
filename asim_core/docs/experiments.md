@@ -385,8 +385,14 @@ asim1 findings, 31). 1.x looks up one skim at a time and maps the file
 again for each lookup, so one skim's values for N pairs cost about N page
 faults every time. The flipped files keep only a period's declared skims,
 read all of a pair's skims in one call from a file mapped once, and
-prefetch a batch's pages. Bringing that to 1.x would mean changing how its
-formulas look up skims, not only the file order.
+prefetch a batch's pages. A prototype in 1.x (`probes/skim_layout`, "A
+prototype in 1.x"; asim1 findings, 32), with 1.x's formulas still looking
+up one skim at a time, found two of these enough. Mapping 1.x's own file
+once made memory-mapped skims as fast as skims in memory (256 s against
+1.x's 313 s as shipped and 267 s in memory, leaving out the 57 s it took
+to load the skims; own memory 1.3 GB against 8.7). With the process capped at 4 GB, files by time period, zone pair
+after zone pair, took 316 s against 694 to 711 s in 1.x's order, which
+read its 7.2 GB file about 30 times over.
 
 ## Tried and removed: trip destination's logsums in the skim files' order
 
