@@ -131,7 +131,7 @@ def skim_classes(out: Path, log: Path) -> str:
     """Which class held the skims, from 1.x's logs ("get_skim_data taz SkimData ...")."""
     found = set()
     for f in [log, *out.glob("*.log")]:
-        found.update(re.findall(r"get_skim_data taz (\w+)", f.read_text(encoding="utf-8", errors="replace")))
+        found.update(re.findall(r"get_skim_data taz ([A-Z]\w*)", f.read_text(encoding="utf-8", errors="replace")))
     return ", ".join(sorted(found)) or "?"
 
 
