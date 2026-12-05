@@ -90857,5 +90857,153 @@
   "note": null,
   "disk_free_gb_before": 39.0,
   "asim_core_commit": "76c670ab"
+ },
+ {
+  "label": "100000_flipped_prefetch_p6",
+  "households": 100000,
+  "skims": "flipped_prefetch",
+  "processes": 6,
+  "status": "stopped: out of memory in mp_disaggregate_accessibility",
+  "started": "2026-12-04 20:18:24",
+  "elapsed_s": 51.6,
+  "skims_s": 4.491007599979639,
+  "build_s": 9.066324400017038,
+  "steps_s": 1.4072822998277843,
+  "cpu_s": 1.3125,
+  "all_processes_own_peak_mb": 21892.3671875,
+  "groups": null,
+  "steps_done": 1,
+  "own_peak_mb": 2479.37890625,
+  "own_peak_step": "initialize_proto_population",
+  "process_peak_mb": 1905.31640625,
+  "process_peak_step": "initialize_proto_population",
+  "min_available_mb": 6.109375,
+  "min_available_step": "initialize_proto_population",
+  "min_available_with_skim_pages_mb": 721.0546875,
+  "rows": null,
+  "declared_skims": null,
+  "flipped_built": null,
+  "flipped_gb": null,
+  "output_mb": 0,
+  "outputs": {},
+  "error": null,
+  "traceback": null,
+  "disk_read_mb": 8347.2373046875,
+  "projection": null,
+  "steps": [
+   {
+    "kind": "step",
+    "step": "initialize_proto_population",
+    "wall_s": 1.4072822998277843,
+    "cpu_s": 1.3125,
+    "own_peak_mb": 2479.37890625,
+    "process_peak_mb": 1905.31640625,
+    "min_available_mb": 20332.94921875,
+    "disk_read_mb": 0.04345703125,
+    "stats": null,
+    "t": "20:18:41"
+   }
+  ],
+  "memory_trace": [
+   {
+    "s": 5.0,
+    "working_set_mb": 2747,
+    "own_mb": 3348,
+    "available_mb": 19479,
+    "with_skim_pages_mb": 19479,
+    "disk_read_mb": 147
+   },
+   {
+    "s": 10.1,
+    "working_set_mb": 1189,
+    "own_mb": 1737,
+    "available_mb": 21029,
+    "with_skim_pages_mb": 21029,
+    "disk_read_mb": 213
+   },
+   {
+    "s": 15.2,
+    "working_set_mb": 1306,
+    "own_mb": 1854,
+    "available_mb": 20918,
+    "with_skim_pages_mb": 20918,
+    "disk_read_mb": 217
+   },
+   {
+    "s": 20.3,
+    "working_set_mb": 4693,
+    "own_mb": 7871,
+    "available_mb": 17758,
+    "with_skim_pages_mb": 17758,
+    "disk_read_mb": 220
+   },
+   {
+    "s": 25.4,
+    "working_set_mb": 13202,
+    "own_mb": 17289,
+    "available_mb": 9326,
+    "with_skim_pages_mb": 9326,
+    "disk_read_mb": 220
+   },
+   {
+    "s": 30.4,
+    "working_set_mb": 9961,
+    "own_mb": 13740,
+    "available_mb": 12818,
+    "with_skim_pages_mb": 12818,
+    "disk_read_mb": 227
+   },
+   {
+    "s": 35.5,
+    "working_set_mb": 10104,
+    "own_mb": 13832,
+    "available_mb": 12701,
+    "with_skim_pages_mb": 12701,
+    "disk_read_mb": 227
+   },
+   {
+    "s": 40.6,
+    "working_set_mb": 12209,
+    "own_mb": 16461,
+    "available_mb": 9976,
+    "with_skim_pages_mb": 9976,
+    "disk_read_mb": 1929
+   },
+   {
+    "s": 45.7,
+    "working_set_mb": 20513,
+    "own_mb": 17212,
+    "available_mb": 4269,
+    "with_skim_pages_mb": 7570,
+    "disk_read_mb": 5778
+   },
+   {
+    "s": 50.7,
+    "working_set_mb": 25452,
+    "own_mb": 20462,
+    "available_mb": 109,
+    "with_skim_pages_mb": 5099,
+    "disk_read_mb": 8343
+   },
+   {
+    "s": 51.6,
+    "working_set_mb": 20929,
+    "own_mb": 20538,
+    "available_mb": 330,
+    "with_skim_pages_mb": 721,
+    "disk_read_mb": 8347
+   }
+  ],
+  "at_stop": {
+   "s": 51.6,
+   "working_set_mb": 20929,
+   "own_mb": 20538,
+   "available_mb": 330,
+   "with_skim_pages_mb": 721,
+   "disk_read_mb": 8347
+  },
+  "note": null,
+  "disk_free_gb_before": 39.0,
+  "asim_core_commit": "4fd90290"
  }
 ]
