@@ -377,7 +377,9 @@ number, per step and run):
     steps 272 s. All processes' own memory 23.6 GB at the highest (six
     workers of about 3.6 GB in disaggregate accessibility, with the main
     process); counting the skim pages Windows can drop, at least 4.5 GB
-    stayed available. No flipped file built; the same 1,005,674 trips as
+    stayed available by the stop rule of the time, which counted shared
+    skim pages once per worker: by today's, about no room was left (the
+    stop rule, below). No flipped file built; the same 1,005,674 trips as
     in 4 processes. From 4 to 6 processes saved 260 s (13%): the
     households' group 14%, the main process's steps (274 s) not at all.
   - **8 processes were stopped for memory**, 29 s into the run, as the
@@ -409,7 +411,8 @@ number, per step and run):
     least 15% faster). It was **stopped for memory** 52 s in, as the six
     workers started disaggregate accessibility: their own memory 20.5 GB,
     with prefetched skim pages on top (working set 25.5 GB), 0.1 GB
-    available. The plain `flipped` run at 6 processes (1,796 s; households'
+    available (room for own memory by today's stop rule, estimated: 0.9 GB,
+    stopped too). The plain `flipped` run at 6 processes (1,796 s; households'
     group 1,238 s and 798 GB; disaggregate accessibility 285 s and 178 GB)
     had no comparison; not retried.
   - **100,000 households in 4 processes finished in 906 s**, against 2,006 s
@@ -419,8 +422,8 @@ number, per step and run):
     the households' group 521 s and 86.7 GB (171 MB/s), was 1,390 s and
     771.7 GB (568 MB/s); the whole run read 104.8 GB, was 970.1 GB. The
     main process's steps the same (274 s), so now a third of the run. All
-    processes' own peak 17.2 GB, at least 9 GB available counting skim
-    pages; the same 1,005,674 trips; no flipped file built.
+    processes' own peak 17.2 GB, about 6 GB of room left by today's stop
+    rule (estimated); the same 1,005,674 trips; no flipped file built.
   - **250,000 households in 4 processes finished in 1,714 s (29 min)**,
     against 11,347 s (3.2 h) for `flipped` in one process: 6.6 times
     faster. Disaggregate accessibility's group 119 s and 21.3 GB read; the
@@ -428,9 +431,9 @@ number, per step and run):
     4.5 GB of its own; the main process's steps 394 s (write_trip_matrices
     224 s with 19.2 GB of its own, the run's highest single process). All
     processes' own peak 21.1 GB; at least 4.1 GB available counting skim
-    pages. The whole run read 213.5 GB. 2,512,179 trips, one fewer than
-    in one process (multiprocess runs differ, as 1.x's do); no flipped
-    file built.
+    pages (the earlier stop rule: this run came before 6f82f6e). The
+    whole run read 213.5 GB. 2,512,179 trips, one fewer than in one
+    process (multiprocess runs differ, as 1.x's do); no flipped file built.
 - **Up to 250,000 households memory doesn't limit this laptop; with the
   default skims, time does.** The default skims fill the working set
   with skim pages (20 to 24 GB; Windows drops them as needed), and steps
@@ -440,12 +443,30 @@ number, per step and run):
   pages make it all run long; the ladder was then started outside it
   (`work/ladder.sh`), and the 1,000-household run, whose watching process
   was stopped with it, was recorded from its events (`--recover`).
-- **The driver's stop rule.** A run is stopped when the system's available
-  memory *plus the child's mapped pages* (its working set beyond its own
-  memory) falls below 1.5 GB, not available memory alone: the skim pages
-  are clean pages of a file, which Windows drops without writing them
-  anywhere. With available memory alone, the first run was stopped in
-  disaggregate accessibility with 4.3 GB of its own
-  (`work/scale_diagnosis.json`). Runs are also stopped after 6 hours, and
-  a sample isn't started with the default skims once a smaller one ran
-  past that.
+- **The driver's stop rule.** A run is stopped when the *room left for
+  the processes' own memory* falls below 1.5 GB: the memory available
+  when the run started, less what Windows' commit charge (every process's
+  private memory, each page once, whether in memory or in the page file;
+  `GetPerformanceInfo`) has grown by since. The skim pages aren't counted
+  against it, as they are clean pages of a file, which Windows drops
+  without writing them anywhere; with available memory alone, the first
+  run was stopped in disaggregate accessibility with 4.3 GB of its own
+  (`work/scale_diagnosis.json`). Recorded per run as the lowest room
+  (`min_room_mb`, and `room_mb` and `commit_mb` in the memory trace).
+  Runs are also stopped after 6 hours, and a sample isn't started with
+  the default skims once a smaller one ran past that.
+- **The stop rule until 5 December 2026 counted shared skim pages once
+  per process.** It added the system's available memory to the processes'
+  working sets beyond their own memory. One process: the same thing.
+  Several: each worker's working set holds the skim pages it has mapped,
+  and pages the workers share were counted once per worker. The `flipped`
+  runs in 6 processes went on with working sets and available memory
+  adding up to the laptop's 32 GB (29.9 and 2.1 GB at 121 s), and own
+  memory reached 23.6 GB, about all the room there was (about 23 GB
+  available at the start); the `flipped_prefetch` run in 6 was stopped at
+  52 s with 20.5 GB. Counting own memory against the room at the start,
+  as the rule now does (estimated from the old traces): one process 7.5
+  to 16 GB of room left at the lowest, 4 processes 3.8 to 6.2 GB, 6
+  processes -0.1, 0.1 and 0.9 GB (all three stopped by the new rule), 8
+  processes -4.3 GB. The 8-process run's own memory (27.8 GB) was already
+  past its working set (22.5 GB): in the page file.
