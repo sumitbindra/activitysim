@@ -518,6 +518,7 @@ def test_flipped_prefetch_asks_for_the_rows_pages_and_reads_the_same_values(tmp_
                 raise OSError("not supported")
             self.calls.append((option, start, length))
 
+    native = skim_flipped._WINDOWS_PREFETCH  # this system's own call (None but on Windows)
     monkeypatch.setattr(skim_flipped, "_WINDOWS_PREFETCH", None)
     real, group._mmap = group._mmap, Advice()
     assert np.array_equal(group.gather(pairs, prefetch=True), want)
@@ -528,7 +529,8 @@ def test_flipped_prefetch_asks_for_the_rows_pages_and_reads_the_same_values(tmp_
     group._mmap = Advice(fail=True)
     assert np.array_equal(group.gather(pairs, prefetch=True), want)
     group._mmap = real
-    assert np.array_equal(group.gather(pairs, prefetch=True), want)  # this system's own call (Linux: madvise)
+    monkeypatch.setattr(skim_flipped, "_WINDOWS_PREFETCH", native)
+    assert np.array_equal(group.gather(pairs, prefetch=True), want)  # this system's own call, for real
 
     seen = []
     monkeypatch.setattr(skim_flipped, "_WINDOWS_PREFETCH", lambda a, n: seen.append((a.copy(), n.copy())))
