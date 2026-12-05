@@ -239,23 +239,26 @@ process, as first tried):
 
 The main process now goes into the output steps with less than a run in
 one process holds (1,381 MB). Times on this machine vary by about 15%
-from run to run. On the laptop, SANDAG at full scale, 100,000 households,
-4 processes, before the change and with the system allocator in every
-process:
+from run to run. On the laptop (Windows), SANDAG at full scale, 100,000
+households, 4 processes:
 
-| | pyarrow's own | system, all |
-|---|---|---|
-| main process going into the output steps | 6,818 MB | 3,841 MB |
-| `write_trip_matrices`, highest | 10,337 MB | 7,363 MB |
-| each households worker, highest | 3,552 to 3,613 MB | 4,087 to 4,107 MB |
-| all processes together, highest | 17,158 MB | 19,170 MB |
-| all steps | 906 s | 914 s |
+| | pyarrow's own | system, all | **system, main process** |
+|---|---|---|---|
+| main process going into the output steps | 6,818 MB | 3,841 MB | **3,844 MB** |
+| `write_trip_matrices`, highest | 10,337 MB | 7,363 MB | **7,381 MB** |
+| each households worker, highest | 3,552 to 3,613 MB | 4,087 to 4,107 MB | **3,332 to 3,407 MB** |
+| each disaggregate accessibility worker, highest | 3,564 to 4,017 MB | 3,896 to 4,272 MB | **2,808 to 3,256 MB** |
+| all processes together, highest | 17,158 MB | 19,170 MB | **16,203 MB** |
+| all steps | 906 s | 914 s | 903 s |
 
-There the most the processes hold together comes while the workers run,
-and the main process's saving comes later, in the output steps, so the
-workers' 2 GB more raised it. With the system allocator in the main
-process only, the laptop's workers should be back to the first column;
-not yet measured there.
+The most the processes hold together comes while the workers run; the
+main process's saving comes later, in the output steps. With the system
+allocator in every process the workers' 2 GB more (together) raised it.
+With it in the main process only, the workers are lower than before: the
+one change left in them is `release_arrow_memory` after reading their
+tables, which on Windows gives back what pyarrow's allocator freed but
+kept counted against the process (on Linux it made no difference: 4,647
+and 4,640 MB for the households workers together).
 
 ## Not done yet
 

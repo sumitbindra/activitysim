@@ -444,9 +444,16 @@ number, per step and run):
     10.3; but each households worker peaked 0.5 GB higher from its first
     step (4.1 GB instead of 3.6), and the disaggregate accessibility workers
     0.8 GB more together, so the highest the processes held together rose
-    from 17.2 to 19.2 GB, in the workers. Steps 914 s against 906. asim_core
-    now uses the system allocator in the main process only (not yet measured
-    here). What `write_trip_matrices` adds is then mostly the 244 columns
+    from 17.2 to 19.2 GB, in the workers. Steps 914 s against 906. With the
+    system allocator in the main process only (now the default), the main
+    process kept its saving (3.8 GB into the output steps,
+    `write_trip_matrices` 7.4 GB) and the workers came in below the run
+    before both (households workers 3.3 to 3.4 GB each instead of 3.6;
+    disaggregate accessibility 2.8 to 3.3 GB instead of 3.6 to 4.0): the one
+    change left in them is that they now give back what pyarrow's allocator
+    kept after reading their tables. All processes together 16.2 GB
+    at most instead of 17.2, the lowest room 5.1 GB, steps 903 s. What
+    `write_trip_matrices` adds is then mostly the 244 columns
     `SAVE_TRIPS_TABLE` keeps on the trips, as 1.x does: about 2 KB per trip,
     5 GB at 250,000 households.
 - **Up to 250,000 households memory doesn't limit this laptop; with the
