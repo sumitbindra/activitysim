@@ -339,9 +339,35 @@ the two alternating, two runs each):
 - **What it's for**: skims bigger than memory, which is SANDAG at full
   scale on the 32 GB laptop (96 GB of flipped files, about 15 GB free),
   where trip_destination read 151 GB at 25,000 households (40 KB per
-  logsum row) and disaggregate accessibility 191 GB. The laptop test is
-  `probes/sandag_full/run_scale.py --skims flipped_prefetch`; Windows uses
-  its own call (`PrefetchVirtualMemory`), not tried on Windows yet.
+  logsum row) and disaggregate accessibility 191 GB.
+
+**Measured on the 32 GB Windows laptop** (SANDAG at full scale,
+`probes/sandag_full/run_scale.py`, 4 December 2026; Windows'
+`PrefetchVirtualMemory`; `scale_report.md` has every step):
+
+| | `flipped` | `flipped_prefetch` |
+|---|---|---|
+| 25,000 households, one process: whole run | 2,016 s; 392 GB read | **839 s; 43 GB read** |
+| trip_destination | 626 s; 151 GB | **168 s; 14 GB** |
+| disaggregate accessibility | 855 s; 191 GB | **281 s; 20 GB** |
+| 100,000 households, 4 processes: whole run | 2,006 s; 970 GB read | **906 s; 105 GB read** |
+| households' group (4 processes) | 1,390 s; 772 GB | **521 s; 87 GB** |
+| disaggregate accessibility group (4 processes) | 340 s; 195 GB | **109 s; 15 GB** |
+
+- **2.2 to 2.4 times faster, with a ninth of the bytes read.** Every step
+  that reads skims gains about as much (workplace location 65 to 30 s,
+  non-mandatory tour scheduling 63 to 25 s at 25,000 households); the
+  steps that don't (compute_accessibility, 128 s) are unchanged. The same
+  failed trips and trips; no flipped file built.
+- **Six processes were stopped for memory** 52 s into disaggregate
+  accessibility (workers' own memory 20.5 GB, 0.3 GB available). Not the
+  prefetch's doing: its own memory is a few MB of page lists, and the
+  `flipped` run at 6 processes had as much own memory in that group (its
+  processes' peaks added up: 21.4 GB); it finished because the probe's guard counts skim
+  pages the workers share once per worker (its working sets and available
+  memory add up to the laptop's 32 GB), so it took them for spare memory.
+  Six processes of SANDAG's disaggregate accessibility don't fit in this
+  laptop's memory either way.
 
 ```bash
 python asim_core/harness/profile_step.py --engine asim_core --step trip_destination \
