@@ -5,8 +5,14 @@ samples: time and memory per step, default skims against flipped, one
 process against several (--processes).
 
 Each run (a rung) goes in its own process (the child). The parent watches it:
-if the system's available memory falls below --min-available-gb (1.5 GB),
-it stops the child, because Windows pages to disk rather than failing.
+if the room left for the processes' own memory falls below
+--min-available-gb (1.5 GB), it stops the child, because Windows pages to
+disk rather than failing. The room, on Windows: the memory available when
+the run started, less what the system's commit charge (every process's
+private memory, each page once) has grown by since. Memory-mapped skim
+pages aren't counted against it: they are pages of a file, which Windows
+drops when memory is short, however many processes have them mapped.
+Elsewhere: the available memory (Linux counts the page cache in it).
 
     python probes/sandag_full/run_scale.py --households 1000 --skims default
     python probes/sandag_full/run_scale.py --report        # rewrite scale_report.md only
@@ -64,6 +70,38 @@ def disk_read_mb() -> float | None:
     except (OSError, RuntimeError):
         return None
     return None if c is None else c.read_bytes / MB
+
+
+_PERFORMANCE_INFO = None
+
+
+def commit_mb() -> float | None:
+    """The system's commit charge, MB: every process's private memory, each page once, in memory or in the page
+    file (Windows' GetPerformanceInfo; None elsewhere). Memory-mapped file pages, the skims', aren't in it."""
+    global _PERFORMANCE_INFO
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    if _PERFORMANCE_INFO is None:
+        class PerformanceInformation(ctypes.Structure):
+            _fields_ = [("cb", ctypes.c_uint32)] + [(n, ctypes.c_size_t) for n in (
+                "CommitTotal", "CommitLimit", "CommitPeak", "PhysicalTotal", "PhysicalAvailable", "SystemCache",
+                "KernelTotal", "KernelPaged", "KernelNonpaged", "PageSize")] + [
+                (n, ctypes.c_uint32) for n in ("HandleCount", "ProcessCount", "ThreadCount")]
+
+        try:
+            fn = ctypes.WinDLL("psapi").GetPerformanceInfo
+        except (OSError, AttributeError):  # the stop rule then goes by available memory alone
+            return None
+        fn.argtypes = [ctypes.POINTER(PerformanceInformation), ctypes.c_uint32]
+        fn.restype = ctypes.c_int
+        _PERFORMANCE_INFO = fn, PerformanceInformation()
+    fn, info = _PERFORMANCE_INFO
+    info.cb = ctypes.sizeof(info)
+    if not fn(ctypes.byref(info), info.cb):
+        return None
+    return info.CommitTotal * info.PageSize / MB
 
 
 def read_since(start: float | None) -> float | None:
@@ -419,7 +457,7 @@ def parent(args) -> int:
         started, t0, killed, trace = "(recovered)", time.perf_counter(), False, []
         disk0 = None
         timed_out = False
-        lowest = lowest_reclaimable = float("nan")
+        lowest = lowest_room = float("nan")
         tree_own_peak = None
     else:
         cmd = [sys.executable, str(Path(__file__).resolve()), "--child", "--households", str(args.households),
@@ -431,7 +469,9 @@ def parent(args) -> int:
         t0 = time.perf_counter()
         disk0 = disk_read_mb()
         lowest = psutil.virtual_memory().available
-        lowest_reclaimable = lowest
+        # the room for the processes' own memory: what's available now, less what the commit charge grows by
+        room0, commit0 = lowest, commit_mb()
+        lowest_room = room0
         killed = False
         timed_out = False
         seen = 0
@@ -449,24 +489,28 @@ def parent(args) -> int:
                     avail = psutil.virtual_memory().available
                     lowest = min(lowest, avail)
                     now = time.perf_counter() - t0
-                    # The child's mapped skim pages (its working set beyond its own memory) are clean pages of a
-                    # file: Windows drops them when memory is short, without writing them to the page file. So
-                    # they count as available here; the child is stopped only when its own memory (and the other
-                    # processes') would make Windows page out. A lower bound: own memory counts paged-out parts.
                     try:  # the child and its own children (a venv's python.exe is a launcher for the real one)
                         procs = [child_proc] + child_proc.children(recursive=True)
                         mis = [q.memory_info() for q in procs]
+                        # (working sets added up count the skim pages several processes share once per process)
                         ws = sum(m.rss for m in mis)
                         own_now = sum(getattr(m, "private", m.rss) for m in mis)
                     except psutil.Error:
                         ws = own_now = 0
                     tree_own_peak = max(tree_own_peak, own_now)
-                    mapped = max(0, ws - own_now)
-                    reclaimable = avail + mapped
-                    lowest_reclaimable = min(lowest_reclaimable, reclaimable)
-                    if now - last_trace >= args.trace_s or reclaimable < args.min_available_gb * GB:
+                    # The room for the processes' own memory. Windows: what was available at the start, less the
+                    # commit charge's growth (any process's private memory, each page once; it pages out only
+                    # when that doesn't fit). The skim pages the processes have mapped aren't in it: Windows
+                    # drops them when memory is short, without writing them to the page file. Elsewhere: the
+                    # available memory (Linux counts the page cache, mapped skim pages included).
+                    commit = commit_mb()
+                    room = avail if commit is None or commit0 is None else room0 - (commit - commit0) * MB
+                    lowest_room = min(lowest_room, room)
+                    if now - last_trace >= args.trace_s or room < args.min_available_gb * GB:
                         sample = {"s": round(now, 1), "working_set_mb": round(ws / MB), "own_mb": round(own_now / MB),
-                                  "available_mb": round(avail / MB), "with_skim_pages_mb": round(reclaimable / MB)}
+                                  "available_mb": round(avail / MB), "room_mb": round(room / MB)}
+                        if commit is not None:
+                            sample["commit_mb"] = round(commit)
                         read = read_since(disk0)
                         if read is not None:
                             sample["disk_read_mb"] = round(read)
@@ -481,7 +525,7 @@ def parent(args) -> int:
                         proc.kill()
                         proc.wait()
                         break
-                    if reclaimable < args.min_available_gb * GB:
+                    if room < args.min_available_gb * GB:
                         killed = True
                         for c in psutil.Process(proc.pid).children(recursive=True):
                             c.kill()
@@ -558,7 +602,7 @@ def parent(args) -> int:
         "process_peak_mb": procpk.get("process_peak_mb"), "process_peak_step": procpk.get("step"),
         "min_available_mb": min(x for x in (low.get("min_available_mb"), lowest / MB) if x is not None and x == x),
         "min_available_step": low.get("step"),
-        "min_available_with_skim_pages_mb": None if args.recover else lowest_reclaimable / MB,
+        "min_room_mb": None if args.recover else lowest_room / MB,  # the stopping rule's (see the parent)
         "rows": (done or {}).get("rows"), "declared_skims": (done or {}).get("declared_skims"),
         "flipped_built": (done or {}).get("flipped_built"), "flipped_gb": (done or {}).get("flipped_gb"),
         "output_mb": sum(outputs.values()), "outputs": outputs,
@@ -583,7 +627,7 @@ def parent(args) -> int:
     print(f"{time.strftime('%H:%M:%S')} {label}: {status}; steps {rec['steps_s']:.0f} s "
           f"({elapsed / 60:.1f} min in all); own peak {rec['own_peak_mb'] or 0:,.0f} MB in {rec['own_peak_step']}; "
           f"process peak {rec['process_peak_mb'] or 0:,.0f} MB in {rec['process_peak_step']}; lowest available "
-          f"{rec['min_available_mb'] / 1024:.1f} GB; outputs {rec['output_mb']:,.0f} MB (deleted)")
+          f"{rec['min_available_mb'] / 1024:.1f} GB, lowest room {fmt_gb(rec['min_room_mb'])} GB; outputs {rec['output_mb']:,.0f} MB (deleted)")
     return 0 if status == "finished" else 1
 
 
@@ -592,6 +636,10 @@ def parent(args) -> int:
 
 def fmt(x, nd=0):
     return "" if x is None else f"{x:,.{nd}f}"
+
+
+def fmt_gb(mb):
+    return "" if mb is None or mb != mb else f"{mb / 1024:,.1f}"
 
 
 def md(rows, header):
@@ -614,20 +662,27 @@ def write_report(results=None):
          "- **Own memory**: the process's private bytes. **Process**: its working set, which also holds the "
          "skim file's pages it has mapped; those fill whatever memory is free, so the process peak says more "
          "about the laptop's memory than about the model.",
-         "- **Lowest available**: the system's, during the run. A run is stopped when the available memory plus "
-         "the process's mapped skim pages (clean pages Windows can drop) falls below 1.5 GB.", ""]
+         "- **Lowest available**: the system's, during the run. **Lowest room**: the room left for the "
+         "processes' own memory, which stops a run when it falls below 1.5 GB: the memory available at the "
+         "run's start less what the system's commit charge (every process's private memory, each page once) has "
+         "grown by since. The skim pages the processes have mapped aren't counted against it: Windows drops them "
+         "when memory is short. Earlier runs (no room recorded) were stopped by another rule: available memory "
+         "plus the processes' working sets beyond their own memory, which counted skim pages several processes "
+         "share once per process, so a run in 6 processes went on with no room left.", ""]
     rows = []
     for r in results:
         rows.append([f"{hh(r['households']):,}" + (" (all)" if r["households"] == 0 else ""), r["skims"],
                      procs(r), r["status"], fmt(r["steps_s"]), f"{fmt(r['own_peak_mb'])} ({r['own_peak_step']})",
                      f"{fmt(r['process_peak_mb'])} ({r['process_peak_step']})",
                      fmt(r.get("all_processes_own_peak_mb")),
-                     fmt((r["min_available_mb"] or 0) / 1024, 1), r.get("asim_core_commit") or "before 292d387"])
+                     fmt((r["min_available_mb"] or 0) / 1024, 1), fmt_gb(r.get("min_room_mb")),
+                     r.get("asim_core_commit") or "before 292d387"])
     L += ["Every run, in order (several processes: a step's own memory is its processes' peaks added up; "
           "all processes' own peak is the parent's reading of the processes' private bytes together, every "
           "quarter second; earlier runs didn't record it):", "",
           md(rows, ["households", "skims", "processes", "result", "steps' time, s", "own peak MB (step)",
-                    "process peak MB (step)", "all processes' own peak MB", "lowest available GB", "asim_core"]), ""]
+                    "process peak MB (step)", "all processes' own peak MB", "lowest available GB",
+                    "lowest room GB", "asim_core"]), ""]
     # below: the latest run of each sample, skims and processes
     latest = {}
     for r in results:
@@ -749,7 +804,8 @@ def write_report(results=None):
                      fmt(one and one["steps_s"]), faster,
                      fmt(g.get("mp_disaggregate_accessibility", {}).get("wall_s")),
                      fmt(g.get("mp_households", {}).get("wall_s")), fmt(main_s),
-                     fmt(r.get("all_processes_own_peak_mb")), fmt((r["min_available_mb"] or 0) / 1024, 1)])
+                     fmt(r.get("all_processes_own_peak_mb")), fmt((r["min_available_mb"] or 0) / 1024, 1),
+                     fmt_gb(r.get("min_room_mb"))])
     if rows:
         L += ["## Several processes", "",
               "SANDAG's multiprocess groups: disaggregate accessibility and the households' steps in N processes; "
@@ -757,7 +813,8 @@ def write_report(results=None):
               "is the groups' wall time: workers starting, tables split and put back together included.", "",
               md(rows, ["households", "skims", "processes", "result", "steps' time s", "one process s",
                         "faster", "disaggregate accessibility group s", "households group s",
-                        "main process's groups s", "all processes' own peak MB", "lowest available GB"]), ""]
+                        "main process's groups s", "all processes' own peak MB", "lowest available GB",
+                        "lowest room GB"]), ""]
 
     # disk reads, in the runs that recorded them
     hh_steps = {e["step"] for r in every for e in r["steps"] if e.get("group") == "mp_households"}
@@ -813,15 +870,17 @@ def write_report(results=None):
               md(rows, ["households", "default", "flipped", "default s", "flipped s", "default / flipped",
                         "default own MB", "flipped own MB"]), ""]
 
-    for r in results:
+    for r in every:
         if r["status"] == "finished":
             continue
-        L += [f"## {hh(r['households']):,} households, {r['skims']} skims: {r['status']}", ""]
+        in_procs = f" in {procs(r)} processes" if procs(r) > 1 else ""
+        L += [f"## {hh(r['households']):,} households, {r['skims']} skims{in_procs}: {r['status']}", ""]
         if r.get("at_stop"):
             a = r["at_stop"]
+            room = (f"room for own memory {a['room_mb']:,} MB" if "room_mb" in a else
+                    f"{a.get('with_skim_pages_mb', a['available_mb']):,} MB counting the skim pages, once per process")
             L += [f"At the stop ({a['s']:.0f} s into the run): own memory {a['own_mb']:,} MB, working set "
-                  f"{a['working_set_mb']:,} MB, available {a['available_mb']:,} MB "
-                  f"({a.get('with_skim_pages_mb', a['available_mb']):,} MB counting the skim pages).", ""]
+                  f"{a['working_set_mb']:,} MB, available {a['available_mb']:,} MB ({room}).", ""]
         if r.get("traceback"):
             L += ["```", r["traceback"].rstrip(), "```", ""]
     L += ["## Per step, every run", "",
@@ -851,7 +910,8 @@ def main(argv=None) -> int:
     p.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--run-dir", help=argparse.SUPPRESS)
     p.add_argument("--events", help=argparse.SUPPRESS)
-    p.add_argument("--min-available-gb", type=float, default=1.5)
+    p.add_argument("--min-available-gb", type=float, default=1.5,
+                   help="stop a run when the room for the processes' own memory falls below this (see the top)")
     p.add_argument("--max-projected-gb", type=float, default=28.0)
     p.add_argument("--max-hours", type=float, default=6.0, help="stop a run that goes on longer than this")
     p.add_argument("--max-projected-h", type=float, default=6.0)
