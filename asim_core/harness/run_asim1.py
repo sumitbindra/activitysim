@@ -76,6 +76,8 @@ def main(argv=None) -> int:
     p.add_argument("--patch", nargs="*", default=[], help="optional changes to 1.x (see asim1_patches.py)")
     p.add_argument("--ext", default=None,
                    help="the example's extensions folder (its own model steps), inside the example (SANDAG: extensions)")
+    p.add_argument("--data-model", default=None,
+                   help="the example's data model folder (input checks), inside the example (MTC extended: data_model)")
     p.add_argument("--split-memory", action="store_true",
                    help="also record each step's own memory and mapped-file pages apart (sampled)")
     p.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
@@ -138,6 +140,8 @@ def main(argv=None) -> int:
     cli_args += ["-d", str(example / args.data), "-o", str(out)]
     if args.ext:
         cli_args += ["--ext", str(example / args.ext)]
+    if args.data_model:
+        cli_args += ["--data_model", str(example / args.data_model)]
     if args.households is not None:
         cli_args += ["--households_sample_size", str(args.households)]
 
