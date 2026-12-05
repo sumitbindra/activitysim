@@ -76,6 +76,8 @@ def main(argv=None) -> int:
     p.add_argument("--patch", nargs="*", default=[], help="optional changes to 1.x (see asim1_patches.py)")
     p.add_argument("--ext", default=None,
                    help="the example's extensions folder (its own model steps), inside the example (SANDAG: extensions)")
+    p.add_argument("--split-memory", action="store_true",
+                   help="also record each step's own memory and mapped-file pages apart (sampled)")
     p.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
                    help="settings.yaml values to override, e.g. use_shadow_pricing=False "
                         "cleanup_pipeline_after_run=False")
@@ -97,7 +99,7 @@ def main(argv=None) -> int:
     out_early = Path(args.out).resolve()
     out_early.mkdir(parents=True, exist_ok=True)
     # written step by step, so a run killed partway (e.g. out of memory) keeps its profile
-    profiler = Profiler(live_csv=out_early / "asim_core_profile.csv")
+    profiler = Profiler(live_csv=out_early / "asim_core_profile.csv", split_memory=args.split_memory)
     original_by_name = Runner.by_name
 
     def profiled_by_name(self, model_name, **kwargs):
