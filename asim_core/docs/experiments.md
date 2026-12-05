@@ -26,7 +26,7 @@ nothing is significantly slower.
 | Seam | Job | Reference | Alternatives so far |
 |---|---|---|---|
 | `lookup` | values of a column at given rows (joins between tables) | `numpy` | |
-| `skim_access` | how a step holds the skims it reads | `memory_map` | `prefault`, `in_memory`, `whole`, `flipped` ([skim_experiments.md](skim_experiments.md)) |
+| `skim_access` | how a step holds the skims it reads | `memory_map` | `prefault`, `in_memory`, `whole`, `flipped` ([skim_experiments.md](skim_experiments.md)); `flipped_prefetch`: `flipped`, each batch's pages asked of the operating system at once before they're read (see "Asking for a batch's skim pages at once" below) |
 | `skim_reuse` | whether a model's formulas share the skim values they read | `as_written`: every lookup as the formulas are written | `once`: each skim named more than once looked up once per batch, shared until its last use ([skim_experiments.md](skim_experiments.md)) |
 | `skim_lookup` | skim values for origin/destination zones | `flat_take`: a one-dimensional gather, positions shared by a step's skims (the default since the skim experiment) | `index_2d` (two-dimensional indexing, the default before) |
 | `sample_columns` | which of the choosers' columns trip destination's sampling copies out to every zone | `spec_reads`: only the columns the sample spec reads, as 1.x's `drop_unused_columns` (the default since the trip destination measurement) | `all_columns`: every column the stops carry (the default before; the same results) |
@@ -293,6 +293,62 @@ and MTC, MWCOG and ARC as before.
   draw of exactly 0.0, which would pick the first period instead of failing
   (asim_core's code as before would then stop: a departure outside the
   window). The chance is about one in 10^16 per draw.
+
+## Asking for a batch's skim pages at once (`flipped_prefetch`)
+
+**What.** With flipped skims (`skim_access: flipped`), a batch of rows
+(for example trip destination's logsum rows: 30 sampled zones per trip, two
+legs each) reads each time period's skims for its zone pairs in one call:
+the pairs' rows of that period's flipped file, sorted into file order. The
+rows are known before any is read, but reading them through the memory map
+brings in one page at a time, each read waiting for the one before, and
+the operating system reads more around each page than the row needs.
+`flipped_prefetch` first asks the operating system for exactly the pages
+of those rows, all at once (Linux: `madvise(MADV_WILLNEED)`, one call per
+run of adjacent pages; Windows: `PrefetchVirtualMemory`, one call for up to
+16,384 runs), so the drive reads them together, then reads the rows as
+`flipped` does. It is a hint: the values read are the same
+(`skim_flipped.py`; tested in `test_skims.py`: the same values, exactly the
+rows' pages asked for, a refused hint no error).
+
+**Exact.** Every region matches 1.x with it, as with `flipped`.
+
+**Measured here** (Linux, 15 GB, 4 cores; full MTC, 50,000 households,
+trip_destination alone from 1.x's saved state, `harness/profile_step.py`,
+the two alternating, two runs each):
+
+| trip_destination | `flipped` | `flipped_prefetch` |
+|---|---|---|
+| process capped at 3 GB, skims from disk (pages let go and read again, as when skims are bigger than memory) | 97.2, 95.0 s; 27.2, 27.9 GB read; CPU 112 s | **53.4, 53.1 s; 2.68 GB read; CPU 89 s** |
+| skims from disk, memory enough to keep them | 50.7 s (and 133.8 s, the first run); 4.85 GB read | 51.9, 49.9 s; 2.31 GB read |
+| skims already in memory | 45.0, 46.4 s | 46.8, 54.6 s |
+| own memory, highest | 1.14 GB | 1.14 GB |
+
+- **With memory short it is 44% faster and reads a tenth of the bytes.**
+  Without it, Linux reads 128 KB around each page a row touches, and with
+  the process's memory full those pages are let go before other rows use
+  them, so they are read again: 27 GB for 8.4 million rows. With it, only
+  the rows' pages are read, once per batch: 2.7 GB.
+- **With memory enough, the same time and half the bytes.** This
+  machine's disk reads the 4.85 GB quickly either way (the first run's
+  133.8 s is likely the cloud disk's own caching: its CPU time was the
+  same).
+- **With the skims in memory it costs about 2 s** (5%): 2.8 million
+  `madvise` calls for pages already there (2.2 s measured in the calls,
+  828 batches, 8.4 million rows); the 54.6 s run is noise from that.
+- **What it's for**: skims bigger than memory, which is SANDAG at full
+  scale on the 32 GB laptop (96 GB of flipped files, about 15 GB free),
+  where trip_destination read 151 GB at 25,000 households (40 KB per
+  logsum row) and disaggregate accessibility 191 GB. The laptop test is
+  `probes/sandag_full/run_scale.py --skims flipped_prefetch`; Windows uses
+  its own call (`PrefetchVirtualMemory`), not tried on Windows yet.
+
+```bash
+python asim_core/harness/profile_step.py --engine asim_core --step trip_destination \
+  --example-dir asim_core/work/mtc_full/prototype_mtc_full --asim1-out asim_core/work/mtc_full/asim1_50k_full \
+  --read-skim-cache true --scratch /tmp/td --out td.csv --page-cache cold \
+  --seams '{"skim_access": "flipped_prefetch"}'
+```
 
 ## Tried and removed: trip destination's logsums in the skim files' order
 

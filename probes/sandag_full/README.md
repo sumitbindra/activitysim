@@ -278,6 +278,18 @@ destination's logsum rows in the skim files' order (asim_core's
 `logsum_order: skim_file`, the same results). It made no difference here
 (below), so the option was removed, from asim_core and from `--skims`.
 
+`--skims flipped_prefetch` is `flipped` with each batch's pages asked of
+the operating system all at once before they're read (asim_core's
+`skim_access: flipped_prefetch`, the same results; Windows'
+`PrefetchVirtualMemory`): the drive reads them together, and only the
+pages the rows need. Its runs are labelled `<households>_flipped_prefetch`;
+compare them with the `flipped` run of the same sample in the report's
+"Disk reads" section.
+
+```bash
+python probes/sandag_full/run_scale.py --households 25000 --skims flipped_prefetch
+```
+
 Runs also record the bytes read from disk: the drives' own counters, for
 the whole system (on Windows a process's own counters leave out the pages
 of memory-mapped files, which is how the skims are read). They are recorded

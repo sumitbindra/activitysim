@@ -363,7 +363,7 @@ def test_skim_access_and_lookup_options_give_the_same_values(tmp_path):
     o, d = rng.integers(0, 40, 5000), rng.integers(0, 40, 5000)
     names = ["S1__AM", "S3__MD", "S4__AM"]
     ref = {n: store[n][o, d] for n in names}
-    for access in ("memory_map", "prefault", "in_memory", "whole", "flipped"):
+    for access in ("memory_map", "prefault", "in_memory", "whole", "flipped", "flipped_prefetch"):
         for lookup in ("index_2d", "flat_take"):
             e = Engine({"skim_access": access, "skim_lookup": lookup})
             held = e.skim_access(store, names)
@@ -463,6 +463,84 @@ def test_flipped_files_hold_only_the_declared_skims(tmp_path, monkeypatch):
     store.declared = frozenset({"S0__AM", "S2__AM", "S3__AM", "DIST"})
     FlippedSkims(store, list(mats)).values_at("S0__AM", pairs)
     assert (store.path / "flipped" / am).stat().st_mtime_ns == files[am]
+
+
+def test_page_runs_are_the_rows_pages_in_runs_of_adjacent_pages():
+    """page_runs: every page a row touches, and no other, in maximal runs of adjacent pages."""
+    from asim_core.skim_flipped import page_runs
+
+    rng = np.random.default_rng(7)
+    for row_bytes in (100, 844, 4096, 9000):
+        starts = np.sort(rng.integers(0, 200, 300)) * row_bytes + 37  # repeats, neighbours and gaps
+        first, count = page_runs(starts, row_bytes, 4096)
+        got = np.concatenate([np.arange(f, f + c) for f, c in zip(first, count)])
+        want = np.unique(np.concatenate([np.arange(b // 4096, (b + row_bytes - 1) // 4096 + 1) for b in starts]))
+        assert np.array_equal(got, want), row_bytes
+        assert np.all(first[1:] > first[:-1] + count[:-1])  # runs apart: none touches the next
+    first, count = page_runs(np.array([], dtype=np.int64), 100)
+    assert len(first) == len(count) == 0
+
+
+def _flipped_group(tmp_path, zones=60, skims=7):
+    from asim_core.skim_flipped import flipped_groups
+
+    rng = np.random.default_rng(8)
+    mats = {f"S{k}__AM": rng.random((zones, zones)).astype(np.float32) for k in range(skims)}
+    write_omx(tmp_path / "s.omx", mats)
+    store = import_omx(tmp_path / "s.omx", tmp_path / "cache")
+    return store, flipped_groups(store)["AM"], rng
+
+
+def test_flipped_prefetch_asks_for_the_rows_pages_and_reads_the_same_values(tmp_path, monkeypatch):
+    """gather(prefetch=True): the values are gather()'s, bit for bit; Linux: madvise(WILLNEED) on page-aligned
+    runs covering every row asked for and no page without one; Windows: PrefetchVirtualMemory with the same
+    pages as virtual addresses; a hint refused is no error."""
+    import mmap
+
+    from asim_core import skim_flipped
+    from asim_core.skims import ZonePairs
+
+    store, group, rng = _flipped_group(tmp_path)
+    page = mmap.PAGESIZE
+    pairs = ZonePairs(rng.integers(0, 60, 400), rng.integers(0, 60, 400), 60)
+    want = group.gather(pairs)
+    rows = np.unique(pairs.flat)
+    needed = np.unique(np.concatenate([np.arange((group._rows_at + r * group.row_bytes) // page,
+                                                 (group._rows_at + (r + 1) * group.row_bytes - 1) // page + 1)
+                                       for r in rows]))
+
+    class Advice:  # the memory map, recording what it's asked
+        def __init__(self, fail=False):
+            self.calls, self.fail = [], fail
+
+        def madvise(self, option, start, length):
+            if self.fail:
+                raise OSError("not supported")
+            self.calls.append((option, start, length))
+
+    monkeypatch.setattr(skim_flipped, "_WINDOWS_PREFETCH", None)
+    real, group._mmap = group._mmap, Advice()
+    assert np.array_equal(group.gather(pairs, prefetch=True), want)
+    calls = group._mmap.calls
+    assert {c[0] for c in calls} == {mmap.MADV_WILLNEED} and all(c[1] % page == 0 for c in calls)
+    asked = np.concatenate([np.arange(c[1] // page, (c[1] + c[2]) // page) for c in calls])
+    assert np.array_equal(asked, needed) and group.pages_prefetched == len(needed)
+    group._mmap = Advice(fail=True)
+    assert np.array_equal(group.gather(pairs, prefetch=True), want)
+    group._mmap = real
+    assert np.array_equal(group.gather(pairs, prefetch=True), want)  # this system's own call (Linux: madvise)
+
+    seen = []
+    monkeypatch.setattr(skim_flipped, "_WINDOWS_PREFETCH", lambda a, n: seen.append((a.copy(), n.copy())))
+    assert np.array_equal(group.gather(pairs, prefetch=True), want)
+    (addresses, sizes), = seen
+    assert np.all(addresses % page == 0)
+    base = group.data.ctypes.data
+    got = np.concatenate([np.arange(a // page, (a + n) // page) for a, n in zip(addresses, sizes)])
+    want_pages = np.unique(np.concatenate([np.arange((base + r * group.row_bytes) // page,
+                                                     (base + (r + 1) * group.row_bytes - 1) // page + 1)
+                                           for r in rows]))
+    assert np.array_equal(got, want_pages)
 
 
 def test_whole_skims_keep_the_most_recently_used_within_their_budget(tmp_path):
