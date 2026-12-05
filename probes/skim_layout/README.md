@@ -98,3 +98,87 @@ results exactly.
   skims, a batch reads all of a pair's skims in one call, the file is
   mapped once, and `flipped_prefetch` asks for a batch's pages at once.
   The switch alone gives 1.x none of this.
+
+## A prototype in 1.x: files by time period and zone pair (`asim1/flipped_skims.py`)
+
+What of the flipped files does 1.x need? `asim1/flipped_skims.py` puts,
+in place of 1.x's `JitMemMapSkimData` (the cache file opened at every
+skim lookup), one of three classes; 1.x's own files are not changed and
+its formulas still look up one skim at a time (`asim1/run_flipped.py`
+runs the harness's `run_asim1.py` with them):
+
+- `mapped_once`: 1.x's cache file, mapped once for the run. This is 1.x's
+  own `JIT = False` branch in `MemMapSkimFactory.get_skim_data`, which its
+  code has but doesn't use.
+- `flipped`: a file per time period of that period's skims, zone pair
+  after zone pair, as asim_core builds them, written once from 1.x's
+  cache file (99 s) and mapped once. 1.x looks up every one of full MTC's
+  826 skims (its `skim_usage.txt`), so all are in the files.
+- `flipped_prefetch`: `flipped`, and a batch's first lookup in a period's
+  file asks the operating system for the pages of all its zone pairs'
+  rows at once.
+
+```bash
+bash probes/skim_layout/asim1/run_flipped.sh /tmp/asim1_flipped
+RUNS="jit_capped mapped_once_capped flipped_capped flipped_prefetch_capped" CAP_GB=4 \
+  bash probes/skim_layout/asim1/run_flipped.sh /tmp/asim1_flipped
+```
+
+Results on this repository's cloud machine, 10,000 households, the whole
+model, 5 December 2026 (the harness's `no_numexpr` patch; the skim files'
+pages dropped from memory before each run). Every run gave the in-memory
+run's results exactly; each patch also gave 1.x's saved run exactly on
+the small MTC example. Time, then disk read:
+
+| 1.x's skims | memory to spare | capped at 8 GB | capped at 4 GB | own memory, highest |
+|---|---|---|---|---|
+| in memory (1.x's default) | 337 s; 1.0 GB | | | 8.7 GB |
+| memory-mapped, as shipped | 313 s; 6.2 GB | 279 s; 6.2 GB | 711 s; 220 GB | 1.3 GB |
+| mapped once | **256 s**; 6.2 GB | 258 s; 6.2 GB | 694 s; 204 GB | 1.3 GB |
+| flipped | 294 s; 5.7 GB | 293 s; 5.7 GB | **316 s; 16.8 GB** | 1.3 GB |
+| flipped, prefetch | 276 s; 4.6 GB | 289 s; 4.6 GB | **316 s; 10.9 GB** | 1.6 GB |
+
+The cap is a cgroup v1 memory limit, which counts the page cache. At
+8 GB the runs never reached it (the skim pages they read, at most 6.2 GB,
+fit beside 1.3 GB of their own); at 4 GB they can't keep the skims. The
+in-memory run's first step loads the skims (57 s); the memory-mapped runs
+read a cache file built before. Without that step it took 267 s. Times
+here vary by about 10% from run to run (as shipped: 313 and 279 s, both
+with the skims fitting).
+
+- **With memory to spare, mapping the file once is all 1.x needs**: as
+  fast as skims in memory, step by step (trip_destination 70 s against 76,
+  workplace location 25 against 27), with 1.3 GB of its own memory
+  instead of 8.7. What 1.x's memory-mapped skims lose is opening the file
+  at every lookup: mandatory tour scheduling 45 s against 32, tour mode
+  choice 12.5 against 7.6. The skim pages are the operating system's page
+  cache: shared, given up when memory is needed.
+- **With memory short, the flipped files keep it**: 316 s at 4 GB,
+  against 694 to 711 s in 1.x's order, which read its 7.2 GB file 30
+  times over. A mode choice row reads 100 or more skims of one zone pair:
+  in 1.x's order on as many pages, in a flipped file on one or two (a
+  period's 167 skims, 668 bytes). By step, 4 GB, as shipped / mapped once
+  / flipped:
+
+  | step | as shipped | mapped once | flipped |
+  |---|---|---|---|
+  | trip_destination | 310 s | 327 s | 97 s |
+  | trip_mode_choice | 91 s | 77 s | 12 s |
+  | tour_mode_choice_simulate | 66 s | 66 s | 10 s |
+  | mandatory_tour_scheduling | 82 s | 67 s | 35 s |
+  | compute_accessibility | 2.1 s | 2.0 s | 9.1 s |
+
+- **What flipped costs**: steps that read one skim for many zone pairs,
+  as compute_accessibility does (every pair, a few skims): 16 s flipped
+  against 2 s with memory to spare, as each value is on a page of its own;
+  6.5 s with prefetch. With memory to spare the flipped runs were 20 to
+  40 s slower than mapped once.
+- **Prefetch** cut the bytes read by a third at 4 GB (16.8 to 10.9 GB),
+  for the same time on this machine's disk, and took 0.3 GB more of the
+  process's own memory: 1.x looks up a whole step's rows at once, so the
+  lists of pages to ask for are long (asim_core asks in pieces of 100,000
+  rows).
+- **Why 1.x's own switch was three times slower** (the section above):
+  each zone pair's 826 skims of all five periods in one row (3.3 KB), and
+  the file opened again at every lookup, which the prototype doesn't do.
+  Not tried: that layout mapped once.

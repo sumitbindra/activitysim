@@ -52,6 +52,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 29 | Trips chosen again in `trip_purpose_and_destination` keep the destination logsum of their first destination (or none); school escort trips are not set apart there | Bug | Measured (MTC 100 and SANDAG 5,000 households with `testing_fail_trip_destination`: 217 and 65 trips) | Not reported |
 | 30 | SANDAG's `adjust_auto_operating_cost` scales vehicle operating costs to the target mean over each process's vehicles, so in a multiprocess run every trip's operating cost depends on the number of processes; `tour_id_temp` (a per-process counter) goes to the output | Reproducibility; model extension | Measured (SANDAG example, 5,000 households, 1 and 2 processes: every vehicle's cost ±0.18%, 12,335 trips' costs, 8,636 tour logsums, 2 trip modes) | Not reported |
 | 31 | Memory-mapped skims (`MemMapSkimFactory`): the default order takes a sixth of the memory for 30% more time; the other order (`ROW_MAJOR_LAYOUT = False`) makes the run three times slower, uses as much memory as skims in memory, and its cache file takes over 30 minutes to build | Speed and memory | Measured (MTC full zones, 10,000 households, whole model; results identical) | Not reported |
+| 32 | Memory-mapped skims: mapping the cache file once (1.x's own unused `JIT = False` branch) runs as fast as skims in memory with a seventh of the memory; with memory short, files by time period and zone pair keep that speed, where 1.x's order reads the file 30 times over and takes 2.2 times as long | Speed and memory | Measured (MTC full zones, 10,000 households, whole model, prototype; results identical) | Not reported |
 
 ---
 
@@ -1239,13 +1240,79 @@ memory with the model):
   the small MTC example).
 
 **Suggested change.** Document `MemMapSkimFactory` as the low-memory
-option, with its cost. Remove `ROW_MAJOR_LAYOUT`, or keep it off: a
-pair-major order pays only when a lookup reads all of a pair's skims at
-once and the file holds only the skims in use (asim_core's flipped skim
-files, `asim_core/docs/experiments.md`); 1.x reads one skim at a time.
+option, with its cost. Remove `ROW_MAJOR_LAYOUT`, or keep it off. Most of
+the cost of memory-mapped skims is opening the file at every lookup, and
+a file of each time period's skims, zone pair after zone pair, mapped
+once, does better where memory is short (32).
 
 ```bash
 bash probes/skim_layout/asim1/run.sh /tmp/asim1_layout
+```
+
+---
+
+## 32. Memory-mapped skims: map the file once; files by time period keep the speed when memory is short
+
+**Evidence: measured** (MTC full zones: 1,475 zones, 826 skims; 10,000
+households, the whole model, one process, the harness's `no_numexpr`
+patch; a prototype in this repository, 1.x's own files unchanged). Every
+run gave the in-memory run's results exactly.
+
+**What was tried.** 1.x's `MemMapSkimFactory` opens its cache file at
+every skim lookup (`JitMemMapSkimData`); `get_skim_data` chooses this
+with `JIT = True  # FIXME - this should be a network_los setting`. In
+its place:
+
+- **mapped once**: the same file mapped once for the run (the `JIT =
+  False` branch).
+- **flipped**: a file per time period of that period's skims, zone pair
+  after zone pair (`SOV_TIME__AM` in the AM file), written once from the
+  cache file (99 s) and mapped once. 1.x still looks up one skim at a
+  time; with **prefetch**, a batch's first lookup in a file asks the
+  operating system for all its zone pairs' pages at once.
+
+**How much** (cloud machine, 15 GB; "capped": a memory limit of 4 GB on
+the process that counts the page cache, so the 7.2 GB of skims can't stay
+in memory with the model). Time, then disk read:
+
+| 1.x's skims | memory to spare | capped at 4 GB | own memory, highest |
+|---|---|---|---|
+| in memory (the default) | 337 s; 1.0 GB | | 8.7 GB |
+| memory-mapped, as shipped | 313 s; 6.2 GB | 711 s; 220 GB | 1.3 GB |
+| mapped once | 256 s; 6.2 GB | 694 s; 204 GB | 1.3 GB |
+| flipped | 294 s; 5.7 GB | 316 s; 16.8 GB | 1.3 GB |
+| flipped, prefetch | 276 s; 4.6 GB | 316 s; 10.9 GB | 1.6 GB |
+
+- **Mapped once, 1.x runs as fast as with its skims in memory**, step by
+  step, with a seventh of the memory, when the file's pages fit in memory
+  (the in-memory run's first step loads the skims, 57 s; without it
+  267 s). What memory-mapped skims as shipped lose is opening the file at
+  every lookup (mandatory tour scheduling 45 s against 32). The pages are
+  the operating system's page cache, shared and given up when needed.
+- **With memory short, 1.x's order reads the file about 30 times over**
+  and the run takes 2.2 times as long; the flipped files don't. A mode
+  choice row reads 100 or more skims of one zone pair: in 1.x's order on
+  as many pages, in a flipped file on one or two. trip_destination 310 to
+  97 s, trip_mode_choice 91 to 12 s, tour mode choice 66 to 10 s.
+- **The flipped files' cost**: a step that reads one skim for every zone
+  pair (compute_accessibility) takes 16 s instead of 2 (6.5 s with
+  prefetch); with memory to spare the flipped runs were 20 to 40 s slower
+  than mapped once.
+- Times on this machine vary by about 10% from run to run.
+
+**Suggested change.** Make `JIT` a `network_los.yaml` setting, as the
+FIXME says, with the file mapped once as `MemMapSkimFactory`'s default.
+Where memory is short, offer the cache file written as a file per time
+period, zone pair after zone pair. The prototype is under 200 lines and
+leaves how formulas look up skims as it is
+(`probes/skim_layout/asim1/flipped_skims.py`). Not tried: runs in several
+processes (each maps the same files, which the operating system keeps
+once), two-zone (MAZ) models.
+
+```bash
+bash probes/skim_layout/asim1/run_flipped.sh /tmp/asim1_flipped
+RUNS="jit_capped mapped_once_capped flipped_capped flipped_prefetch_capped" CAP_GB=4 \
+  bash probes/skim_layout/asim1/run_flipped.sh /tmp/asim1_flipped
 ```
 
 ---
