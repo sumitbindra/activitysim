@@ -51,6 +51,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 28 | Disaggregate accessibility: the proto tables' `filter_rows` setting has no effect (the filtered table is thrown away) | Bug | Measured (SANDAG example: 10,488 work tours kept that SANDAG's filter matches) | Not reported |
 | 29 | Trips chosen again in `trip_purpose_and_destination` keep the destination logsum of their first destination (or none); school escort trips are not set apart there | Bug | Measured (MTC 100 and SANDAG 5,000 households with `testing_fail_trip_destination`: 217 and 65 trips) | Not reported |
 | 30 | SANDAG's `adjust_auto_operating_cost` scales vehicle operating costs to the target mean over each process's vehicles, so in a multiprocess run every trip's operating cost depends on the number of processes; `tour_id_temp` (a per-process counter) goes to the output | Reproducibility; model extension | Measured (SANDAG example, 5,000 households, 1 and 2 processes: every vehicle's cost ±0.18%, 12,335 trips' costs, 8,636 tour logsums, 2 trip modes) | Not reported |
+| 31 | Memory-mapped skims (`MemMapSkimFactory`): the default order takes a sixth of the memory for 30% more time; the other order (`ROW_MAJOR_LAYOUT = False`) makes the run three times slower, uses as much memory as skims in memory, and its cache file takes over 30 minutes to build | Speed and memory | Measured (MTC full zones, 10,000 households, whole model; results identical) | Not reported |
 
 ---
 
@@ -1189,6 +1190,63 @@ processes (as finding 23).
 adjustment where every vehicle is seen (in a group in the main process,
 after vehicle type choice), or compute the factor once from the inputs.
 Drop `tour_id_temp` from the output tables.
+
+---
+
+## 31. Memory-mapped skims: one order saves memory, the other is three times slower
+
+**Evidence: measured** (MTC full zones: 1,475 zones, 826 skims; 10,000
+households, the whole model, one process, the harness's `no_numexpr`
+patch). Every memory-mapped run gave the in-memory run's results exactly.
+
+**What 1.x offers.** With `skim_dict_factory: MemMapSkimFactory` in
+`network_los.yaml`, 1.x writes the skims to a cache file once
+(`cache_dir/cached_taz.mmap`) and, for every skim lookup, opens the file as
+a NumPy memory map, takes the values and closes it (`JitMemMapSkimData`,
+`activitysim/core/skim_dict_factory.py`). The file holds one skim after
+another. A module constant with no setting, `ROW_MAJOR_LAYOUT` in
+`activitysim/core/skim_dictionary.py`, switches it to each zone pair's
+skims together (origin, destination, skim).
+
+**How much** (cloud machine; "capped": a memory limit of 8 GB on the
+process that counts the page cache, so the 7.2 GB file can't all stay in
+memory with the model):
+
+| 1.x's skims | Time | Process memory, highest | Disk read |
+|---|---|---|---|
+| in memory (the default) | 279 s | 8.8 GB | 1.1 GB |
+| memory-mapped, one skim after another, capped | 361 s | 1.5 GB | 8.8 GB |
+| the same, not capped | 367 s | 1.5 GB | 8.2 GB |
+| memory-mapped, `ROW_MAJOR_LAYOUT = False`, capped | 827 s | 8.1 GB | 7.0 GB |
+| the same, not capped | 914 s | 8.0 GB | 8.1 GB |
+
+- **In the default order**, memory-mapped skims use a sixth of the memory
+  for 30% more time, and the cap changes nothing. The in-memory run's
+  8.8 GB would not fit under the cap.
+- **With `ROW_MAJOR_LAYOUT = False`**, the run is three times slower and
+  uses as much memory as skims in memory: trip_destination 68 s in memory,
+  89 s memory-mapped in the default order, 289 s in the other order;
+  non-mandatory tour destination 24, 23 and 127 s. The steps' CPU time is
+  their whole time. 1.x looks up one skim at a time and maps the file again
+  for each lookup; with a pair's 826 values together (3.3 KB), one skim's
+  values for N pairs are on about N pages, each mapped again at every
+  lookup. One skim for 100,000 pairs, the file in memory: 134 page faults
+  and 3 ms in the default order, 52,534 faults and 213 ms in the other.
+- **Building the cache file**: 80 s in the default order. In the other
+  order 1.x writes each skim into every page of the file in turn; that ran
+  over 30 minutes without finishing. Writing it from the default-order
+  file, by blocks of origins, took 39 s (byte-identical to 1.x's own on
+  the small MTC example).
+
+**Suggested change.** Document `MemMapSkimFactory` as the low-memory
+option, with its cost. Remove `ROW_MAJOR_LAYOUT`, or keep it off: a
+pair-major order pays only when a lookup reads all of a pair's skims at
+once and the file holds only the skims in use (asim_core's flipped skim
+files, `asim_core/docs/experiments.md`); 1.x reads one skim at a time.
+
+```bash
+bash probes/skim_layout/asim1/run.sh /tmp/asim1_layout
+```
 
 ---
 
