@@ -4,28 +4,28 @@ Written by `run_scale.py`; every number is in `scale_results.json`. SANDAG's ABM
 
 - **Steps' time**: the sum of the 52 steps' wall times (opening the skims, 5 s, and building the steps, about 10 s, are not in it).
 - **Own memory**: the process's private bytes. **Process**: its working set, which also holds the skim file's pages it has mapped; those fill whatever memory is free, so the process peak says more about the laptop's memory than about the model.
-- **Lowest available**: the system's, during the run. A run is stopped when the available memory plus the process's mapped skim pages (clean pages Windows can drop) falls below 1.5 GB.
+- **Lowest available**: the system's, during the run. **Lowest room**: the room left for the processes' own memory, which stops a run when it falls below 1.5 GB: the memory available at the run's start less what the system's commit charge (every process's private memory, each page once) has grown by since. The skim pages the processes have mapped aren't counted against it: Windows drops them when memory is short. Earlier runs (no room recorded) were stopped by another rule: available memory plus the processes' working sets beyond their own memory, which counted skim pages several processes share once per process, so a run in 6 processes went on with no room left.
 
 Every run, in order (several processes: a step's own memory is its processes' peaks added up; all processes' own peak is the parent's reading of the processes' private bytes together, every quarter second; earlier runs didn't record it):
 
-| households | skims | processes | result | steps' time, s | own peak MB (step) | process peak MB (step) | all processes' own peak MB | lowest available GB | asim_core |
-|---|---|---|---|---|---|---|---|---|---|
-| 1,000 | default | 1 | finished | 2,612 | 7,296 (compute_accessibility) | 23,729 (compute_disaggregate_accessibility) |  | 0.0 | before 292d387 |
-| 25,000 | default | 1 | failed in trip_purpose_and_destination | 21,142 | 7,353 (compute_accessibility) | 24,123 (compute_disaggregate_accessibility) |  | 0.0 | before 292d387 |
-| 25,000 | flipped | 1 | failed in trip_purpose_and_destination | 3,439 | 7,346 (compute_accessibility) | 23,436 (compute_disaggregate_accessibility) |  | 0.0 | before 292d387 |
-| 25,000 | flipped | 1 | finished | 2,490 | 7,351 (compute_accessibility) | 22,473 (compute_disaggregate_accessibility) |  | 0.5 | 124e3570 |
-| 100,000 | flipped | 1 | finished | 5,463 | 7,581 (write_trip_matrices) | 22,370 (compute_disaggregate_accessibility) |  | 0.6 | 124e3570 |
-| 250,000 | flipped | 1 | finished | 11,347 | 14,313 (write_trip_matrices) | 21,710 (trip_destination) |  | 0.5 | 89d2b7fd |
-| 100,000 | flipped | 4 | finished | 2,045 | 15,777 (compute_disaggregate_accessibility) | 34,741 (trip_destination) | 17,727 | 0.1 | 7735dd24 |
-| 100,000 | flipped | 8 | stopped: out of memory in mp_disaggregate_accessibility | 1 | 2,481 (initialize_proto_population) | 1,869 (initialize_proto_population) | 27,752 | 0.8 | 7735dd24 |
-| 100,000 | flipped | 6 | finished | 1,785 | 21,381 (compute_disaggregate_accessibility) | 43,717 (compute_disaggregate_accessibility) | 23,582 | 0.0 | 73af7102 |
-| 25,000 | flipped_sorted | 1 | finished | 2,012 | 7,354 (compute_accessibility) | 22,168 (compute_disaggregate_accessibility) | 7,298 | 0.5 | 39caf646 |
-| 25,000 | flipped | 1 | finished | 2,016 | 7,371 (compute_accessibility) | 22,385 (trip_destination) | 7,307 | 0.5 | 7db455a9 |
-| 100,000 | flipped | 4 | finished | 2,006 | 15,770 (compute_disaggregate_accessibility) | 35,258 (trip_destination) | 17,503 | 0.1 | 13f9c52a |
-| 100,000 | flipped | 6 | finished | 1,796 | 21,402 (compute_disaggregate_accessibility) | 43,166 (compute_disaggregate_accessibility) | 23,572 | 0.0 | 497a965a |
-| 25,000 | flipped_prefetch | 1 | finished | 839 | 7,353 (compute_accessibility) | 22,417 (compute_disaggregate_accessibility) | 7,220 | 0.4 | 76c670ab |
-| 100,000 | flipped_prefetch | 6 | stopped: out of memory in mp_disaggregate_accessibility | 1 | 2,479 (initialize_proto_population) | 1,905 (initialize_proto_population) | 21,892 | 0.0 | 4fd90290 |
-| 100,000 | flipped_prefetch | 4 | finished | 906 | 15,597 (compute_disaggregate_accessibility) | 38,025 (trip_destination) | 17,158 | 0.0 | d4d78c9c |
+| households | skims | processes | result | steps' time, s | own peak MB (step) | process peak MB (step) | all processes' own peak MB | lowest available GB | lowest room GB | asim_core |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1,000 | default | 1 | finished | 2,612 | 7,296 (compute_accessibility) | 23,729 (compute_disaggregate_accessibility) |  | 0.0 |  | before 292d387 |
+| 25,000 | default | 1 | failed in trip_purpose_and_destination | 21,142 | 7,353 (compute_accessibility) | 24,123 (compute_disaggregate_accessibility) |  | 0.0 |  | before 292d387 |
+| 25,000 | flipped | 1 | failed in trip_purpose_and_destination | 3,439 | 7,346 (compute_accessibility) | 23,436 (compute_disaggregate_accessibility) |  | 0.0 |  | before 292d387 |
+| 25,000 | flipped | 1 | finished | 2,490 | 7,351 (compute_accessibility) | 22,473 (compute_disaggregate_accessibility) |  | 0.5 |  | 124e3570 |
+| 100,000 | flipped | 1 | finished | 5,463 | 7,581 (write_trip_matrices) | 22,370 (compute_disaggregate_accessibility) |  | 0.6 |  | 124e3570 |
+| 250,000 | flipped | 1 | finished | 11,347 | 14,313 (write_trip_matrices) | 21,710 (trip_destination) |  | 0.5 |  | 89d2b7fd |
+| 100,000 | flipped | 4 | finished | 2,045 | 15,777 (compute_disaggregate_accessibility) | 34,741 (trip_destination) | 17,727 | 0.1 |  | 7735dd24 |
+| 100,000 | flipped | 8 | stopped: out of memory in mp_disaggregate_accessibility | 1 | 2,481 (initialize_proto_population) | 1,869 (initialize_proto_population) | 27,752 | 0.8 |  | 7735dd24 |
+| 100,000 | flipped | 6 | finished | 1,785 | 21,381 (compute_disaggregate_accessibility) | 43,717 (compute_disaggregate_accessibility) | 23,582 | 0.0 |  | 73af7102 |
+| 25,000 | flipped_sorted | 1 | finished | 2,012 | 7,354 (compute_accessibility) | 22,168 (compute_disaggregate_accessibility) | 7,298 | 0.5 |  | 39caf646 |
+| 25,000 | flipped | 1 | finished | 2,016 | 7,371 (compute_accessibility) | 22,385 (trip_destination) | 7,307 | 0.5 |  | 7db455a9 |
+| 100,000 | flipped | 4 | finished | 2,006 | 15,770 (compute_disaggregate_accessibility) | 35,258 (trip_destination) | 17,503 | 0.1 |  | 13f9c52a |
+| 100,000 | flipped | 6 | finished | 1,796 | 21,402 (compute_disaggregate_accessibility) | 43,166 (compute_disaggregate_accessibility) | 23,572 | 0.0 |  | 497a965a |
+| 25,000 | flipped_prefetch | 1 | finished | 839 | 7,353 (compute_accessibility) | 22,417 (compute_disaggregate_accessibility) | 7,220 | 0.4 |  | 76c670ab |
+| 100,000 | flipped_prefetch | 6 | stopped: out of memory in mp_disaggregate_accessibility | 1 | 2,479 (initialize_proto_population) | 1,905 (initialize_proto_population) | 21,892 | 0.0 |  | 4fd90290 |
+| 100,000 | flipped_prefetch | 4 | finished | 906 | 15,597 (compute_disaggregate_accessibility) | 38,025 (trip_destination) | 17,158 | 0.0 |  | d4d78c9c |
 
 ## Failed trips, and flipped files built
 
@@ -104,13 +104,13 @@ A straight line through 100,000 and 250,000 households (two points only; the who
 
 SANDAG's multiprocess groups: disaggregate accessibility and the households' steps in N processes; the rest (initialising, compute_accessibility, the output steps) in the main process. Steps' time is the groups' wall time: workers starting, tables split and put back together included.
 
-| households | skims | processes | result | steps' time s | one process s | faster | disaggregate accessibility group s | households group s | main process's groups s | all processes' own peak MB | lowest available GB |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| 100,000 | flipped | 4 | finished | 2,006 | 5,463 | 2.72x | 340 | 1,390 | 274 | 17,503 | 0.1 |
-| 100,000 | flipped | 6 | finished | 1,796 | 5,463 | 3.04x | 285 | 1,238 | 272 | 23,572 | 0.0 |
-| 100,000 | flipped | 8 | stopped: out of memory in mp_disaggregate_accessibility | 1 | 5,463 |  |  |  | 0 | 27,752 | 0.8 |
-| 100,000 | flipped_prefetch | 4 | finished | 906 |  |  | 109 | 521 | 274 | 17,158 | 0.0 |
-| 100,000 | flipped_prefetch | 6 | stopped: out of memory in mp_disaggregate_accessibility | 1 |  |  |  |  | 0 | 21,892 | 0.0 |
+| households | skims | processes | result | steps' time s | one process s | faster | disaggregate accessibility group s | households group s | main process's groups s | all processes' own peak MB | lowest available GB | lowest room GB |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 100,000 | flipped | 4 | finished | 2,006 | 5,463 | 2.72x | 340 | 1,390 | 274 | 17,503 | 0.1 |  |
+| 100,000 | flipped | 6 | finished | 1,796 | 5,463 | 3.04x | 285 | 1,238 | 272 | 23,572 | 0.0 |  |
+| 100,000 | flipped | 8 | stopped: out of memory in mp_disaggregate_accessibility | 1 | 5,463 |  |  |  | 0 | 27,752 | 0.8 |  |
+| 100,000 | flipped_prefetch | 4 | finished | 906 |  |  | 109 | 521 | 274 | 17,158 | 0.0 |  |
+| 100,000 | flipped_prefetch | 6 | stopped: out of memory in mp_disaggregate_accessibility | 1 |  |  |  |  | 0 | 21,892 | 0.0 |  |
 
 ## Disk reads
 
@@ -146,6 +146,14 @@ Traceback (most recent call last):
     raise NotImplementedError(f"{STEP}: {int(trips.failed.sum())} trips failed in trip_destination; "
 NotImplementedError: trip_purpose_and_destination: 3 trips failed in trip_destination; choosing them again is not supported yet
 ```
+
+## 100,000 households, flipped skims in 8 processes: stopped: out of memory in mp_disaggregate_accessibility
+
+At the stop (29 s into the run): own memory 27,752 MB, working set 22,462 MB, available 801 MB (801 MB counting the skim pages, once per process).
+
+## 100,000 households, flipped_prefetch skims in 6 processes: stopped: out of memory in mp_disaggregate_accessibility
+
+At the stop (52 s into the run): own memory 20,538 MB, working set 20,929 MB, available 330 MB (721 MB counting the skim pages, once per process).
 
 ## Per step, every run
 

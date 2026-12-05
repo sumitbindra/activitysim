@@ -362,12 +362,13 @@ the two alternating, two runs each):
 - **Six processes were stopped for memory** 52 s into disaggregate
   accessibility (workers' own memory 20.5 GB, 0.3 GB available). Not the
   prefetch's doing: its own memory is a few MB of page lists, and the
-  `flipped` run at 6 processes had as much own memory in that group (its
-  processes' peaks added up: 21.4 GB); it finished because the probe's guard counts skim
-  pages the workers share once per worker (its working sets and available
-  memory add up to the laptop's 32 GB), so it took them for spare memory.
-  Six processes of SANDAG's disaggregate accessibility don't fit in this
-  laptop's memory either way.
+  `flipped` runs at 6 processes had as much own memory (up to 23.6 GB, of
+  about 23 GB of room). They finished only because the probe's stop rule
+  then counted skim pages the workers share once per worker; it now
+  counts the processes' own memory against the room at the start
+  (`probes/sandag_full/README.md`, the stop rule), by which all three runs
+  in 6 processes would have been stopped. Six processes of SANDAG's
+  disaggregate accessibility don't fit in this laptop's memory either way.
 
 ```bash
 python asim_core/harness/profile_step.py --engine asim_core --step trip_destination \
