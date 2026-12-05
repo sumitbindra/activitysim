@@ -25,11 +25,24 @@ import pandas as pd  # noqa: E402
 from asim_core.asim1 import Asim1State  # noqa: E402
 
 
+def _is_sequence(v) -> bool:
+    return isinstance(v, (np.ndarray, list, tuple))
+
+
+def _cell_equal(x, y) -> bool:
+    if _is_sequence(x) or _is_sequence(y):  # e.g. school escorting's outbound_order: an array in each cell
+        return _is_sequence(x) and _is_sequence(y) and np.array_equal(np.asarray(x), np.asarray(y))
+    return bool(x == y) or bool(pd.isna(x) and pd.isna(y))
+
+
 def _equal(a: pd.Series, b: pd.Series) -> np.ndarray:
     if a.dtype.kind in "fc" and b.dtype.kind in "fc":
         x, y = a.to_numpy(), b.to_numpy()
         return (x == y) | (np.isnan(x) & np.isnan(y))
-    return (a.astype(object).to_numpy() == b.astype(object).to_numpy()) | (a.isna().to_numpy() & b.isna().to_numpy())
+    x, y = a.astype(object).to_numpy(), b.astype(object).to_numpy()
+    if any(_is_sequence(v) for v in x) or any(_is_sequence(v) for v in y):
+        return np.array([_cell_equal(u, v) for u, v in zip(x, y, strict=True)], dtype=bool)
+    return (x == y) | (a.isna().to_numpy() & b.isna().to_numpy())
 
 
 def compare_runs(run_a, run_b, step: str | None = None) -> pd.DataFrame:
