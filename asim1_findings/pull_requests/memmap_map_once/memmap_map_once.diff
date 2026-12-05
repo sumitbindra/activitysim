@@ -1,0 +1,174 @@
+diff --git a/activitysim/core/configuration/network.py b/activitysim/core/configuration/network.py
+index f84080a..ea9c385 100644
+--- a/activitysim/core/configuration/network.py
++++ b/activitysim/core/configuration/network.py
+@@ -283,6 +283,21 @@ class NetworkSettings(PydanticReadable, extra="forbid"):
+     The MemMapSkimFactory is strictly experimental.
+     """
+ 
++    memmap_skim_access: Literal["map_once", "jit"] = "map_once"
++    """How the MemMapSkimFactory reads its skim cache file.
++
++    * ``map_once`` - map the file once for the run. Each lookup reads the
++      pages it needs; they stay in the operating system's file cache, which
++      processes reading the same file share and which is given back when
++      memory is needed. Memory logs and Task Manager count these pages in the
++      process's resident memory (RSS), though they hold no copy of the skims.
++    * ``jit`` - map the file again at every skim lookup and close it after.
++      The resident memory reported stays lower, but every lookup pays for
++      mapping the file again.
++
++    Results are the same either way. Not used by the NumpyArraySkimFactory.
++    """
++
+     source_file_paths: list[Path] = None
+     """
+     A list of source files from which these settings were loaded.
+diff --git a/activitysim/core/skim_dict_factory.py b/activitysim/core/skim_dict_factory.py
+index 97aa396..3a50a8d 100644
+--- a/activitysim/core/skim_dict_factory.py
++++ b/activitysim/core/skim_dict_factory.py
+@@ -655,8 +655,9 @@ class JitMemMapSkimData(SkimData):
+     SkimData subclass for just-in-time memmap.
+ 
+     Since opening a memmap is fast, open the memmap read the data on demand and immediately close it.
+-    This essentially eliminates RAM usage, but it means we are loading the data every time we access the skim,
+-    which may be significantly slower, depending on patterns of usage.
++    This keeps the pages read out of the process's resident memory (they stay in the operating
++    system's file cache), but it means mapping the file every time we access the skim, which is
++    slower. Used with ``memmap_skim_access: jit`` in ``network_los.yaml``.
+     """
+ 
+     def __init__(self, skim_cache_path, skim_info):
+@@ -693,12 +694,18 @@ class MemMapSkimFactory(AbstractSkimFactory):
+     The words "small segments" are not accidental, because, as you gradually access all the parts
+     of the memmapped array, memory usage increases as all the memory is loaded into RAM.
+ 
+-    Under this scenario, the MemMapSkimFactory operates as a just-in-time loader, with no net savings
+-    in RAM footprint (other than potentially avoiding loading any unused skims).
++    But the pages a memmap has read are the operating system's file cache, not the process's own
++    memory: processes reading the same file share them, and the operating system gives them back
++    when memory is needed (reading them again if they are used again). Memory logs count them in
++    the process's resident memory all the same.
+ 
+-    Alternatively, since opening a memmap is fast, you could just open the memmap read the data on demand,
+-    and immediately close it. This essentially eliminates RAM usage, but it means you are loading the data
+-    every time you access the skim, which, depending on you patterns of usage, may or may not be acceptable.
++    The ``memmap_skim_access`` setting in ``network_los.yaml`` chooses how the cache file is read:
++
++    * ``map_once`` (default): the file is mapped once for the run, and each lookup reads the
++      pages it needs.
++    * ``jit``: since opening a memmap is fast, open the memmap, read the data on demand and
++      immediately close it (``JitMemMapSkimData``). The reported resident memory stays lower,
++      but every lookup pays for mapping the file again.
+ 
+     """
+ 
+@@ -729,12 +736,14 @@ class MemMapSkimFactory(AbstractSkimFactory):
+         if not os.path.isfile(skim_cache_path):
+             self.copy_omx_to_mmap_file(skim_info)
+ 
+-        JIT = True  # FIXME - this should be a network_los setting, along with selection of the factory?
+-        if JIT:
++        if self.network_los.setting("memmap_skim_access", "map_once") == "jit":
+             skim_data = JitMemMapSkimData(skim_cache_path, skim_info)
+         else:
+-            # WARNING: memmap gobbles ram up to skim size - see note above
++            # mapped once for the run: the pages read are the operating system's file cache
++            # (counted in the process's resident memory, but shared and given back when needed)
+             skim_data = self._open_existing_readonly_memmap_skim_cache(skim_info)
++            if skim_data is None:
++                raise RuntimeError(f"cannot read skim cache {skim_cache_path}")
+             skim_data = SkimData(skim_data)
+ 
+         logger.info(
+diff --git a/activitysim/core/test/test_los.py b/activitysim/core/test/test_los.py
+index 5089489..d286369 100644
+--- a/activitysim/core/test/test_los.py
++++ b/activitysim/core/test/test_los.py
+@@ -147,6 +147,58 @@ def test_one_zone_parquet_multi_file():
+     )
+ 
+ 
++@pytest.mark.parametrize("memmap_skim_access", ["map_once", "jit"])
++def test_one_zone_memmap_skims(tmp_path, memmap_skim_access):
++    # the MemMapSkimFactory reads the same values from its cache file as the
++    # NumpyArraySkimFactory holds in memory, for lookups of one skim (2-D) and
++    # of a skim by each row's time period (3-D)
++    in_memory = los.Network_LOS(add_canonical_dirs("configs_1z").load_settings())
++    in_memory.load_data()
++
++    configs_dir = tmp_path / "configs"
++    configs_dir.mkdir()
++    settings = open(
++        os.path.join(os.path.dirname(__file__), "los/configs_1z/network_los.yaml")
++    ).read()
++    settings += "\nskim_dict_factory: MemMapSkimFactory\n"
++    settings += f"memmap_skim_access: {memmap_skim_access}\n"
++    (configs_dir / "network_los.yaml").write_text(settings)
++    state = workflow.State()
++    state.initialize_filesystem(
++        working_dir=os.path.dirname(__file__),
++        configs_dir=(
++            configs_dir,
++            os.path.join(os.path.dirname(__file__), "los/configs_1z"),
++        ),
++        output_dir=tmp_path,
++        cache_dir=tmp_path / "cache",
++        data_dir=(os.path.join(os.path.dirname(__file__), "los/data"),),
++    )
++    memmapped = los.Network_LOS(state.load_settings())
++    memmapped.load_data()
++
++    expected = in_memory.get_default_skim_dict()
++    skim_dict = memmapped.get_default_skim_dict()
++    assert type(skim_dict.skim_data).__name__ == {
++        "map_once": "SkimData",
++        "jit": "JitMemMapSkimData",
++    }[memmap_skim_access]
++
++    zones = expected.zone_ids
++    orig = np.repeat(zones, len(zones))
++    dest = np.tile(zones, len(zones))
++    for key in expected.skim_info.block_offsets:
++        npt.assert_array_equal(
++            skim_dict.lookup(orig, dest, key), expected.lookup(orig, dest, key)
++        )
++    for key, offsets in expected.skim_dim3.items():
++        periods = np.resize(sorted(offsets), len(orig))  # the periods this skim has
++        npt.assert_array_equal(
++            skim_dict.lookup_3d(orig, dest, periods, key),
++            expected.lookup_3d(orig, dest, periods, key),
++        )
++
++
+ def test_two_zone():
+     state = add_canonical_dirs("configs_2z").load_settings()
+ 
+diff --git a/docs/dev-guide/changes.md b/docs/dev-guide/changes.md
+index f21d57f..6696ddb 100644
+--- a/docs/dev-guide/changes.md
++++ b/docs/dev-guide/changes.md
+@@ -13,6 +13,22 @@ This section describes changes that are implemented in current development
+ branch (i.e., the main branch on GitHub), but not yet released in a stable version
+ of ActivitySim.
+ 
++### Memory-Mapped Skims Mapped Once
++
++With `skim_dict_factory: MemMapSkimFactory`, the skim cache file is now mapped
++once for the run, instead of again at every skim lookup, which made every
++lookup pay for mapping the file. Results are the same, and runs are faster. A
++new `network_los.yaml` setting, `memmap_skim_access`, chooses between
++`map_once` (the new default) and `jit` (the previous behavior). Models using
++the default `NumpyArraySkimFactory`, or sharrow, are not affected.
++
++With `map_once`, memory logs (`mem.csv`) and Task Manager count the skim pages
++a run has read in its resident memory, up to the size of the skims it uses.
++These pages are the operating system's file cache, not a copy of the skims:
++processes reading the same file share them, and the operating system gives
++them back when memory is needed. Set `memmap_skim_access: jit` for the
++previous behavior.
++
+ ### Skip Failed Choices Fixes
+ 
+ This release fixes several failures in model runs with `skip_failed_choices`
