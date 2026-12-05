@@ -1315,7 +1315,9 @@ MTC only).
 
 1. *Mapped once*: `get_skim_data`'s `JIT` from a new `network_los.yaml`
    setting (`NetworkSettings` in `activitysim/core/configuration/network.py`),
-   with its description and a test: about 10 lines of code.
+   with its description and a test: about 10 lines of code. Drafted, with
+   its description and checks, in `pull_requests/memmap_map_once/` (full
+   MTC: 278 s mapped once against 319 s as shipped, results identical).
 2. *Flipped files*: in `activitysim/core/skim_dict_factory.py` (or a
    module beside it), a class in place of `JitMemMapSkimData` that writes
    the files from the cache file and looks up as 1.x indexes its skims,
