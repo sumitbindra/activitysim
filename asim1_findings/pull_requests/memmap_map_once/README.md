@@ -11,7 +11,7 @@ review. Nothing here has been sent to ActivitySim.
 | `windows_check.py` | the same checks on your own computer (meant for Windows) |
 
 The diff was made against this fork's `main` (e945c4c, "Merge branch
-'ActivitySim:main' into main"). It changes four files: 102 lines added and
+'ActivitySim:main' into main"). It changes four files: 105 lines added and
 10 removed, of which about 6 are code; the rest are documentation, a test
 and a change log entry.
 
