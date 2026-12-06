@@ -655,8 +655,9 @@ class JitMemMapSkimData(SkimData):
     SkimData subclass for just-in-time memmap.
 
     Since opening a memmap is fast, open the memmap read the data on demand and immediately close it.
-    This essentially eliminates RAM usage, but it means we are loading the data every time we access the skim,
-    which may be significantly slower, depending on patterns of usage.
+    This keeps the pages read out of the process's resident memory (they stay in the operating
+    system's file cache), but it means mapping the file every time we access the skim, which is
+    slower. Used with ``memmap_skim_access: jit`` in ``network_los.yaml``.
     """
 
     def __init__(self, skim_cache_path, skim_info):
@@ -693,12 +694,18 @@ class MemMapSkimFactory(AbstractSkimFactory):
     The words "small segments" are not accidental, because, as you gradually access all the parts
     of the memmapped array, memory usage increases as all the memory is loaded into RAM.
 
-    Under this scenario, the MemMapSkimFactory operates as a just-in-time loader, with no net savings
-    in RAM footprint (other than potentially avoiding loading any unused skims).
+    But the pages a memmap has read are the operating system's file cache, not the process's own
+    memory: processes reading the same file share them, and the operating system gives them back
+    when memory is needed (reading them again if they are used again). Memory logs count them in
+    the process's resident memory all the same.
 
-    Alternatively, since opening a memmap is fast, you could just open the memmap read the data on demand,
-    and immediately close it. This essentially eliminates RAM usage, but it means you are loading the data
-    every time you access the skim, which, depending on you patterns of usage, may or may not be acceptable.
+    The ``memmap_skim_access`` setting in ``network_los.yaml`` chooses how the cache file is read:
+
+    * ``map_once`` (default): the file is mapped once for the run, and each lookup reads the
+      pages it needs.
+    * ``jit``: since opening a memmap is fast, open the memmap, read the data on demand and
+      immediately close it (``JitMemMapSkimData``). The reported resident memory stays lower,
+      but every lookup pays for mapping the file again.
 
     """
 
@@ -729,12 +736,14 @@ class MemMapSkimFactory(AbstractSkimFactory):
         if not os.path.isfile(skim_cache_path):
             self.copy_omx_to_mmap_file(skim_info)
 
-        JIT = True  # FIXME - this should be a network_los setting, along with selection of the factory?
-        if JIT:
+        if self.network_los.setting("memmap_skim_access", "map_once") == "jit":
             skim_data = JitMemMapSkimData(skim_cache_path, skim_info)
         else:
-            # WARNING: memmap gobbles ram up to skim size - see note above
+            # mapped once for the run: the pages read are the operating system's file cache
+            # (counted in the process's resident memory, but shared and given back when needed)
             skim_data = self._open_existing_readonly_memmap_skim_cache(skim_info)
+            if skim_data is None:
+                raise RuntimeError(f"cannot read skim cache {skim_cache_path}")
             skim_data = SkimData(skim_data)
 
         logger.info(
