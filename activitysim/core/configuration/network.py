@@ -283,7 +283,7 @@ class NetworkSettings(PydanticReadable, extra="forbid"):
     The MemMapSkimFactory is strictly experimental.
     """
 
-    memmap_skim_access: Literal["map_once", "jit"] = "map_once"
+    memmap_skim_access: Literal["map_once", "jit", "flipped"] = "map_once"
     """How the MemMapSkimFactory reads its skim cache file.
 
     * ``map_once`` - map the file once for the run. Each lookup reads the
@@ -295,6 +295,16 @@ class NetworkSettings(PydanticReadable, extra="forbid"):
     * ``jit`` - map the file again at every skim lookup and close it after.
       The resident memory reported stays lower, but every lookup pays for
       mapping the file again.
+    * ``flipped`` - for skims bigger than the memory available. The skims
+      are copied from their OMX files, the first time, into a file for each
+      time period (and one for skims without a period) that holds all of
+      that period's skims side by side for each origin and destination. A
+      trip's values for a period are then read from disk together, and each
+      batch of zone pairs' pages is asked of the operating system at once.
+      The files are in the cache directory's ``flipped_<skim tag>`` folder
+      and take as much disk as the skim cache file, which isn't made (skims
+      in parquet files still go through it). Steps that read a few skims for
+      every zone pair, such as accessibility, are slower this way.
 
     Results are the same either way. Not used by the NumpyArraySkimFactory.
     """
