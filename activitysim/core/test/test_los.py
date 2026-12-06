@@ -147,18 +147,26 @@ def test_one_zone_parquet_multi_file():
     )
 
 
-@pytest.mark.parametrize("memmap_skim_access", ["map_once", "jit"])
-def test_one_zone_memmap_skims(tmp_path, memmap_skim_access):
+@pytest.mark.parametrize(
+    "memmap_skim_access, configs",
+    [
+        ("map_once", "configs_1z"),
+        ("jit", "configs_1z"),
+        ("flipped", "configs_1z"),
+        ("flipped", "configs_1z_parquet"),
+    ],
+)
+def test_one_zone_memmap_skims(tmp_path, memmap_skim_access, configs):
     # the MemMapSkimFactory reads the same values from its cache file as the
     # NumpyArraySkimFactory holds in memory, for lookups of one skim (2-D) and
     # of a skim by each row's time period (3-D)
-    in_memory = los.Network_LOS(add_canonical_dirs("configs_1z").load_settings())
+    in_memory = los.Network_LOS(add_canonical_dirs(configs).load_settings())
     in_memory.load_data()
 
     configs_dir = tmp_path / "configs"
     configs_dir.mkdir()
     settings = open(
-        os.path.join(os.path.dirname(__file__), "los/configs_1z/network_los.yaml")
+        os.path.join(os.path.dirname(__file__), f"los/{configs}/network_los.yaml")
     ).read()
     settings += "\nskim_dict_factory: MemMapSkimFactory\n"
     settings += f"memmap_skim_access: {memmap_skim_access}\n"
@@ -168,7 +176,7 @@ def test_one_zone_memmap_skims(tmp_path, memmap_skim_access):
         working_dir=os.path.dirname(__file__),
         configs_dir=(
             configs_dir,
-            os.path.join(os.path.dirname(__file__), "los/configs_1z"),
+            os.path.join(os.path.dirname(__file__), f"los/{configs}"),
         ),
         output_dir=tmp_path,
         cache_dir=tmp_path / "cache",
@@ -177,13 +185,32 @@ def test_one_zone_memmap_skims(tmp_path, memmap_skim_access):
     memmapped = los.Network_LOS(state.load_settings())
     memmapped.load_data()
 
+    if memmap_skim_access == "flipped":
+        # the flipped files are built from the OMX files; skims in parquet
+        # files go through the skim cache file
+        cache_file = tmp_path / "cache" / "cached_taz.mmap"
+        assert cache_file.exists() == (configs == "configs_1z_parquet")
+        flipped_files = sorted((tmp_path / "cache" / "flipped_taz").iterdir())
+        assert flipped_files
+        # once they're built, they're used as they are
+        if cache_file.exists():
+            os.remove(cache_file)
+        memmapped = los.Network_LOS(state.load_settings())
+        memmapped.load_data()
+        assert sorted((tmp_path / "cache" / "flipped_taz").iterdir()) == flipped_files
+        assert not cache_file.exists()
+
     expected = in_memory.get_default_skim_dict()
     skim_dict = memmapped.get_default_skim_dict()
+    skim_data = skim_dict.skim_data
+    if memmap_skim_access == "flipped":
+        skim_data = skim_data._skim_data
     expected_class = {
         "map_once": "SkimData",
         "jit": "JitMemMapSkimData",
+        "flipped": "FlippedSkims",
     }[memmap_skim_access]
-    assert type(skim_dict.skim_data).__name__ == expected_class
+    assert type(skim_data).__name__ == expected_class
 
     zones = expected.zone_ids
     orig = np.repeat(zones, len(zones))

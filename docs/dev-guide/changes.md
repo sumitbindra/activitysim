@@ -13,6 +13,17 @@ This section describes changes that are implemented in current development
 branch (i.e., the main branch on GitHub), but not yet released in a stable version
 of ActivitySim.
 
+### Memory-Mapped Skims by Time Period and Zone Pair
+
+For skims bigger than the memory available, `memmap_skim_access` in
+`network_los.yaml` has a new value, `flipped`, for the `MemMapSkimFactory`.
+The skims are copied from their OMX files, the first time, into a file for
+each time period that holds all of that period's skims side by side for each
+origin and destination, so the many skims a step looks up for a zone pair are
+read from disk together. Results are the same. The files are in the cache
+directory's `flipped_<skim tag>` folder and take as much disk as the skim
+cache file, which isn't made.
+
 ### Memory-Mapped Skims Mapped Once
 
 With `skim_dict_factory: MemMapSkimFactory`, the skim cache file is now mapped
