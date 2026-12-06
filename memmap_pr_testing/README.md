@@ -27,7 +27,7 @@ the commit messages the pull requests need.
   `black --check` (22.12.0), and pytest of `activitysim.core`,
   `activitysim.abm.models`, `activitysim.abm.test`, `activitysim.cli`,
   `activitysim.examples.test` and the four tests under `test/`.
-  All passed: core 281 (and its 9 expected failures), abm.models 96,
+  All passed: core 283 (and its 9 expected failures), abm.models 96,
   abm.test 78, cli 25, and the 8 under `test/`. On `memmap-map-once` alone
   too: black, core 278, abm.models 96, abm.test, cli and `test/`.
   `activitysim.examples.test`'s two tests download an example from another
@@ -39,12 +39,19 @@ the commit messages the pull requests need.
   (two zones), MTC in two processes, and SANDAG's example data (two zones).
   These ran on the same code before it was committed: the six files the
   branches change are byte-identical to it.
+- **The flipped files built from the OMX files** (pull request 2 no longer
+  needs the skim cache file): on full MTC, each of the six is byte for byte
+  the file built from the skim cache file; full MTC (10,000 households,
+  the files built during the run), ARC, SEMCOG and MTC in two processes
+  identical to skims in memory, with no skim cache file made.
 - **The two scripts below**, against the branches as pushed, on Linux:
   `windows_check.py`, every run identical to skims in memory;
-  `sandag_laptop.py` up to the full-scale runs, on SANDAG's example data
-  (`flipped` identical to skims in memory, the skim files built). The
-  script's full-scale runs and comparisons were tried before, on the same
-  code and the example data.
+  `sandag_laptop.py` with SANDAG's example data in place of the full-scale
+  data (100 households) and its drive reported short: the flipped files
+  built from the OMX files, the `flipped` run, the flipped files deleted for
+  room, the skim cache file built, the `map_once` run, and the two runs
+  identical. Its small stage (skims in memory against `flipped`, identical)
+  was tried before the change to build from the OMX files.
 - Not yet: Windows, and SANDAG at full scale. Both need the laptop.
 
 ## To open the pull requests
@@ -90,13 +97,15 @@ committed, in a work folder; your checkout isn't changed.
 - `sandag_laptop.py` tests `memmap-flipped` with SANDAG's example and
   full-scale data (`C:/sandag_full/sandag-abm3-example` and
   `C:/sandag_full/data-full`; or `--example-dir` and `--data`). It works in
-  `C:/sandag_full/asim1_pr` (`--work`) and needs about 355 GB free there:
-  1.x's skim cache file and the flipped files, 172 GB each. It checks first
-  and stops if the drive is short. Its stages: the example data with skims
-  in memory and `flipped` (about an hour), building the full-scale skim
-  files (an hour or two), then the whole model with `flipped`, `map_once`
-  and `jit`, each stopped after 8 hours or if memory runs short. Ctrl+C
-  stops it; the same command goes on from where it stopped. It writes
-  `report.md` in the work folder after each stage.
+  `C:/sandag_full/asim1_pr` (`--work`) and needs about 185 GB free there:
+  one copy of the skims (172 GB) at a time, and room for the runs. It
+  checks first and stops if the drive is short. Its stages: the example
+  data with skims in memory and `flipped` (about an hour); then the whole
+  model with `flipped`, `map_once` and `jit`, each stopped after 8 hours or
+  if memory runs short. Before the `flipped` run it builds the flipped files
+  from the OMX files; before `map_once`, it deletes them if the drive is
+  short and builds 1.x's skim cache file (each an hour or so). Ctrl+C stops
+  it; the same command goes on from where it stopped. It writes `report.md`
+  in the work folder after each stage.
 
 Paste both reports back to Claude to fill in the pull requests' lines.
