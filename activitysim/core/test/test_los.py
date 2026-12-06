@@ -147,6 +147,59 @@ def test_one_zone_parquet_multi_file():
     )
 
 
+@pytest.mark.parametrize("memmap_skim_access", ["map_once", "jit"])
+def test_one_zone_memmap_skims(tmp_path, memmap_skim_access):
+    # the MemMapSkimFactory reads the same values from its cache file as the
+    # NumpyArraySkimFactory holds in memory, for lookups of one skim (2-D) and
+    # of a skim by each row's time period (3-D)
+    in_memory = los.Network_LOS(add_canonical_dirs("configs_1z").load_settings())
+    in_memory.load_data()
+
+    configs_dir = tmp_path / "configs"
+    configs_dir.mkdir()
+    settings = open(
+        os.path.join(os.path.dirname(__file__), "los/configs_1z/network_los.yaml")
+    ).read()
+    settings += "\nskim_dict_factory: MemMapSkimFactory\n"
+    settings += f"memmap_skim_access: {memmap_skim_access}\n"
+    (configs_dir / "network_los.yaml").write_text(settings)
+    state = workflow.State()
+    state.initialize_filesystem(
+        working_dir=os.path.dirname(__file__),
+        configs_dir=(
+            configs_dir,
+            os.path.join(os.path.dirname(__file__), "los/configs_1z"),
+        ),
+        output_dir=tmp_path,
+        cache_dir=tmp_path / "cache",
+        data_dir=(os.path.join(os.path.dirname(__file__), "los/data"),),
+    )
+    memmapped = los.Network_LOS(state.load_settings())
+    memmapped.load_data()
+
+    expected = in_memory.get_default_skim_dict()
+    skim_dict = memmapped.get_default_skim_dict()
+    expected_class = {
+        "map_once": "SkimData",
+        "jit": "JitMemMapSkimData",
+    }[memmap_skim_access]
+    assert type(skim_dict.skim_data).__name__ == expected_class
+
+    zones = expected.zone_ids
+    orig = np.repeat(zones, len(zones))
+    dest = np.tile(zones, len(zones))
+    for key in expected.skim_info.block_offsets:
+        npt.assert_array_equal(
+            skim_dict.lookup(orig, dest, key), expected.lookup(orig, dest, key)
+        )
+    for key, offsets in expected.skim_dim3.items():
+        periods = np.resize(sorted(offsets), len(orig))  # the periods this skim has
+        npt.assert_array_equal(
+            skim_dict.lookup_3d(orig, dest, periods, key),
+            expected.lookup_3d(orig, dest, periods, key),
+        )
+
+
 def test_two_zone():
     state = add_canonical_dirs("configs_2z").load_settings()
 
