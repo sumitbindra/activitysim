@@ -1,8 +1,8 @@
 diff --git a/activitysim/core/configuration/network.py b/activitysim/core/configuration/network.py
-index f84080a..ea9c385 100644
+index f84080a..b143ae6 100644
 --- a/activitysim/core/configuration/network.py
 +++ b/activitysim/core/configuration/network.py
-@@ -283,6 +283,21 @@ class NetworkSettings(PydanticReadable, extra="forbid"):
+@@ -283,6 +283,22 @@ class NetworkSettings(PydanticReadable, extra="forbid"):
      The MemMapSkimFactory is strictly experimental.
      """
  
@@ -12,8 +12,9 @@ index f84080a..ea9c385 100644
 +    * ``map_once`` - map the file once for the run. Each lookup reads the
 +      pages it needs; they stay in the operating system's file cache, which
 +      processes reading the same file share and which is given back when
-+      memory is needed. Memory logs and Task Manager count these pages in the
-+      process's resident memory (RSS), though they hold no copy of the skims.
++      memory is needed. Memory logs (``mem.csv``'s ``rss``) and tools that
++      show a process's resident memory or working set count these pages as
++      the process's, though they are that shared cache, not its own copy.
 +    * ``jit`` - map the file again at every skim lookup and close it after.
 +      The resident memory reported stays lower, but every lookup pays for
 +      mapping the file again.
@@ -146,10 +147,10 @@ index 5089489..d286369 100644
      state = add_canonical_dirs("configs_2z").load_settings()
  
 diff --git a/docs/dev-guide/changes.md b/docs/dev-guide/changes.md
-index f21d57f..6696ddb 100644
+index f21d57f..da1043e 100644
 --- a/docs/dev-guide/changes.md
 +++ b/docs/dev-guide/changes.md
-@@ -13,6 +13,22 @@ This section describes changes that are implemented in current development
+@@ -13,6 +13,23 @@ This section describes changes that are implemented in current development
  branch (i.e., the main branch on GitHub), but not yet released in a stable version
  of ActivitySim.
  
@@ -162,8 +163,9 @@ index f21d57f..6696ddb 100644
 +`map_once` (the new default) and `jit` (the previous behavior). Models using
 +the default `NumpyArraySkimFactory`, or sharrow, are not affected.
 +
-+With `map_once`, memory logs (`mem.csv`) and Task Manager count the skim pages
-+a run has read in its resident memory, up to the size of the skims it uses.
++With `map_once`, memory logs (`mem.csv`'s `rss`) and tools that show a
++process's resident memory or working set count the skim pages a run has read
++as the process's, up to the size of the skims it uses.
 +These pages are the operating system's file cache, not a copy of the skims:
 +processes reading the same file share them, and the operating system gives
 +them back when memory is needed. Set `memmap_skim_access: jit` for the
