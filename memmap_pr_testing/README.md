@@ -1,0 +1,102 @@
+# Two pull requests to ActivitySim: memory-mapped skims
+
+Two changes to ActivitySim 1.x's `MemMapSkimFactory`, ready to open as pull
+requests from this fork, and the checks still to run on the 32 GB Windows
+laptop. This branch is only for those: delete it once the pull requests are
+open and the laptop's results are in them.
+
+| Branch | Pull request | Its commits on `main` |
+|---|---|---|
+| `memmap-map-once` | 1: map the skim cache file once (`memmap_skim_access: map_once`, the new default, or `jit`, the old behavior) | one |
+| `memmap-flipped` | 2: files by time period and zone pair (`memmap_skim_access: flipped`), for skims bigger than memory | pull request 1's, then its own |
+
+Both start from this fork's `main` at `e945c4c`, ActivitySim's `main` as of
+4 December 2026. The commits are yours (your GitHub no-reply address), with
+the commit messages the pull requests need.
+
+| File | What it is |
+|---|---|
+| `PULL_REQUEST_1.md`, `PULL_REQUEST_2.md` | each pull request's title and description, to paste on GitHub |
+| `windows_check.py` | pull request 1 on this computer: 1.x's skim tests, and the MTC and SEMCOG examples against skims in memory (20 to 40 minutes) |
+| `sandag_laptop.py` | both pull requests on SANDAG's full-scale model (a day or more) |
+
+## How they were checked
+
+- **ActivitySim's own CI**, run as its workflow does, with its locked
+  environment (`uv sync --locked`, Python 3.12) on `memmap-flipped`:
+  `black --check` (22.12.0), and pytest of `activitysim.core`,
+  `activitysim.abm.models`, `activitysim.abm.test`, `activitysim.cli`,
+  `activitysim.examples.test` and the four tests under `test/`.
+  All passed: core 281 (and its 9 expected failures), abm.models 96,
+  abm.test 78, cli 25, and the 8 under `test/`. On `memmap-map-once` alone
+  too: black, core 278, abm.models 96, abm.test, cli and `test/`.
+  `activitysim.examples.test`'s two tests download an example from another
+  GitHub repository, which this machine's network refused (403); they don't
+  reach the change. GitHub runs them when the pull requests are opened.
+- **Whole models**, each compared table by table and column by column with
+  the same model run with skims in memory: all identical. Full-scale MTC
+  (10,000 households, with memory to spare and limited to 4 GB), ARC, SEMCOG
+  (two zones), MTC in two processes, and SANDAG's example data (two zones).
+  These ran on the same code before it was committed: the six files the
+  branches change are byte-identical to it.
+- **The two scripts below**, against the branches as pushed, on Linux:
+  `windows_check.py`, every run identical to skims in memory;
+  `sandag_laptop.py` up to the full-scale runs, on SANDAG's example data
+  (`flipped` identical to skims in memory, the skim files built). The
+  script's full-scale runs and comparisons were tried before, on the same
+  code and the example data.
+- Not yet: Windows, and SANDAG at full scale. Both need the laptop.
+
+## To open the pull requests
+
+1. On GitHub, open the fork and press **Sync fork** if it says it's behind
+   ActivitySim's `main`. If it was behind, ask Claude to move the two
+   branches onto the new `main` and check them again first.
+2. Pull request 1: open
+   <https://github.com/ActivitySim/activitysim/compare/main...sumitbindra:activitysim:memmap-map-once>,
+   and paste the title and description from `PULL_REQUEST_1.md`.
+3. Pull request 2: open
+   <https://github.com/ActivitySim/activitysim/compare/main...sumitbindra:activitysim:memmap-flipped>,
+   and paste from `PULL_REQUEST_2.md`, with `#PR1` (twice) replaced by pull
+   request 1's number. Until pull request 1 is merged, GitHub shows both
+   commits in it; its description says so.
+
+The descriptions have two lines that wait on the laptop: Windows ("not
+tested yet") and, in pull request 2, SANDAG at full scale ("to come"). Open
+them now and add the laptop's results as a comment later, or wait for them.
+
+## On the laptop
+
+From the repository root, on this branch, in the environment with
+ActivitySim 1.x's requirements:
+
+```bash
+git fetch origin memmap-pr-testing && git checkout memmap-pr-testing
+```
+
+```bash
+python memmap_pr_testing/windows_check.py
+```
+
+```bash
+python memmap_pr_testing/sandag_laptop.py
+```
+
+Each fetches its pull request's branch from `origin` and runs it exactly as
+committed, in a work folder; your checkout isn't changed.
+
+- `windows_check.py` tests `memmap-map-once` (`--branch` for another) and
+  writes `asim_core/work/pr_memmap_map_once/report.md`.
+- `sandag_laptop.py` tests `memmap-flipped` with SANDAG's example and
+  full-scale data (`C:/sandag_full/sandag-abm3-example` and
+  `C:/sandag_full/data-full`; or `--example-dir` and `--data`). It works in
+  `C:/sandag_full/asim1_pr` (`--work`) and needs about 355 GB free there:
+  1.x's skim cache file and the flipped files, 172 GB each. It checks first
+  and stops if the drive is short. Its stages: the example data with skims
+  in memory and `flipped` (about an hour), building the full-scale skim
+  files (an hour or two), then the whole model with `flipped`, `map_once`
+  and `jit`, each stopped after 8 hours or if memory runs short. Ctrl+C
+  stops it; the same command goes on from where it stopped. It writes
+  `report.md` in the work folder after each stage.
+
+Paste both reports back to Claude to fill in the pull requests' lines.
