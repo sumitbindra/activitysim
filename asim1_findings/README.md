@@ -1318,15 +1318,15 @@ MTC only).
    with its description and a test: about 10 lines of code. Drafted, with
    its description and checks, in `pull_requests/memmap_map_once/` (full
    MTC: 278 s mapped once against 319 s as shipped, results identical).
-2. *Flipped files*: in `activitysim/core/skim_dict_factory.py` (or a
-   module beside it), a class in place of `JitMemMapSkimData` that writes
-   the files from the cache file and looks up as 1.x indexes its skims,
-   the page prefetch for Linux and Windows, and a setting to choose it:
-   about 190 lines of code (the prototype's 128 and the 74 of
-   `asim_core.skim_flipped` it uses, less the probe's own wiring). Tests
-   against the cache file (lookups by one period and by each row's, a
-   position below zero, one past the end) and the user guide's page on
-   skims.
+2. *Flipped files*: a new module, `activitysim/core/flipped_skims.py`, that
+   writes the files from the cache file, looks up as 1.x indexes its skims
+   and asks for each batch's pages at once (Linux and Windows), and a third
+   value, `flipped`, for pull request 1's setting: about 210 lines of code.
+   Tests against the cache file (lookups by one period and by each row's, a
+   position below zero, one past the end). Drafted, with its description
+   and checks, in `pull_requests/memmap_flipped/`, with a script for
+   SANDAG's full-scale model on the 32 GB laptop
+   (`pull_requests/memmap_flipped/sandag_laptop.py`).
 
 ```bash
 bash probes/skim_layout/asim1/run_flipped.sh /tmp/asim1_flipped
