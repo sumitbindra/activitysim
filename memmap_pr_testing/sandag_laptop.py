@@ -13,21 +13,23 @@ Stages, each written to ``report.md`` in the work folder as it ends (paste it
 back). A stage already done is skipped when the script is run again;
 ``--again`` redoes them:
 
-1. **check**: memory, disk, the skims' size, what disk the next stages need.
-   Stops here if the work folder's drive is short.
+1. **check**: memory, disk, the skims' size, what disk the next stages need
+   (one copy of the skims, 172 GB, and 10 GB for the runs). Stops here if the
+   work folder's drive is short.
 2. **code**: the branch fetched and written out; 1.x's skim tests on it.
 3. **small**: SANDAG's example data (385 TAZs, 1 GB of skims), 2,000
    households: skims in memory against ``flipped``, compared table by table.
    About 25 minutes a run on 4 CPUs.
-4. **skims**: the full-scale skims as 1.x reads them, built once: 1.x's skim
-   cache file from the OMX files (172 GB), then the flipped files from it
-   (another 172 GB).
-5. **runs**: the whole model, one process, ``--households`` (10,000), with
-   each of ``--runs`` (flipped, map_once, jit), one after another. A run is
-   stopped after ``--max-hours`` (8), or if the room left for the processes'
-   own memory falls below ``--min-room-gb`` (1.5 GB). Skims in memory can't
-   run here: 1.x would need 172 GB for them.
-6. **compare**: the finished runs, table by table.
+4. **runs**: the whole model, one process, ``--households`` (10,000), with
+   each of ``--runs`` (flipped, map_once, jit), one after another. Before a
+   run, the skim files it reads are built from the OMX files, once and timed:
+   the flipped files for ``flipped`` (172 GB), 1.x's skim cache file for
+   ``map_once`` and ``jit`` (172 GB). If the drive can't hold both, the other
+   one is deleted first (they can be built again). A run is stopped after
+   ``--max-hours`` (8), or if the room left for the processes' own memory
+   falls below ``--min-room-gb`` (1.5 GB). Skims in memory can't run here:
+   1.x would need 172 GB for them.
+5. **compare**: the finished runs, table by table.
 
 Settings changed from SANDAG's for every run: shadow pricing off, the sample
 size, ``memory_profile`` off (the runs are profiled here), and 1.x's chunking
@@ -80,6 +82,8 @@ CHUNKED = ["disaggregate_accessibility", "workplace_location", "school_location"
            "external_school_location", "external_non_mandatory_destination", "external_joint_tour_destination",
            "trip_destination"]
 FULL_RUNS = ["flipped", "map_once", "jit"]
+SKIM_FILES = {"flipped": "flipped", "map_once": "cache", "jit": "cache"}  # what each run reads
+SKIM_NAMES = {"flipped": "flipped files", "cache": "skim cache file"}
 TESTS = ["activitysim/core/test/test_los.py", "activitysim/core/test/test_skim.py",
          "activitysim/core/test/test_flipped_skims.py"]
 
@@ -375,14 +379,15 @@ def write_report(work: Path, state: dict, args, steps: list[str]) -> None:
                 ws = max((num(x, "peak_mb") or 0 for x in rows), default=0)
                 lines.append(f"| {label} | {r['rc']} | {r['secs']:.0f} s | {own:,.0f} | {ws:,.0f} |")
         lines += ["", f"flipped against in memory: {small.get('compare', '(not compared)')}", ""]
-    sk = state.get("skims")
+    sk = {k: v for k, v in state.get("skims", {}).items() if k in SKIM_NAMES}
     if sk:
-        lines += ["## Full-scale skims, built once", "",
-                  f"- 1.x's skim cache file: {sk.get('cache_secs', 0) / 60:.1f} min, {sk.get('cache_gb', 0):.0f} GB "
-                  f"(exit {sk.get('cache_rc')})",
-                  f"- flipped files from it: {sk.get('flipped_secs', 0) / 60:.1f} min, {sk.get('flipped_gb', 0):.0f} GB, "
-                  f"{sk.get('flipped_files', 0)} files (exit {sk.get('flipped_rc')})",
-                  f"- lowest room for own memory while building: {sk.get('lowest_room_gb', 0):.1f} GB", ""]
+        lines += ["## Full-scale skims, built from the OMX files", ""]
+        for kind, s in sk.items():
+            files = f", {s.get('files', 0)} files" if kind == "flipped" else ""
+            gone = "; deleted after its runs, for room" if s.get("deleted") else ""
+            lines.append(f"- {SKIM_NAMES[kind]}: {s['secs'] / 60:.1f} min, {s.get('gb', 0):.0f} GB{files} "
+                         f"(exit {s['rc']}); room for own memory, lowest, {s['lowest_room_gb']:.1f} GB{gone}")
+        lines += [""]
     runs = state.get("runs", {})
     if runs:
         lines += ["## Whole model, full scale", "",
@@ -422,7 +427,7 @@ def main(argv=None) -> int:
                    help="clone of ActivitySim/sandag-abm3-example (configs/common, configs/resident, data, extensions)")
     p.add_argument("--data", default="C:/sandag_full/data-full", help="the full-scale data folder")
     p.add_argument("--work", default=None,
-                   help="for 1.x's code, the skim files (about 345 GB) and the runs (default: next to --data, "
+                   help="for 1.x's code, the skim files (about 185 GB) and the runs (default: next to --data, "
                         "asim1_pr); a local SSD")
     p.add_argument("--households", type=int, default=10000)
     p.add_argument("--runs", nargs="+", default=FULL_RUNS, choices=FULL_RUNS + ["in_memory"],
@@ -433,7 +438,7 @@ def main(argv=None) -> int:
     p.add_argument("--explicit-chunk", type=int, default=2000)
     p.add_argument("--accessibility-chunk", type=int, default=100)
     p.add_argument("--small-households", type=int, default=2000)
-    p.add_argument("--stages", nargs="+", default=["check", "code", "small", "skims", "runs", "compare"])
+    p.add_argument("--stages", nargs="+", default=["check", "code", "small", "runs", "compare"])
     p.add_argument("--again", action="store_true", help="redo stages and runs already done")
     p.add_argument("--force", action="store_true", help="go on even if the disk check finds too little room")
     args = p.parse_args(argv)
@@ -459,6 +464,20 @@ def main(argv=None) -> int:
     def interrupted(results) -> bool:
         return any((r or {}).get("stopped") == "stopped: interrupted" for r in results)
 
+    def skims_path(kind) -> Path:
+        return cache / ("flipped_taz" if kind == "flipped" else "cached_taz.mmap")
+
+    def skims_gb_on_disk(kind) -> float:
+        path = skims_path(kind)
+        return folder_gb(path) if path.is_dir() else path.stat().st_size / GB if path.exists() else 0.0
+
+    def remove_skims(kind) -> None:
+        path = skims_path(kind)
+        if path.is_dir():
+            shutil.rmtree(path)
+        elif path.exists():
+            path.unlink()
+
     for need in (example / "configs" / "resident" / "settings.yaml", data):
         if not need.exists():
             print(f"not found: {need}")
@@ -467,15 +486,10 @@ def main(argv=None) -> int:
     if wanted("check"):
         print("== check", flush=True)
         skims_gb, n, zones = omx_size(example, data)
-        flipped = cache / "flipped_taz"
-        need = 0.0
-        if skims_gb is not None:
-            if not (cache / "cached_taz.mmap").exists():
-                need += skims_gb
-            if not (flipped.exists() and any(flipped.glob("*.npy"))):
-                need += skims_gb
-        need += 10  # the runs' outputs and saved steps
-        free = free_gb(work)
+        # one copy of the skims at a time, and the runs' outputs and saved steps; skim files there already
+        # can be deleted for room
+        need = (skims_gb or 0) + 10
+        free = free_gb(work) + skims_gb_on_disk("flipped") + skims_gb_on_disk("cache")
         state["check"] = {"platform": platform.platform(), "python": platform.python_version(),
                           "cpus": os.cpu_count(), "memory_gb": psutil.virtual_memory().total / GB,
                           "free_gb": free, "needed_gb": need, "skims_gb": skims_gb or 0, "matrices": n,
@@ -487,7 +501,8 @@ def main(argv=None) -> int:
                                        "space there, or give --work on another local drive, and run again.")
         state["check"]["ok"] = "short" not in state["check"]
         save()
-        print(f"   {free:.0f} GB free, {need:.0f} GB needed; skims {skims_gb or 0:.0f} GB", flush=True)
+        print(f"   {free:.0f} GB free (with skim files there already), {need:.0f} GB needed; skims "
+              f"{skims_gb or 0:.0f} GB", flush=True)
         if state["check"].get("short") and not args.force:
             print("   " + state["check"]["short"])
             return 3
@@ -552,35 +567,39 @@ def main(argv=None) -> int:
         save()
         print(f"   {small['compare']}", flush=True)
 
-    if wanted("skims"):
-        print("== skims: 1.x's skim cache file, then the flipped files", flush=True)
+    def prepare(kind) -> dict:
+        """The skim files a run reads, built from the OMX files and timed, unless built before. The other kind
+        is deleted first if the drive can't hold both."""
+        sk = state.setdefault("skims", {})
+        if sk.get(kind, {}).get("ok") and skims_path(kind).exists():
+            return sk[kind]
+        remove_skims(kind)  # a build stopped part way (1.x's skim cache file would look whole)
+        other = "cache" if kind == "flipped" else "flipped"
+        skims_gb = state.get("check", {}).get("skims_gb", 0)
+        if skims_path(other).exists() and free_gb(work) < skims_gb + 10:
+            print(f"   the {SKIM_NAMES[other]} deleted for room ({free_gb(work):.0f} GB free)", flush=True)
+            remove_skims(other)
+            if other in sk:
+                sk[other].update(ok=False, deleted=True)
+        print(f"== the {SKIM_NAMES[kind]}, built from the OMX files", flush=True)
         script = work / "prepare_skims.py"
         script.write_text(PREPARE, encoding="utf-8")
-        sk = {}
-        lowest = []
-        for what, access in (("cache", "map_once"), ("flipped", "flipped")):
-            cfg = overlay(work / "overlays" / f"prepare_{access}", cache, access, args.explicit_chunk,
-                          args.accessibility_chunk)
-            res = run_watched([script, example, data, cfg, cache, work / f"prepare_{access}"],
-                              work / f"prepare_{what}.log", env, 24, args.min_room_gb)
-            sk[f"{what}_rc"], sk[f"{what}_secs"] = res["rc"], res["secs"]
-            lowest.append(res["lowest_room_gb"])
-            print(f"   {what}: exit {res['rc']}, {res['secs'] / 60:.1f} min", flush=True)
-            if interrupted([res]):
-                return 130
-            if res["rc"]:
-                sk[f"{what}_tail"] = tail(work / f"prepare_{what}.log")
-                break
-        sk["cache_gb"] = (cache / "cached_taz.mmap").stat().st_size / GB if (cache / "cached_taz.mmap").exists() else 0
-        sk["flipped_gb"] = folder_gb(cache / "flipped_taz")
-        sk["flipped_files"] = len(list((cache / "flipped_taz").glob("*.npy"))) if (cache / "flipped_taz").exists() else 0
-        sk["lowest_room_gb"] = min(lowest)
-        sk["ok"] = not (sk.get("cache_rc") or sk.get("flipped_rc"))
-        state["skims"] = sk
+        access = "flipped" if kind == "flipped" else "map_once"
+        cfg = overlay(work / "overlays" / f"prepare_{kind}", cache, access, args.explicit_chunk,
+                      args.accessibility_chunk)
+        res = run_watched([script, example, data, cfg, cache, work / f"prepare_{kind}"],
+                          work / f"prepare_{kind}.log", env, 24, args.min_room_gb)
+        sk[kind] = {"rc": res["rc"], "secs": res["secs"], "lowest_room_gb": res["lowest_room_gb"],
+                    "gb": skims_gb_on_disk(kind), "stopped": res["stopped"],
+                    "ok": res["rc"] == 0 and not res["stopped"]}
+        if kind == "flipped" and skims_path(kind).exists():
+            sk[kind]["files"] = len(list(skims_path(kind).glob("*.npy")))
+        if not sk[kind]["ok"]:
+            sk[kind]["tail"] = tail(work / f"prepare_{kind}.log")
         save()
-        if sk.get("cache_rc") or sk.get("flipped_rc"):
-            print(tail(work / "prepare_cache.log" if sk.get("cache_rc") else work / "prepare_flipped.log"))
-            return 5
+        print(f"   exit {res['rc']}, {res['secs'] / 60:.1f} min{', ' + res['stopped'] if res['stopped'] else ''}",
+              flush=True)
+        return sk[kind]
 
     if "runs" in args.stages:
         runs = state.setdefault("runs", {})
@@ -589,6 +608,13 @@ def main(argv=None) -> int:
             if done and not args.again and not interrupted([done]):
                 print(f"== full_{label}: done before, kept", flush=True)
                 continue
+            if label != "in_memory":
+                built = prepare(SKIM_FILES[label])
+                if interrupted([built]):
+                    return 130
+                if not built["ok"]:
+                    print(built["tail"])
+                    return 5
             print(f"== full_{label}: {args.households:,} households, up to {args.max_hours:g} h", flush=True)
             cfg = overlay(work / "overlays" / f"full_{label}", cache, None if label == "in_memory" else label,
                           args.explicit_chunk, args.accessibility_chunk)

@@ -29,10 +29,11 @@ skim_dict_factory: MemMapSkimFactory
 memmap_skim_access: flipped
 ```
 
-- **The files.** The skims are copied, the first time, into a file for each
-  time period (and one for skims without a period). Each file holds, for
-  each origin and destination, all of that period's skims side by side. A
-  trip's values for a period are then in one place, read from disk together.
+- **The files.** The skims are copied from their OMX files, the first time,
+  into a file for each time period (and one for skims without a period).
+  Each file holds, for each origin and destination, all of that period's
+  skims side by side. A trip's values for a period are then in one place,
+  read from disk together. The skim cache file isn't made.
 - **Reading ahead.** A step looks up the same zone pairs in skim after skim.
   So the first lookup of a batch of zone pairs in a file asks the operating
   system for all those pairs' pages at once, and the drive reads them
@@ -90,10 +91,14 @@ file), on a 32 GB laptop: *to come.*
 
 ## What it costs
 
-- **Disk.** The flipped files take as much disk again as the skim cache
-  file. They are kept in the cache directory's `flipped_<skim tag>` folder.
-  Once they're built, the skim cache file isn't read.
-- **Building them.** Once, the first time: about a minute for MTC's 7.2 GB.
+- **Disk.** The flipped files take as much disk as the skim cache file,
+  which isn't made: they're built straight from the OMX files, a block of
+  origins at a time. They're kept in the cache directory's
+  `flipped_<skim tag>` folder. (Skims in parquet files still go through the
+  skim cache file.)
+- **Building them.** Once, the first time: 105 s for full MTC's 826 skims
+  (7.2 GB) from its 734 MB OMX file, where the skim cache file takes about
+  60 s. Memory while building: about 2 GB.
 - **Steps that read a few skims for every zone pair** are slower this way.
   `compute_accessibility` took 6.4 s instead of 2 s on full MTC, because
   each skim's values are now spread across the files.
@@ -104,19 +109,27 @@ file), on a 32 GB laptop: *to come.*
 ## Changes
 
 - `activitysim/core/flipped_skims.py` (new): the files' layout, how they're
-  built from the skim cache file, the lookups (indexed as the skim cache's
-  array is, with numpy's rules) and the read-ahead.
+  built (from the OMX files, a block of origins at a time in whole stored
+  chunks; from the skim cache file for skims in parquet files), the lookups
+  (indexed as the skim cache's array is, with numpy's rules) and the
+  read-ahead.
 - `activitysim/core/skim_dict_factory.py`: `get_skim_data` returns the
-  flipped skims when `memmap_skim_access: flipped`. The skim cache file is
-  built (from the OMX files) and read only if a flipped file has to be built.
+  flipped skims when `memmap_skim_access: flipped`. The OMX files are opened
+  only if a flipped file has to be built; the skim cache file is built and
+  read only then, and only for skims in parquet files.
 - `activitysim/core/configuration/network.py`: `flipped` added to
   `memmap_skim_access`, with its description.
 - `activitysim/core/test/test_flipped_skims.py` (new): lookups of one skim,
   of a skim for each row, with positions below zero and past the end,
-  against numpy's indexing of the same array; the files reused when built.
+  against numpy's indexing of the same array; the files reused when built;
+  files built from two OMX files (float64, in chunks of 3 origins, built in
+  blocks with a part block at the end) against the values the skim cache
+  file would hold.
 - `activitysim/core/test/test_los.py`: `test_one_zone_memmap_skims` also
-  for `flipped`, against `NumpyArraySkimFactory`'s values; it also deletes
-  the skim cache file and checks the flipped files are used as they are.
+  for `flipped`, from OMX and from parquet skims, against
+  `NumpyArraySkimFactory`'s values; it checks the skim cache file is made
+  only for the parquet skims, and that the flipped files are used as they
+  are once built.
 - `docs/dev-guide/changes.md`: an entry under Upcoming Changes.
 
 ## Testing
@@ -125,7 +138,7 @@ file), on a 32 GB laptop: *to come.*
   Python 3.12): `black --check`, and pytest of `activitysim.core`,
   `activitysim.abm.models`, `activitysim.abm.test`, `activitysim.cli` and
   the tests under `test/`: all passed.
-- `test_los.py`, `test_skim.py` and `test_flipped_skims.py`: 25 passed. The
+- `test_los.py`, `test_skim.py` and `test_flipped_skims.py`: 27 passed. The
   new tests fail if a lookup through the flipped files returns a wrong value.
 - Whole models with `flipped`, each compared table by table and column by
   column with the same model run with `NumpyArraySkimFactory`. All
@@ -133,7 +146,7 @@ file), on a 32 GB laptop: *to come.*
 
   | Example | Households | Runs |
   |---|---|---|
-  | full-scale MTC | 10,000 | with memory to spare, and limited to 4 GB |
+  | full-scale MTC | 10,000 | with memory to spare, and limited to 4 GB; with the files built from the OMX file during the run (74 s) |
   | `prototype_arc` | 2,000 | |
   | `production_semcog` (two zones) | 2,000 | |
   | `prototype_mtc` in two processes (`configs_mp`) | all | |
@@ -149,9 +162,13 @@ file), on a 32 GB laptop: *to come.*
 - **The read-ahead** knows a batch of zone pairs by a short fingerprint of
   them, and remembers the last 16 batches for each file. A mistaken match
   only leaves the pages to be read as they're touched.
-- **When the skims change**, the flipped files have to be deleted with the
-  skim cache file, as the skim cache file has to be today: neither is checked
-  against the OMX files. Each file's name holds a fingerprint of the skims it
+- **The values** are read from the OMX files as the skim cache file reads
+  them (`omx_file[key]`, assigned to the skims' dtype). On full MTC, each of
+  the six files built from the OMX file is byte for byte the same as the
+  file built from the skim cache file.
+- **When the skims change**, the flipped files have to be deleted, as the
+  skim cache file has to be today: neither is checked against the OMX
+  files. Each file's name holds a fingerprint of the skims it
   holds, so a model with other skims builds files of its own.
 - **Several processes.** Each maps the files. If two processes build the same
   file at once, each writes it under its own temporary name and one is kept.
