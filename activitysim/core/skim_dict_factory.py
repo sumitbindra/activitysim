@@ -13,7 +13,7 @@ from collections import defaultdict
 import numpy as np
 import openmatrix as omx
 
-from activitysim.core import skim_dictionary, util
+from activitysim.core import flipped_skims, skim_dictionary, util
 from activitysim.core.exceptions import TableTypeError
 from activitysim.core.skim_parquet import ParquetSkimFile, is_parquet_file
 
@@ -706,6 +706,10 @@ class MemMapSkimFactory(AbstractSkimFactory):
     * ``jit``: since opening a memmap is fast, open the memmap, read the data on demand and
       immediately close it (``JitMemMapSkimData``). The reported resident memory stays lower,
       but every lookup pays for mapping the file again.
+    * ``flipped``: the skims in files by time period, each holding all of a period's skims
+      side by side for each zone pair, built from the cache file the first time and mapped
+      once (``flipped_skims.FlippedSkims``). For skims bigger than the memory available: a
+      lookup's values for a zone pair are read from disk together.
 
     """
 
@@ -733,10 +737,33 @@ class MemMapSkimFactory(AbstractSkimFactory):
         )
 
         skim_cache_path = self._memmap_skim_data_path(skim_tag)
+        access = self.network_los.setting("memmap_skim_access", "map_once")
+
+        if access == "flipped":
+            if not skim_dictionary.ROW_MAJOR_LAYOUT:
+                raise RuntimeError("memmap_skim_access: flipped needs ROW_MAJOR_LAYOUT")
+
+            # the flipped files not built yet are built from the OMX files; skims in
+            # parquet files go through the skim cache file
+            def open_source():
+                if not any(map(is_parquet_file, skim_info.omx_file_paths)):
+                    return flipped_skims.OmxRows(skim_info)
+                if not os.path.isfile(skim_cache_path):
+                    self.copy_omx_to_mmap_file(skim_info)
+                cache = self._open_existing_readonly_memmap_skim_cache(skim_info)
+                if cache is None:
+                    raise RuntimeError(f"cannot read skim cache {skim_cache_path}")
+                return flipped_skims.CacheRows(cache)
+
+            folder = os.path.join(
+                self.network_los.state.filesystem.get_cache_dir(), f"flipped_{skim_tag}"
+            )
+            return SkimData(flipped_skims.FlippedSkims(skim_info, folder, open_source))
+
         if not os.path.isfile(skim_cache_path):
             self.copy_omx_to_mmap_file(skim_info)
 
-        if self.network_los.setting("memmap_skim_access", "map_once") == "jit":
+        if access == "jit":
             skim_data = JitMemMapSkimData(skim_cache_path, skim_info)
         else:
             # mapped once for the run: the pages read are the operating system's file cache
