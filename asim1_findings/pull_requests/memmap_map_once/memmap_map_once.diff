@@ -84,10 +84,10 @@ index 97aa396..3a50a8d 100644
  
          logger.info(
 diff --git a/activitysim/core/test/test_los.py b/activitysim/core/test/test_los.py
-index 5089489..d286369 100644
+index 5089489..28b8b68 100644
 --- a/activitysim/core/test/test_los.py
 +++ b/activitysim/core/test/test_los.py
-@@ -147,6 +147,58 @@ def test_one_zone_parquet_multi_file():
+@@ -147,6 +147,59 @@ def test_one_zone_parquet_multi_file():
      )
  
  
@@ -123,10 +123,11 @@ index 5089489..d286369 100644
 +
 +    expected = in_memory.get_default_skim_dict()
 +    skim_dict = memmapped.get_default_skim_dict()
-+    assert type(skim_dict.skim_data).__name__ == {
++    expected_class = {
 +        "map_once": "SkimData",
 +        "jit": "JitMemMapSkimData",
 +    }[memmap_skim_access]
++    assert type(skim_dict.skim_data).__name__ == expected_class
 +
 +    zones = expected.zone_ids
 +    orig = np.repeat(zones, len(zones))
