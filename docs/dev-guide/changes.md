@@ -13,6 +13,23 @@ This section describes changes that are implemented in current development
 branch (i.e., the main branch on GitHub), but not yet released in a stable version
 of ActivitySim.
 
+### Memory-Mapped Skims Mapped Once
+
+With `skim_dict_factory: MemMapSkimFactory`, the skim cache file is now mapped
+once for the run, instead of again at every skim lookup, which made every
+lookup pay for mapping the file. Results are the same, and runs are faster. A
+new `network_los.yaml` setting, `memmap_skim_access`, chooses between
+`map_once` (the new default) and `jit` (the previous behavior). Models using
+the default `NumpyArraySkimFactory`, or sharrow, are not affected.
+
+With `map_once`, memory logs (`mem.csv`'s `rss`) and tools that show a
+process's resident memory or working set count the skim pages a run has read
+as the process's, up to the size of the skims it uses.
+These pages are the operating system's file cache, not a copy of the skims:
+processes reading the same file share them, and the operating system gives
+them back when memory is needed. Set `memmap_skim_access: jit` for the
+previous behavior.
+
 ### Skip Failed Choices Fixes
 
 This release fixes several failures in model runs with `skip_failed_choices`

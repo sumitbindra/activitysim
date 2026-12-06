@@ -283,6 +283,22 @@ class NetworkSettings(PydanticReadable, extra="forbid"):
     The MemMapSkimFactory is strictly experimental.
     """
 
+    memmap_skim_access: Literal["map_once", "jit"] = "map_once"
+    """How the MemMapSkimFactory reads its skim cache file.
+
+    * ``map_once`` - map the file once for the run. Each lookup reads the
+      pages it needs; they stay in the operating system's file cache, which
+      processes reading the same file share and which is given back when
+      memory is needed. Memory logs (``mem.csv``'s ``rss``) and tools that
+      show a process's resident memory or working set count these pages as
+      the process's, though they are that shared cache, not its own copy.
+    * ``jit`` - map the file again at every skim lookup and close it after.
+      The resident memory reported stays lower, but every lookup pays for
+      mapping the file again.
+
+    Results are the same either way. Not used by the NumpyArraySkimFactory.
+    """
+
     source_file_paths: list[Path] = None
     """
     A list of source files from which these settings were loaded.
