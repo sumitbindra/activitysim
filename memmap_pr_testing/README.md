@@ -52,7 +52,11 @@ the commit messages the pull requests need.
   room, the skim cache file built, the `map_once` run, and the two runs
   identical. Its small stage (skims in memory against `flipped`, identical)
   was tried before the change to build from the OMX files.
-- Not yet: Windows, and SANDAG at full scale. Both need the laptop.
+- **On the Windows laptop** (`windows_check.py`, pull request 1): the skim
+  tests passed, and MTC (one and two processes) and SEMCOG with `map_once`
+  and `jit` were identical to `main` with skims in memory.
+- Not yet: SANDAG at full scale (`sandag_laptop.py`, both pull requests),
+  which is also pull request 2's Windows check.
 
 ## To open the pull requests
 
@@ -68,9 +72,10 @@ the commit messages the pull requests need.
    request 1's number. Until pull request 1 is merged, GitHub shows both
    commits in it; its description says so.
 
-The descriptions have two lines that wait on the laptop: Windows ("not
-tested yet") and, in pull request 2, SANDAG at full scale ("to come"). Open
-them now and add the laptop's results as a comment later, or wait for them.
+Pull request 1's description has its Windows results. Pull request 2's has
+two lines that wait on the laptop's SANDAG test: Windows ("not tested yet")
+and SANDAG at full scale ("to come"). Open it now and add the results as a
+comment later, or wait for them.
 
 ## On the laptop
 
