@@ -1,0 +1,17 @@
+Read memory-mapped skims by time period and zone pair (memmap_skim_access: flipped)
+
+The MemMapSkimFactory's skim cache file holds one skim after another, so the
+many skims a step looks up for the same zone pairs sit all over the file. When
+the file is bigger than the memory available, every lookup reads from disk
+again. The new memmap_skim_access value flipped copies the skims, once, into a
+file per time period that holds all of that period's skims side by side for
+each zone pair, mapped once; the first lookup of a batch of zone pairs in a
+file asks the operating system for all of those pairs' pages at once
+(madvise(MADV_WILLNEED); PrefetchVirtualMemory on Windows). Results are the
+same. On full-scale MTC with the process limited to 4 GB, the whole model ran
+in 315 s instead of 696 s, reading 11 GB from disk instead of 199 GB.
+
+The files take as much disk again as the skim cache file, in the cache
+directory's flipped_<skim tag> folder. Tests compare the lookups with the
+NumpyArraySkimFactory's and with numpy's indexing of the cache, and the change
+log has an entry.

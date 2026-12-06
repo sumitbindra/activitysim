@@ -1,0 +1,528 @@
+diff --git a/activitysim/core/configuration/network.py b/activitysim/core/configuration/network.py
+index b143ae6..3cb9b20 100644
+--- a/activitysim/core/configuration/network.py
++++ b/activitysim/core/configuration/network.py
+@@ -283,7 +283,7 @@ class NetworkSettings(PydanticReadable, extra="forbid"):
+     The MemMapSkimFactory is strictly experimental.
+     """
+ 
+-    memmap_skim_access: Literal["map_once", "jit"] = "map_once"
++    memmap_skim_access: Literal["map_once", "jit", "flipped"] = "map_once"
+     """How the MemMapSkimFactory reads its skim cache file.
+ 
+     * ``map_once`` - map the file once for the run. Each lookup reads the
+@@ -295,6 +295,16 @@ class NetworkSettings(PydanticReadable, extra="forbid"):
+     * ``jit`` - map the file again at every skim lookup and close it after.
+       The resident memory reported stays lower, but every lookup pays for
+       mapping the file again.
++    * ``flipped`` - for skims bigger than the memory available. The skims
++      are copied, the first time, into a file for each time period (and one
++      for skims without a period) that holds all of that period's skims
++      side by side for each origin and destination. A trip's values for a
++      period are then read from disk together, and each batch of zone pairs'
++      pages is asked of the operating system at once. The files take as much
++      disk again as the skim cache file, in the cache directory's
++      ``flipped_<skim tag>`` folder; once they're built, the skim cache file
++      isn't read. Steps that read a few skims for every zone pair, such as
++      accessibility, are slower this way.
+ 
+     Results are the same either way. Not used by the NumpyArraySkimFactory.
+     """
+diff --git a/activitysim/core/flipped_skims.py b/activitysim/core/flipped_skims.py
+new file mode 100644
+index 0000000..560b056
+--- /dev/null
++++ b/activitysim/core/flipped_skims.py
+@@ -0,0 +1,298 @@
++"""
++Memory-mapped skims in files by time period and zone pair, for the
++MemMapSkimFactory with ``memmap_skim_access: flipped`` in ``network_los.yaml``.
++
++The skim cache file holds one skim after another, each one origin row after
++another. A model step looks up many skims for the same zone pairs: a mode
++choice model reads hundreds for each trip. So a trip's values sit in as many
++places in the file, one skim's size apart. When the file is bigger than the
++memory the operating system can keep it in, each of those places is a
++separate read from disk.
++
++The flipped files hold the same values the other way around. There is one
++file per time period, and for each zone pair it holds all of that period's
++skims side by side. Skims without a time period go in a file of their own. A
++trip's values for a period are then in one place, read from disk together.
++
++A step looks up the same zone pairs in skim after skim. So the first lookup
++of a batch of zone pairs in a file asks the operating system for all those
++pairs' pages at once, and the drive reads them together rather than one page
++at a time. Linux and macOS use ``madvise(MADV_WILLNEED)``, Windows
++``PrefetchVirtualMemory``. This is only a hint: the values read are the same
++either way.
++
++The files are built from the skim cache file the first time they're needed,
++in the cache directory's ``flipped_<skim tag>`` folder. They take as much
++disk again as the skim cache file. Once they're built, the skim cache file
++isn't read. The values are copied, never changed, so the results are the
++same as with the skim cache file.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import logging
++import mmap
++import os
++import sys
++import time
++import uuid
++from collections import OrderedDict
++from pathlib import Path
++
++import numpy as np
++
++logger = logging.getLogger(__name__)
++
++BUILD_BLOCK_BYTES = 256 << 20  # origins copied at a time when building a file
++BATCHES_REMEMBERED = (
++    16  # per file: a batch's pages are asked for at its first lookup there
++)
++PREFETCH_CHUNK = 1 << 14  # page ranges per PrefetchVirtualMemory call
++MADV_WILLNEED = getattr(mmap, "MADV_WILLNEED", None)
++
++
++def time_period(omx_key: str) -> str:
++    """A skim's time period ("" for skims without one): ``SOV_TIME__AM`` -> ``AM``."""
++    _, sep, period = omx_key.partition("__")
++    return period if sep else ""
++
++
++def page_runs(first_byte, row_bytes: int, page: int = mmap.PAGESIZE):
++    """
++    The pages holding rows of ``row_bytes`` that start at ``first_byte``
++    (sorted, repeats allowed), as runs of adjacent pages: (first page, pages
++    in the run), in page numbers (byte position // page).
++    """
++    first = np.asarray(first_byte, dtype=np.int64)
++    if not len(first):
++        return np.empty(0, np.int64), np.empty(0, np.int64)
++    lo = first // page
++    hi = (first + (row_bytes - 1)) // page
++    # a run starts where a row's pages don't touch the previous row's
++    new = np.flatnonzero(lo[1:] > hi[:-1] + 1) + 1
++    starts = lo[np.r_[0, new]]
++    ends = hi[np.r_[new - 1, len(lo) - 1]]
++    return starts, ends - starts + 1
++
++
++def _windows_prefetcher():
++    """kernel32's PrefetchVirtualMemory for this process, or None where there's none."""
++    if sys.platform != "win32":
++        return None
++    try:
++        import ctypes
++        from ctypes import wintypes
++
++        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
++        fn = k32.PrefetchVirtualMemory  # Windows 8 and later
++    except (OSError, AttributeError):
++        return None
++    k32.GetCurrentProcess.restype = wintypes.HANDLE
++    fn.argtypes = [wintypes.HANDLE, ctypes.c_size_t, ctypes.c_void_p, wintypes.ULONG]
++    fn.restype = wintypes.BOOL
++    process = k32.GetCurrentProcess()
++
++    def prefetch(addresses, sizes):
++        # an array of WIN32_MEMORY_RANGE_ENTRY
++        entries = np.empty(
++            len(addresses), dtype=[("address", np.uintp), ("bytes", np.uintp)]
++        )
++        entries["address"] = addresses
++        entries["bytes"] = sizes
++        for i in range(0, len(entries), PREFETCH_CHUNK):
++            part = entries[i : i + PREFETCH_CHUNK]
++            fn(process, len(part), part.ctypes.data, 0)  # a hint: a failure is no error
++
++    return prefetch
++
++
++_WINDOWS_PREFETCH = _windows_prefetcher()
++
++
++class FlippedFile:
++    """
++    One flipped file, mapped once: a row for each zone pair
++    (origin position * zones + destination position), a column for each skim.
++    """
++
++    def __init__(self, path: Path, num_skims: int, zones: int):
++        raw = np.load(path, mmap_mode="r")
++        if raw.shape != (zones, zones, num_skims):
++            raise RuntimeError(
++                f"{path} has shape {raw.shape}, not {(zones, zones, num_skims)}"
++            )
++        self._mmap = getattr(raw, "_mmap", None)
++        # numpy maps the file from an allocation-aligned offset: where the rows start in that mapping
++        self._rows_at = raw.offset % mmap.ALLOCATIONGRANULARITY
++        self.data = raw.reshape(zones * zones, num_skims)
++        self.row_bytes = num_skims * self.data.dtype.itemsize
++        self._batches = OrderedDict()
++
++    def prefetch_once(self, rows: np.ndarray) -> None:
++        """
++        Ask for these rows' pages, unless this batch's were asked for already.
++        A batch is known by a short fingerprint of its rows. A mistaken match
++        only leaves the pages to be read as they are touched.
++        """
++        if not len(rows):
++            return
++        key = (len(rows), int(rows.sum()), rows[:: max(1, len(rows) // 64)].tobytes())
++        if key in self._batches:
++            self._batches.move_to_end(key)
++            return
++        self._batches[key] = None
++        if len(self._batches) > BATCHES_REMEMBERED:
++            self._batches.popitem(last=False)
++        self._prefetch(np.sort(rows))
++
++    def _prefetch(self, rows: np.ndarray) -> None:
++        page = mmap.PAGESIZE
++        offsets = rows.astype(np.int64) * self.row_bytes
++        if _WINDOWS_PREFETCH is not None:  # virtual addresses
++            first, count = page_runs(
++                offsets + self.data.ctypes.data, self.row_bytes, page
++            )
++            _WINDOWS_PREFETCH(first * page, count * page)
++        elif MADV_WILLNEED is not None and hasattr(self._mmap, "madvise"):
++            # positions in the mapping
++            first, count = page_runs(offsets + self._rows_at, self.row_bytes, page)
++            try:
++                for start, n in zip((first * page).tolist(), (count * page).tolist()):
++                    self._mmap.madvise(MADV_WILLNEED, start, n)
++            except (OSError, ValueError):  # a hint only
++                pass
++
++
++def _build(skim_cache, offsets: list[int], path: Path) -> None:
++    """Write the skims at these block offsets of the skim cache as one flipped file."""
++    zones = skim_cache.shape[1]
++    k = len(offsets)
++    t0 = time.time()
++    tmp = path.with_name(f".{path.stem}-{uuid.uuid4().hex[:8]}.building.npy")
++    try:
++        out = np.lib.format.open_memmap(
++            tmp, mode="w+", dtype=skim_cache.dtype, shape=(zones, zones, k)
++        )
++        rows = max(1, BUILD_BLOCK_BYTES // (zones * k * skim_cache.dtype.itemsize))
++        buf = np.empty((rows, zones, k), dtype=skim_cache.dtype)
++        for o0 in range(0, zones, rows):
++            o1 = min(zones, o0 + rows)
++            for j, b in enumerate(offsets):
++                # these origins of one skim: one stretch of the skim cache file
++                buf[: o1 - o0, :, j] = skim_cache[b, o0:o1]
++            out[o0:o1] = buf[: o1 - o0]
++        out.flush()
++        del out
++        try:
++            os.replace(tmp, path)
++        except OSError:
++            if not path.exists():
++                raise
++            tmp.unlink()  # another process built it meanwhile (and has it mapped)
++    except BaseException:
++        if tmp.exists():
++            tmp.unlink()
++        raise
++    logger.info(f"built {path} ({k} skims) in {time.time() - t0:.1f} s")
++
++
++class FlippedSkims:
++    """
++    The skims of a skim cache file, read from flipped files.
++
++    Indexed as the skim cache's array is: ``[block offset(s), origin
++    positions, destination positions]``, with numpy's rules (a position below
++    zero counts from the end; one past the last is an IndexError).
++    """
++
++    def __init__(self, skim_info, folder, skim_cache):
++        """
++        Parameters
++        ----------
++        skim_info : SkimInfo
++        folder : path-like
++            where the flipped files are kept (made if missing)
++        skim_cache : callable
++            returns the skim cache file's array (skims, zones, zones); called
++            only if a flipped file has to be built
++        """
++        self._shape = tuple(int(n) for n in skim_info.skim_data_shape)
++        num_skims, zones, zones2 = self._shape
++        if zones != zones2:
++            raise RuntimeError(
++                f"flipped skims need square skims, not {zones} x {zones2}"
++            )
++        self.zones = zones
++        names = {
++            offset: skim_info.omx_keys[key]
++            for key, offset in skim_info.block_offsets.items()
++        }
++        if sorted(names) != list(range(num_skims)):
++            raise RuntimeError("the skims' block offsets don't cover the skim cache")
++        by_period: dict[str, list[int]] = {}
++        for offset in range(
++            num_skims
++        ):  # in the cache's order, so the same skims give the same files
++            by_period.setdefault(time_period(names[offset]), []).append(offset)
++
++        folder = Path(folder)
++        folder.mkdir(parents=True, exist_ok=True)
++        dtype = np.dtype(skim_info.dtype_name)
++        cache = None
++        self.files: list[FlippedFile] = []
++        self.where = np.empty(
++            (num_skims, 2), dtype=np.int64
++        )  # block offset -> (file, column)
++        for f, (period, offsets) in enumerate(sorted(by_period.items())):
++            # a fingerprint of what the file holds, so other skims get other files
++            what = [dtype.str, str(zones)] + [names[b] for b in offsets]
++            digest = hashlib.sha1("\n".join(what).encode()).hexdigest()[:12]
++            path = folder / f"{period or '_no_period'}-{digest}.npy"
++            if not path.exists():
++                if cache is None:
++                    cache = skim_cache()
++                _build(cache, offsets, path)
++            self.files.append(FlippedFile(path, len(offsets), zones))
++            self.where[offsets, 0] = f
++            self.where[offsets, 1] = np.arange(len(offsets))
++        del cache
++        logger.info(f"flipped skims: {len(self.files)} files in {folder}")
++
++    @property
++    def shape(self):
++        return self._shape
++
++    def _positions(self, p) -> np.ndarray:
++        p = np.asarray(p, dtype=np.int64)
++        z = self.zones
++        if p.size and (
++            p.min() < -z or p.max() >= z
++        ):  # as numpy's indexing of the cache would
++            raise IndexError(f"index out of bounds for axis with size {z}")
++        return np.where(p < 0, p + z, p)
++
++    def __getitem__(self, indexes):
++        offsets, orig, dest = indexes
++        orig, dest = self._positions(orig), self._positions(dest)
++        if np.ndim(offsets) == 0 and orig.shape == dest.shape:  # one skim (2-D lookup)
++            return self._read(int(offsets), (orig * self.zones + dest).ravel()).reshape(
++                orig.shape
++            )
++        offsets, orig, dest = np.broadcast_arrays(np.asarray(offsets), orig, dest)
++        shape = orig.shape
++        rows = (orig * self.zones + dest).ravel()
++        offsets = offsets.ravel()
++        if offsets.size and (offsets == offsets[0]).all():  # 3-D, one time period
++            return self._read(int(offsets[0]), rows).reshape(shape)
++        out = np.empty(len(rows), dtype=self.files[0].data.dtype)
++        for b in np.unique(offsets):  # 3-D: each row's time period
++            sel = offsets == b
++            out[sel] = self._read(int(b), rows[sel])
++        return out.reshape(shape)
++
++    def _read(self, offset: int, rows: np.ndarray) -> np.ndarray:
++        f, j = self.where[offset]
++        file = self.files[f]
++        file.prefetch_once(rows)
++        return np.asarray(file.data[rows, j])
+diff --git a/activitysim/core/skim_dict_factory.py b/activitysim/core/skim_dict_factory.py
+index 3a50a8d..36211d6 100644
+--- a/activitysim/core/skim_dict_factory.py
++++ b/activitysim/core/skim_dict_factory.py
+@@ -13,7 +13,7 @@ from collections import defaultdict
+ import numpy as np
+ import openmatrix as omx
+ 
+-from activitysim.core import skim_dictionary, util
++from activitysim.core import flipped_skims, skim_dictionary, util
+ from activitysim.core.exceptions import TableTypeError
+ from activitysim.core.skim_parquet import ParquetSkimFile, is_parquet_file
+ 
+@@ -706,6 +706,10 @@ class MemMapSkimFactory(AbstractSkimFactory):
+     * ``jit``: since opening a memmap is fast, open the memmap, read the data on demand and
+       immediately close it (``JitMemMapSkimData``). The reported resident memory stays lower,
+       but every lookup pays for mapping the file again.
++    * ``flipped``: the skims in files by time period, each holding all of a period's skims
++      side by side for each zone pair, built from the cache file the first time and mapped
++      once (``flipped_skims.FlippedSkims``). For skims bigger than the memory available: a
++      lookup's values for a zone pair are read from disk together.
+ 
+     """
+ 
+@@ -733,10 +737,30 @@ class MemMapSkimFactory(AbstractSkimFactory):
+         )
+ 
+         skim_cache_path = self._memmap_skim_data_path(skim_tag)
++        access = self.network_los.setting("memmap_skim_access", "map_once")
++
++        if access == "flipped":
++            if not skim_dictionary.ROW_MAJOR_LAYOUT:
++                raise RuntimeError("memmap_skim_access: flipped needs ROW_MAJOR_LAYOUT")
++
++            # the skim cache file is read only to build the flipped files not built yet
++            def skim_cache():
++                if not os.path.isfile(skim_cache_path):
++                    self.copy_omx_to_mmap_file(skim_info)
++                cache = self._open_existing_readonly_memmap_skim_cache(skim_info)
++                if cache is None:
++                    raise RuntimeError(f"cannot read skim cache {skim_cache_path}")
++                return cache
++
++            folder = os.path.join(
++                self.network_los.state.filesystem.get_cache_dir(), f"flipped_{skim_tag}"
++            )
++            return SkimData(flipped_skims.FlippedSkims(skim_info, folder, skim_cache))
++
+         if not os.path.isfile(skim_cache_path):
+             self.copy_omx_to_mmap_file(skim_info)
+ 
+-        if self.network_los.setting("memmap_skim_access", "map_once") == "jit":
++        if access == "jit":
+             skim_data = JitMemMapSkimData(skim_cache_path, skim_info)
+         else:
+             # mapped once for the run: the pages read are the operating system's file cache
+diff --git a/activitysim/core/test/test_flipped_skims.py b/activitysim/core/test/test_flipped_skims.py
+new file mode 100644
+index 0000000..e54ca61
+--- /dev/null
++++ b/activitysim/core/test/test_flipped_skims.py
+@@ -0,0 +1,69 @@
++from __future__ import annotations
++
++from types import SimpleNamespace
++
++import numpy as np
++import numpy.testing as npt
++import pytest
++
++from activitysim.core import flipped_skims
++
++
++def _skims(tmp_path):
++    # five skims of 7 zones: two time periods of two skims each, and one without a period
++    names = ["SOV__AM", "DIST", "SOV__PM", "BUS__AM", "BUS__PM"]
++    zones = 7
++    rng = np.random.default_rng(0)
++    cache = rng.random((len(names), zones, zones), dtype=np.float32)
++    skim_info = SimpleNamespace(
++        skim_data_shape=cache.shape,
++        dtype_name="float32",
++        omx_keys={n: n for n in names},
++        block_offsets={n: i for i, n in enumerate(names)},
++    )
++    calls = []
++
++    def skim_cache():
++        calls.append(1)
++        return cache
++
++    flipped = flipped_skims.FlippedSkims(skim_info, tmp_path / "flipped", skim_cache)
++    return cache, skim_info, flipped, calls
++
++
++def test_flipped_skims_lookups(tmp_path):
++    cache, skim_info, flipped, calls = _skims(tmp_path)
++    assert calls == [1]  # the skim cache, read once to build the files
++    assert flipped.shape == cache.shape
++    assert len(list((tmp_path / "flipped").glob("*.npy"))) == 3  # AM, PM, no period
++
++    rng = np.random.default_rng(1)
++    orig = rng.integers(
++        -7, 7, 50
++    )  # positions below zero count from the end, as numpy's
++    dest = rng.integers(-7, 7, 50)
++    for b in range(len(cache)):  # one skim
++        npt.assert_array_equal(flipped[b, orig, dest], cache[b, orig, dest])
++    offsets = rng.integers(0, len(cache), 50)  # a skim for each row
++    npt.assert_array_equal(flipped[offsets, orig, dest], cache[offsets, orig, dest])
++    same = np.full(50, 3)
++    npt.assert_array_equal(flipped[same, orig, dest], cache[same, orig, dest])
++    o2, d2 = orig.reshape(5, 10), dest.reshape(5, 10)
++    npt.assert_array_equal(flipped[2, o2, d2], cache[2, o2, d2])
++    with pytest.raises(IndexError):
++        flipped[0, np.array([7]), np.array([0])]
++    with pytest.raises(IndexError):
++        flipped[0, np.array([0]), np.array([-8])]
++
++    # built once: a second time, the files are used as they are
++    again = flipped_skims.FlippedSkims(skim_info, tmp_path / "flipped", lambda: None)
++    npt.assert_array_equal(again[offsets, orig, dest], cache[offsets, orig, dest])
++
++
++def test_page_runs():
++    # rows of 10 bytes at 0, 10, 100 and 5000, pages of 64 bytes: pages 0, 1, 78
++    first, count = flipped_skims.page_runs(np.array([0, 10, 100, 5000]), 10, 64)
++    npt.assert_array_equal(first, [0, 78])
++    npt.assert_array_equal(count, [2, 1])
++    first, count = flipped_skims.page_runs(np.array([], dtype=np.int64), 10, 64)
++    assert len(first) == len(count) == 0
+diff --git a/activitysim/core/test/test_los.py b/activitysim/core/test/test_los.py
+index 28b8b68..5220f9d 100644
+--- a/activitysim/core/test/test_los.py
++++ b/activitysim/core/test/test_los.py
+@@ -147,7 +147,7 @@ def test_one_zone_parquet_multi_file():
+     )
+ 
+ 
+-@pytest.mark.parametrize("memmap_skim_access", ["map_once", "jit"])
++@pytest.mark.parametrize("memmap_skim_access", ["map_once", "jit", "flipped"])
+ def test_one_zone_memmap_skims(tmp_path, memmap_skim_access):
+     # the MemMapSkimFactory reads the same values from its cache file as the
+     # NumpyArraySkimFactory holds in memory, for lookups of one skim (2-D) and
+@@ -177,13 +177,27 @@ def test_one_zone_memmap_skims(tmp_path, memmap_skim_access):
+     memmapped = los.Network_LOS(state.load_settings())
+     memmapped.load_data()
+ 
++    if memmap_skim_access == "flipped":
++        # once the flipped files are built, the skim cache file isn't read
++        flipped_files = sorted((tmp_path / "cache" / "flipped_taz").iterdir())
++        assert flipped_files
++        os.remove(tmp_path / "cache" / "cached_taz.mmap")
++        memmapped = los.Network_LOS(state.load_settings())
++        memmapped.load_data()
++        assert sorted((tmp_path / "cache" / "flipped_taz").iterdir()) == flipped_files
++        assert not (tmp_path / "cache" / "cached_taz.mmap").exists()
++
+     expected = in_memory.get_default_skim_dict()
+     skim_dict = memmapped.get_default_skim_dict()
++    skim_data = skim_dict.skim_data
++    if memmap_skim_access == "flipped":
++        skim_data = skim_data._skim_data
+     expected_class = {
+         "map_once": "SkimData",
+         "jit": "JitMemMapSkimData",
++        "flipped": "FlippedSkims",
+     }[memmap_skim_access]
+-    assert type(skim_dict.skim_data).__name__ == expected_class
++    assert type(skim_data).__name__ == expected_class
+ 
+     zones = expected.zone_ids
+     orig = np.repeat(zones, len(zones))
+diff --git a/docs/dev-guide/changes.md b/docs/dev-guide/changes.md
+index da1043e..a8ee035 100644
+--- a/docs/dev-guide/changes.md
++++ b/docs/dev-guide/changes.md
+@@ -13,6 +13,16 @@ This section describes changes that are implemented in current development
+ branch (i.e., the main branch on GitHub), but not yet released in a stable version
+ of ActivitySim.
+ 
++### Memory-Mapped Skims by Time Period and Zone Pair
++
++For skims bigger than the memory available, `memmap_skim_access` in
++`network_los.yaml` has a new value, `flipped`, for the `MemMapSkimFactory`.
++The skims are copied, the first time, into a file for each time period that
++holds all of that period's skims side by side for each origin and
++destination, so the many skims a step looks up for a zone pair are read from
++disk together. Results are the same. The files take as much disk again as the
++skim cache file, in the cache directory's `flipped_<skim tag>` folder.
++
+ ### Memory-Mapped Skims Mapped Once
+ 
+ With `skim_dict_factory: MemMapSkimFactory`, the skim cache file is now mapped
