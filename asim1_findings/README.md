@@ -1245,9 +1245,9 @@ the cost of memory-mapped skims is opening the file at every lookup, and
 a file of each time period's skims, zone pair after zone pair, mapped
 once, does better where memory is short (32).
 
-```bash
-bash probes/skim_layout/asim1/run.sh /tmp/asim1_layout
-```
+The probe that measured this (`probes/skim_layout/asim1/run.sh`) was
+removed with the other 1.x skim prototypes once the change went to
+branches of its own (32); it is in this repository's history.
 
 ---
 
@@ -1255,8 +1255,8 @@ bash probes/skim_layout/asim1/run.sh /tmp/asim1_layout
 
 **Evidence: measured** (MTC full zones: 1,475 zones, 826 skims; 10,000
 households, the whole model, one process, the harness's `no_numexpr`
-patch; a prototype in this repository, 1.x's own files unchanged). Every
-run gave the in-memory run's results exactly.
+patch; a prototype, 1.x's own files unchanged). Every run gave the
+in-memory run's results exactly.
 
 **What was tried.** 1.x's `MemMapSkimFactory` opens its cache file at
 every skim lookup (`JitMemMapSkimData`); `get_skim_data` chooses this
@@ -1303,36 +1303,33 @@ in memory with the model). Time, then disk read:
 **Suggested change.** Make `JIT` a `network_los.yaml` setting, as the
 FIXME says, with the file mapped once as `MemMapSkimFactory`'s default.
 Where memory is short, offer the cache file written as a file per time
-period, zone pair after zone pair. The prototype is under 200 lines and
-leaves how formulas look up skims as it is
-(`probes/skim_layout/asim1/flipped_skims.py`). Every patch also gave the
+period, zone pair after zone pair. The prototype was under 200 lines and
+left how formulas look up skims as it was. Every patch also gave the
 in-memory results exactly on the example models that ship with
 ActivitySim: MWCOG, ARC, MTC extended, SEMCOG (two zones) and MTC in two
-processes (`probes/skim_layout/asim1/check_examples.sh`; timed on full
-MTC only).
+processes (timed on full MTC only).
 
-**What a change to 1.x would touch.** Two parts, each useful alone:
+**The change, as two pull requests to 1.x.** On the fork's branches,
+each one commit on ActivitySim's `main`, ready to open:
 
-1. *Mapped once*: `get_skim_data`'s `JIT` from a new `network_los.yaml`
-   setting (`NetworkSettings` in `activitysim/core/configuration/network.py`),
-   with its description and a test: about 10 lines of code. Drafted, with
-   its description and checks, in `pull_requests/memmap_map_once/` (full
-   MTC: 278 s mapped once against 319 s as shipped, results identical).
-2. *Flipped files*: a new module, `activitysim/core/flipped_skims.py`, that
-   writes the files from the cache file, looks up as 1.x indexes its skims
-   and asks for each batch's pages at once (Linux and Windows), and a third
-   value, `flipped`, for pull request 1's setting: about 210 lines of code.
-   Tests against the cache file (lookups by one period and by each row's, a
-   position below zero, one past the end). Drafted, with its description
-   and checks, in `pull_requests/memmap_flipped/`, with a script for
-   SANDAG's full-scale model on the 32 GB laptop
-   (`pull_requests/memmap_flipped/sandag_laptop.py`).
+1. `memmap-map-once`: *mapped once*. `get_skim_data`'s `JIT` becomes a
+   `network_los.yaml` setting, `memmap_skim_access` (`map_once`, the new
+   default, or `jit`), with its description, a test and a change log
+   entry: about 10 lines of code. Full MTC: 278 s mapped once against
+   319 s as shipped, results identical.
+2. `memmap-flipped`, on top of the first: *flipped files*. A new module,
+   `activitysim/core/flipped_skims.py`, writes the files from the cache
+   file, looks up as 1.x indexes its skims and asks for each batch's pages
+   at once (Linux and Windows); a third value, `flipped`, for the setting:
+   about 210 lines of code. Tests against the cache file (lookups by one
+   period and by each row's, a position below zero, one past the end).
+   Full MTC capped at 4 GB: 315 s against 696 s mapped once.
 
-```bash
-bash probes/skim_layout/asim1/run_flipped.sh /tmp/asim1_flipped
-RUNS="jit_capped mapped_once_capped flipped_capped flipped_prefetch_capped" CAP_GB=4 \
-  bash probes/skim_layout/asim1/run_flipped.sh /tmp/asim1_flipped
-```
+The pull requests' descriptions, and the checks still to run on the
+32 GB Windows laptop (Windows, and SANDAG's full-scale model), are on the
+branch `memmap-pr-testing`. The prototype and the probes that measured
+it (`probes/skim_layout/asim1/`) were removed once the change had
+branches of its own; they are in this repository's history.
 
 ---
 

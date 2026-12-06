@@ -17,10 +17,6 @@ Patches:
 
 ``no_numexpr``
     pandas arithmetic in NumPy at any size (see the function).
-
-``pair_major_skims``
-    1.x's own skim layout switch, off: every skim of a zone pair side by side
-    (see the function).
 """
 
 from __future__ import annotations
@@ -124,24 +120,7 @@ def no_numexpr() -> None:
     pandas_eval._check_engine = check_engine
 
 
-def pair_major_skims() -> None:
-    """
-    1.x keeps its skims one after another, each skim every origin then every
-    destination (``activitysim.core.skim_dictionary.ROW_MAJOR_LAYOUT``,
-    ``True`` as shipped; not a setting). Off, as here: (origin, destination,
-    skim), every skim of a zone pair side by side, so a batch's zone pairs
-    are in the same places for every skim it reads. The values are the same;
-    only where they sit changes. In memory and in the skim cache file of
-    ``skim_dict_factory: MemMapSkimFactory``, which is written in the layout
-    in use, so each layout needs a cache folder of its own
-    (``--set cache_dir=...``).
-    """
-    from activitysim.core import skim_dictionary
-
-    skim_dictionary.ROW_MAJOR_LAYOUT = False  # read when skims are laid out and looked up, not at import
-
-
-PATCHES = {"logsum_dedupe": logsum_dedupe, "no_numexpr": no_numexpr, "pair_major_skims": pair_major_skims}
+PATCHES = {"logsum_dedupe": logsum_dedupe, "no_numexpr": no_numexpr}
 
 
 def apply(names) -> None:
