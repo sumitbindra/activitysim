@@ -1318,12 +1318,16 @@ each one commit on ActivitySim's `main`, ready to open:
    entry: about 10 lines of code. Full MTC: 278 s mapped once against
    319 s as shipped, results identical.
 2. `memmap-flipped`, on top of the first: *flipped files*. A new module,
-   `activitysim/core/flipped_skims.py`, writes the files from the cache
-   file, looks up as 1.x indexes its skims and asks for each batch's pages
-   at once (Linux and Windows); a third value, `flipped`, for the setting:
-   about 210 lines of code. Tests against the cache file (lookups by one
-   period and by each row's, a position below zero, one past the end).
-   Full MTC capped at 4 GB: 315 s against 696 s mapped once.
+   `activitysim/core/flipped_skims.py`, writes the files straight from the
+   OMX files, so the cache file isn't made and the skims take the disk
+   once (172 GB at SANDAG's full scale, not 344); it looks up as 1.x
+   indexes its skims and asks for each batch's pages at once (Linux and
+   Windows); a third value, `flipped`, for the setting: about 250 lines of
+   code. Tests against the cache file (lookups by one period and by each
+   row's, a position below zero, one past the end) and of files built from
+   OMX files. Full MTC: the six files built from the OMX file (105 s) are
+   byte for byte the files built from the cache file; capped at 4 GB,
+   315 s against 696 s mapped once.
 
 The pull requests' descriptions, and the checks still to run on the
 32 GB Windows laptop (Windows, and SANDAG's full-scale model), are on the
