@@ -72,10 +72,11 @@ stay in memory beside the model. `map_once` then took 694 s and `jit`
 ## Memory reported: worth knowing
 
 With `map_once`, the skim pages a run has read stay mapped. Memory logs
-(`mem.csv`'s `rss`, and its `uss` when no other process maps the file) and
-Task Manager count them, up to the size of the skims the model uses: 7.6 GB
-reported here, of which 1.3 GB is the process's own. They are the operating system's file cache, not a copy of the
-skims. Processes reading the same file share them, and the operating system
+(`mem.csv`'s `rss`, and on Linux its `uss` when no other process maps the
+file) and tools that show a process's resident memory or working set count
+them, up to the size of the skims the model uses: 7.6 GB reported here, of
+which 1.3 GB is the process's own. They are the operating system's file
+cache, not a copy of the skims. Processes reading the same file share them, and the operating system
 gives them back when memory is needed, reading them again if they are used
 again. The old comment `# WARNING: memmap gobbles ram up to skim size` was
 about this; the docstrings and the setting's description now explain it.
