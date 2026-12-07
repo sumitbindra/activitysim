@@ -31,3 +31,36 @@ didn't wait for it, so it still held the files mapped. Now `kill()` waits for th
 killed children (`psutil.wait_procs`), and `remove_skims` retries for up to a
 minute on `PermissionError`. The same command then continued from where it
 stopped.
+
+# SANDAG at full scale, 6 and 7 December 2026
+
+`sandag_laptop.py --work S:/asim1_pr` again, on `memmap-flipped` at d16f727, from
+this branch at 75e0dce (uv 0.13.13, Python 3.13.2). The check, code and small stages
+were kept from the first run. The three full-scale runs (10,000 households, one
+process) were redone with the harness patch `location_logsum_blocks`
+(`asim_core/harness/asim1_patches.py`): 1.x's location logsums a block of choosers
+at a time. The script ran from 21:19 on 6 December to 14:22 on 7 December and exited 0.
+
+| run | result | time | own memory, highest | working set, highest | room, lowest | disk read |
+|---|---|---|---|---|---|---|
+| map_once | finished, 52 steps | 4.83 h | 14.2 GB (compute_disaggregate_accessibility) | 23.3 GB (trip_destination) | 6.9 GB | 4,459 GB |
+| jit | finished, 52 steps | 7.03 h | 13.8 GB (compute_disaggregate_accessibility) | 13.6 GB (compute_disaggregate_accessibility) | 9.2 GB | 5,188 GB |
+| flipped | finished, 52 steps | 4.77 h | 14.2 GB (compute_disaggregate_accessibility) | 23.7 GB (compute_disaggregate_accessibility) | 10.2 GB | 4,600 GB |
+
+- No run was stopped, for time or for memory, so no step or log lines from a stopped run apply.
+- map_once and jit ran first, on the skim cache file left from the first run. The
+  script then deleted the cache file for room (36 GB free on S:) and built the
+  flipped files from the OMX files in 24.2 min.
+- Compared: **jit against map_once IDENTICAL; flipped against map_once IDENTICAL.**
+- Where the time went:
+  - `flipped` was much faster wherever a step looks up many skims for a few zone
+    pairs: `trip_destination` 434 s against map_once's 8,929 s,
+    `non_mandatory_tour_scheduling` 64 s against 1,272 s, `trip_mode_choice` 16 s
+    against 832 s, `compute_disaggregate_accessibility` 2,475 s against 3,749 s.
+  - It was much slower in `compute_accessibility`, which reads a few skims for every
+    zone pair: 13,724 s (3.8 h) against 366 s. See `flipped_accessibility_note.md`.
+    Without that step, `flipped`'s steps took about 1 h against map_once's 4.7 h.
+  - jit was slowest overall, mostly in `compute_disaggregate_accessibility` (8,861 s)
+    and `trip_destination` (10,745 s). It holds fewer skim pages in memory (working
+    set 13.6 GB), so it reads more from disk.
+- No fix to `sandag_laptop.py` was needed in this run.
