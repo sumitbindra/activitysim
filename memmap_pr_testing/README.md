@@ -63,6 +63,13 @@ the commit messages the pull requests need.
   before the skims mattered: 1.x computes its location logsums for all
   60,000 proto-population workers at once (5.5 million rows), and its
   explicit chunk doesn't reach that part.
+- **The harness patch `location_logsum_blocks`** (`asim_core/harness/asim1_patches.py`),
+  which `sandag_laptop.py` now gives its full-scale runs so that 1.x gets
+  past disaggregate accessibility: it computes those logsums a block of
+  choosers at a time. On SANDAG's example data (2,000 households), with
+  blocks of 5,000 rows, every table was identical to the unpatched run and
+  the run's own memory peak went from 6.0 to 2.2 GB. The script's dry run
+  with it (100 households, `flipped` and `map_once`): identical, 2.1 GB.
 - Not yet: SANDAG's whole model at full scale.
 
 ## To open the pull requests
@@ -114,10 +121,13 @@ committed, in a work folder; your checkout isn't changed.
   checks first and stops if the drive is short. Its stages: the example
   data with skims in memory and `flipped` (about an hour); then the whole
   model with `flipped`, `map_once` and `jit`, each stopped after 8 hours or
-  if memory runs short. Before the `flipped` run it builds the flipped files
-  from the OMX files; before `map_once`, it deletes them if the drive is
-  short and builds 1.x's skim cache file (each an hour or so). Ctrl+C stops
-  it; the same command goes on from where it stopped. It writes `report.md`
-  in the work folder after each stage.
+  if memory runs short, with the harness patch `location_logsum_blocks`
+  (`--no-logsum-blocks` for 1.x as it is). Before each run it builds the
+  skim files it reads from the OMX files, if they aren't there: the flipped
+  files for `flipped`, 1.x's skim cache file for `map_once` and `jit` (each
+  half an hour or so), deleting the other if the drive is short; the runs
+  whose files are there go first. Ctrl+C stops it; the same command goes on
+  from where it stopped, and redoes the runs made without the patch. It
+  writes `report.md` in the work folder after each stage.
 
 Paste both reports back to Claude to fill in the pull requests' lines.

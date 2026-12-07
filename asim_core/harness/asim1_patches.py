@@ -17,13 +17,30 @@ Patches:
 
 ``no_numexpr``
     pandas arithmetic in NumPy at any size (see the function).
+
+``location_logsum_blocks``
+    The location and tour destination choices compute a mode choice logsum
+    for every sampled (chooser, destination) row. 1.x joins the persons
+    table onto all of those rows and runs the logsum preprocessor on them at
+    once; its chunk settings reach only the utilities after that (asim1
+    findings, #33). This patch runs that part a block of choosers at a time,
+    about ``LOGSUM_BLOCK_ROWS`` rows (250,000; the environment variable
+    ``ASIM1_LOGSUM_BLOCK_ROWS`` sets another), and puts the logsums back in
+    the rows' order. Each row's logsum is computed from its own row, so the
+    numbers are the same.
 """
 
 from __future__ import annotations
 
+import inspect
 import logging
+import os
+
+import numpy as np
 
 logger = logging.getLogger(__name__)
+
+LOGSUM_BLOCK_ROWS = 250_000
 
 
 def _logsum_files_mention(state, model_settings, word: str) -> bool:
@@ -120,7 +137,55 @@ def no_numexpr() -> None:
     pandas_eval._check_engine = check_engine
 
 
-PATCHES = {"logsum_dedupe": logsum_dedupe, "no_numexpr": no_numexpr}
+def _in_blocks(original, sample_arg: str, rows: int):
+    """``original`` (adds logsum columns to the sample table it's given and returns it), run on blocks of the
+    sample's choosers (its index) of about ``rows`` rows each; the new columns put back in the sample's order."""
+    signature = inspect.signature(original)
+
+    def run(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        sample = bound.arguments[sample_arg]
+        if len(sample) <= rows:
+            return original(*args, **kwargs)
+        ids = sample.index.to_numpy()
+        choosers, first, counts = np.unique(ids, return_index=True, return_counts=True)
+        order = np.argsort(first)  # the choosers in the order they first appear
+        choosers, counts = choosers[order], counts[order]
+        ends = np.searchsorted(np.cumsum(counts), np.arange(rows, len(sample), rows), side="left") + 1
+        blocks = np.split(choosers, np.unique(np.minimum(ends, len(choosers))))
+        logger.info(f"location_logsum_blocks: {len(sample)} rows, {len(choosers)} choosers, {len(blocks)} blocks")
+        added = {}
+        for block in filter(len, blocks):
+            at = np.flatnonzero(np.isin(ids, block))
+            bound.arguments[sample_arg] = sample.iloc[at].copy()
+            part = original(*bound.args, **bound.kwargs)
+            for col in part.columns.difference(sample.columns, sort=False):
+                if col not in added:
+                    added[col] = np.empty(len(sample), dtype=part[col].dtype)
+                added[col][at] = part[col].to_numpy()
+        for col, values in added.items():
+            sample[col] = values
+        return sample
+
+    return run
+
+
+def location_logsum_blocks() -> None:
+    import activitysim.abm.models.location_choice as location_choice
+    import activitysim.abm.models.util.tour_destination as tour_destination
+
+    rows = int(os.environ.get("ASIM1_LOGSUM_BLOCK_ROWS", LOGSUM_BLOCK_ROWS))
+    for module, name, sample_arg in ((location_choice, "run_location_logsums", "location_sample_df"),
+                                     (tour_destination, "run_destination_logsums", "destination_sample")):
+        original = getattr(module, name)
+        if getattr(original, "_asim_core_patched", False):
+            continue
+        run = _in_blocks(original, sample_arg, rows)
+        run._asim_core_patched = True
+        setattr(module, name, run)
+
+
+PATCHES = {"logsum_dedupe": logsum_dedupe, "no_numexpr": no_numexpr, "location_logsum_blocks": location_logsum_blocks}
 
 
 def apply(names) -> None:
