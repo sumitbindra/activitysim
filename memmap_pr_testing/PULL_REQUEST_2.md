@@ -3,8 +3,9 @@
 ---
 
 This builds on #PR1, which adds the `memmap_skim_access` setting. Until that is
-merged, this branch holds its commit too; this pull request's own change is
-the last commit.
+merged, this branch holds its commit too; this pull request's own changes
+are the last two commits: the flipped files, then skims read whole for
+lookups of every zone pair (which made `compute_accessibility` fast again).
 
 ## Summary
 
@@ -40,6 +41,14 @@ memmap_skim_access: flipped
   together instead of one page at a time. Linux and macOS use
   `madvise(MADV_WILLNEED)`, Windows `PrefetchVirtualMemory`. This is a hint:
   the values are the same either way.
+- **Skims read whole, for lookups of every zone pair.** Accessibility looks
+  up a skim for every destination of a block of origins (and for the
+  reversed pairs), and destination sampling for every destination of its
+  choosers' zones. From the flipped files, each of those values would bring
+  in its zone pair's row of all the period's skims. So such a lookup reads
+  the skim whole instead, from the OMX files, and keeps it in memory for the
+  next lookups, up to `memmap_whole_skims_mb` (2048 MB by default; 0 turns
+  this off).
 
 Results are identical. The default is unchanged: `flipped` is used only when
 set.
@@ -56,23 +65,28 @@ the file cache.
 | `memmap_skim_access` | Whole run | Read from disk | Own memory, highest |
 |---|---|---|---|
 | `jit` (1.x today) | 711 s | 220 GB | 1.3 GB |
-| `map_once` (#PR1) | 696 s | 199 GB | 1.3 GB |
-| `flipped` (this pull request) | **315 s** | **10.9 GB** | 1.5 GB |
+| `map_once` (#PR1) | 662 s | 200 GB | 1.3 GB |
+| `flipped` (this pull request) | **246 s** | **3.2 GB** | 1.7 GB |
+| `flipped`, `memmap_whole_skims_mb: 0` | 249 s | 10.9 GB | 1.6 GB |
 
 With the skims in the skim cache file's order, the run read the 7.2 GB file
-about 28 times over. With `flipped`, about one and a half times. The steps
+about 28 times over. With `flipped`, less than half of it, once. The steps
 that read the most skims for each row gained the most, in seconds:
 
 | Step | `map_once` | `flipped` |
 |---|---|---|
-| trip_destination | 313.6 | 94.2 |
-| trip_mode_choice | 77.9 | 12.2 |
-| mandatory_tour_scheduling | 74.2 | 31.7 |
-| tour_mode_choice_simulate | 62.0 | 9.8 |
-| compute_accessibility | 3.0 | 11.6 |
+| trip_destination | 262.7 | 72.9 |
+| mandatory_tour_scheduling | 86.4 | 25.6 |
+| trip_mode_choice | 64.5 | 9.7 |
+| tour_mode_choice_simulate | 51.4 | 9.7 |
+| compute_accessibility | 2.3 | 3.0 (8.7 with `memmap_whole_skims_mb: 0`) |
 
-The `jit` run is from earlier, the same day, with 1.x as it is (the same code
-as `jit` here).
+The `jit` run is from an earlier day, with 1.x as it is (the same code as
+`jit` here); that day the same machine ran `map_once` in 696 s, and
+`flipped` before skims were read whole in 315 s. This machine's disk is
+fast, so reading 10.9 GB instead of 3.2 cost little here;
+on a laptop's SSD at SANDAG's scale, it's what made `compute_accessibility`
+slow (below).
 
 With memory to spare (no limit), on the same machine:
 
@@ -107,11 +121,16 @@ choosers at a time, a patch in our test harness, not part of this PR.)
 | compute_disaggregate_accessibility | 3,749 s | 2,475 s |
 | compute_accessibility | 366 s | 13,724 s |
 
-**Open issue: `compute_accessibility`.** It reads a few skims for every
-pair of zones, the order the skim cache file suits and `flipped` suits
-worst: each value brings in its zone pair's whole row of that period's
+**`compute_accessibility`** was slow in these runs, made before the last
+change here (skims read whole). It reads a few skims for every pair of
+zones, the order the skim cache file suits and the flipped files suit
+worst: each value brought in its zone pair's whole row of that period's
 skims, and with about 20 GB of the 160 GB in memory, each chunk of origins
-reads them again. Every other step is as fast or much faster.
+read them again. It now reads those skims whole. On full MTC limited to
+2 GB, `compute_accessibility` alone then read 363 MB from disk instead of
+5.2 GB (`map_once`: 834 MB); in the whole model limited to 4 GB (above),
+it took 3.0 s instead of 8.7 s, with no step slower. SANDAG's `flipped` run is
+being repeated with it.
 
 ## What it costs
 
@@ -124,9 +143,9 @@ reads them again. Every other step is as fast or much faster.
   (7.2 GB) from its 734 MB OMX file, where the skim cache file takes about
   60 s. SANDAG's 1,755 skims (160 GB) on a laptop's SSD: 25 minutes, where
   the skim cache file took 34. Memory while building: about 2 GB.
-- **Steps that read a few skims for every zone pair** are slower this way.
-  `compute_accessibility` took 6.4 s instead of 2 s on full MTC, because
-  each skim's values are now spread across the files.
+- **Memory for skims read whole**: up to `memmap_whole_skims_mb`, 2 GB by
+  default, in each process. A skim takes zones × zones × 4 bytes: 8.7 MB at
+  full MTC's 1,475 zones, 98 MB at SANDAG's 4,947.
 - **Memory reported**: as with `map_once`, the pages read stay mapped, so
   memory logs and tools that show resident memory or the working set count
   them.
@@ -136,38 +155,42 @@ reads them again. Every other step is as fast or much faster.
 - `activitysim/core/flipped_skims.py` (new): the files' layout, how they're
   built (from the OMX files, a block of origins at a time in whole stored
   chunks; from the skim cache file for skims in parquet files), the lookups
-  (indexed as the skim cache's array is, with numpy's rules) and the
-  read-ahead.
+  (indexed as the skim cache's array is, with numpy's rules), the
+  read-ahead, and the skims read whole for lookups of every zone pair.
 - `activitysim/core/skim_dict_factory.py`: `get_skim_data` returns the
   flipped skims when `memmap_skim_access: flipped`. The OMX files are opened
   only if a flipped file has to be built; the skim cache file is built and
   read only then, and only for skims in parquet files.
 - `activitysim/core/configuration/network.py`: `flipped` added to
-  `memmap_skim_access`, with its description.
+  `memmap_skim_access`, with its description, and `memmap_whole_skims_mb`.
 - `activitysim/core/test/test_flipped_skims.py` (new): lookups of one skim,
   of a skim for each row, with positions below zero and past the end,
   against numpy's indexing of the same array; the files reused when built;
   files built from two OMX files (float64, in chunks of 3 origins, built in
   blocks with a part block at the end) against the values the skim cache
-  file would hold.
+  file would hold; which batches of zone pairs count as full blocks; skims
+  read whole, kept up to the memory given, the least recently used pushed
+  out, but never one the same batch read whole.
 - `activitysim/core/test/test_los.py`: `test_one_zone_memmap_skims` also
   for `flipped`, from OMX and from parquet skims, against
   `NumpyArraySkimFactory`'s values; it checks the skim cache file is made
-  only for the parquet skims, and that the flipped files are used as they
-  are once built.
+  only for the parquet skims, that the flipped files are used as they are
+  once built, and that the skims it looks up for every zone pair are read
+  whole.
 - `docs/dev-guide/changes.md`: an entry under Upcoming Changes.
 
 ## Testing
 
-- ActivitySim's CI checks, run as its workflow runs them (`uv sync --locked`,
-  Python 3.12): `black --check`, and pytest of `activitysim.core`,
-  `activitysim.abm.models`, `activitysim.abm.test`, `activitysim.cli` and
-  the tests under `test/`: all passed.
-- `test_los.py`, `test_skim.py` and `test_flipped_skims.py`: 27 passed. The
+- ActivitySim's CI checks, in the environment its workflow makes
+  (`uv sync --locked`, Python 3.12): `black --check`, and pytest of
+  `activitysim.core`, `activitysim.abm.models`, `activitysim.abm.test`,
+  `activitysim.cli` and the tests under `test/`: all passed, before and
+  after the second commit.
+- `test_los.py`, `test_skim.py` and `test_flipped_skims.py`: 29 passed. The
   new tests fail if a lookup through the flipped files returns a wrong value.
 - Whole models with `flipped`, each compared table by table and column by
-  column with the same model run with `NumpyArraySkimFactory`. All
-  identical:
+  column with the same model run with `NumpyArraySkimFactory`, with both
+  commits (and with the first alone). All identical:
 
   | Example | Households | Runs |
   |---|---|---|
@@ -175,12 +198,14 @@ reads them again. Every other step is as fast or much faster.
   | `prototype_arc` | 2,000 | |
   | `production_semcog` (two zones) | 2,000 | |
   | `prototype_mtc` in two processes (`configs_mp`) | all | |
+  | SANDAG's example data (two zones) | 2,000 | |
 
-- Windows 11 (Python 3.13): the three test files, 27 passed; SANDAG's
-  example data (two zones, 2,000 households) with `flipped` identical to
-  skims in memory; SANDAG's full-scale flipped files built from the OMX
-  files (24 minutes), and its whole model at full scale with `flipped`,
-  `map_once` and `jit`, identical (above).
+- Windows 11 (Python 3.13), with the first commit: the three test files,
+  27 passed; SANDAG's example data (two zones, 2,000 households) with
+  `flipped` identical to skims in memory; SANDAG's full-scale flipped files
+  built from the OMX files (24 minutes), and its whole model at full scale
+  with `flipped`, `map_once` and `jit`, identical (above). With the second
+  commit: to be run.
 
 ## For reviewers
 
@@ -188,6 +213,14 @@ reads them again. Every other step is as fast or much faster.
   OMX keys (`SOV_TIME__AM`). Skims are looked up by period, so a lookup's
   skims are in one file. Any grouping gives the same values.
 - **Every skim goes in the files**, as in the skim cache file.
+- **Skims read whole.** A batch of zone pairs is a full block when it has at
+  least as many pairs as zones and its distinct pairs fill at least half of
+  (its origins × its destinations): two bincounts and a bitmap, once per
+  batch (the last 16 are remembered). The skims read whole are kept least
+  recently used first. A batch never pushes out a skim it has read whole
+  itself, so past the memory given it reads the rest from the flipped files.
+  A skim is read whole from where the flipped files are built from, cast the
+  same way, so its values are the files' values.
 - **The read-ahead** knows a batch of zone pairs by a short fingerprint of
   them, and remembers the last 16 batches for each file. A mistaken match
   only leaves the pages to be read as they're touched.

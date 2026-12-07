@@ -10,7 +10,7 @@ laptop's results are in them.
 | Branch | Pull request | Its commits on `main` |
 |---|---|---|
 | `memmap-map-once` | 1: map the skim cache file once (`memmap_skim_access: map_once`, the new default, or `jit`, the old behavior) | one |
-| `memmap-flipped` | 2: files by time period and zone pair (`memmap_skim_access: flipped`), for skims bigger than memory. **On hold:** at SANDAG's full scale its other steps took 1 h against `map_once`'s 4.7 h, but `compute_accessibility` took 3.8 h against 6 min (`results/flipped_accessibility_note.md`), so the whole run was no faster; not to be opened as it is | pull request 1's, then its own |
+| `memmap-flipped` | 2: files by time period and zone pair (`memmap_skim_access: flipped`), for skims bigger than memory. At SANDAG's full scale its other steps took 1 h against `map_once`'s 4.7 h, but `compute_accessibility` took 3.8 h against 6 min (`results/flipped_accessibility_note.md`). Fixed since: lookups of a skim for every zone pair read that skim whole (`memmap_whole_skims_mb`). **Not to be opened** until the laptop's `flipped` run with the fix is in its description | pull request 1's, then two of its own (the second, the fix) |
 | `logsum-dedupe` | 3: tour scheduling computes one mode choice logsum for all durations when the logsums don't read duration (`SHARE_LOGSUMS_ACROSS_DURATIONS`); see its section below | one |
 | `skim-label-lookups` | 4: time-of-day skim lookups map each row's time period to its skim without a Python call per row; see the section at the end | one |
 
@@ -82,6 +82,15 @@ the commit messages the pull requests need.
   finished, identical. `map_once` 4.83 h, `jit` 7.03 h, `flipped` 4.77 h:
   about 1 h for its other steps, but 3.8 h in `compute_accessibility`
   (`map_once`: 6 min), which reads a few skims for every zone pair.
+- **The fix for `compute_accessibility`** (pull request 2's second commit):
+  lookups of a skim for every destination of a set of origins, or every
+  origin of a set of destinations, read the skim whole from the OMX files
+  and keep it, up to `memmap_whole_skims_mb` (2 GB). Full MTC,
+  `compute_accessibility` alone, limited to 2 GB: 363 MB read from disk
+  instead of 5.2 GB (`map_once`: 834 MB). The whole model, 10,000
+  households, limited to 4 GB, the same day: 246 s and 3.2 GB read, against
+  249 s and 10.9 GB without the fix (`map_once`: 662 s, 200 GB); no step
+  slower; identical, as are ARC, SEMCOG and MTC in two processes.
 
 ## To open the pull requests
 
@@ -98,8 +107,8 @@ the commit messages the pull requests need.
    commits in it; its description says so.
 
 Pull request 1's description has its Windows and SANDAG results. Pull
-request 2's has them too, but it is on hold (see the table above): don't
-open it as it is.
+request 2's has them too, from before the fix for `compute_accessibility`:
+open it once the laptop's `flipped` run with the fix is in.
 
 ## On the laptop
 
@@ -110,7 +119,13 @@ ActivitySim 1.x's requirements:
 git fetch origin memmap-pr-testing && git checkout memmap-pr-testing
 ```
 
-Still to run, for pull request 4:
+Still to run, first for pull request 2 (`flipped` again, with the fix):
+
+```bash
+python memmap_pr_testing/sandag_laptop.py --work S:/asim1_pr --again --stages code small runs compare --runs flipped
+```
+
+Then for pull request 4:
 
 ```bash
 python memmap_pr_testing/labels_windows_check.py
