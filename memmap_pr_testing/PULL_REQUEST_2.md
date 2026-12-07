@@ -94,11 +94,14 @@ With memory to spare (no limit), on the same machine:
 |---|---|---|
 | `NumpyArraySkimFactory` (the default) | 320 s, of which 59 s loading the skims | 8.7 GB |
 | `MemMapSkimFactory`, `jit` | 319 s | 1.3 GB |
-| `MemMapSkimFactory`, `map_once` | 278 s | 1.3 GB |
-| `MemMapSkimFactory`, `flipped` | 297 s | 1.6 GB |
+| `MemMapSkimFactory`, `map_once` | 231 s | 1.3 GB |
+| `MemMapSkimFactory`, `flipped` | 255 s | 1.7 GB |
 
-With memory to spare, `flipped` gains nothing: the skims stay in memory
-after they're first read either way. It's for skims that don't fit.
+`map_once` and `flipped` are from the same day as the runs above; the first
+two from the earlier day, when `map_once` took 278 s. With memory to spare,
+`flipped` gains nothing and is about 10% slower than `map_once`: the skims
+stay in memory after they're first read either way. It's for skims that
+don't fit.
 
 SANDAG at full scale (4,947 zones, 1,755 skims, 172 GB as the skim cache
 file), 10,000 households, one process, on a Windows 11 laptop with 30 GB
