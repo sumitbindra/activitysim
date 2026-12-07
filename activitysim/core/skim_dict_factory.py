@@ -758,7 +758,12 @@ class MemMapSkimFactory(AbstractSkimFactory):
             folder = os.path.join(
                 self.network_los.state.filesystem.get_cache_dir(), f"flipped_{skim_tag}"
             )
-            return SkimData(flipped_skims.FlippedSkims(skim_info, folder, open_source))
+            whole_mb = self.network_los.setting("memmap_whole_skims_mb", 2048)
+            return SkimData(
+                flipped_skims.FlippedSkims(
+                    skim_info, folder, open_source, int(whole_mb * 2**20)
+                )
+            )
 
         if not os.path.isfile(skim_cache_path):
             self.copy_omx_to_mmap_file(skim_info)
