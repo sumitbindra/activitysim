@@ -53,6 +53,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 30 | SANDAG's `adjust_auto_operating_cost` scales vehicle operating costs to the target mean over each process's vehicles, so in a multiprocess run every trip's operating cost depends on the number of processes; `tour_id_temp` (a per-process counter) goes to the output | Reproducibility; model extension | Measured (SANDAG example, 5,000 households, 1 and 2 processes: every vehicle's cost ±0.18%, 12,335 trips' costs, 8,636 tour logsums, 2 trip modes) | Not reported |
 | 31 | Memory-mapped skims (`MemMapSkimFactory`): the default order takes a sixth of the memory for 30% more time; the other order (`ROW_MAJOR_LAYOUT = False`) makes the run three times slower, uses as much memory as skims in memory, and its cache file takes over 30 minutes to build | Speed and memory | Measured (MTC full zones, 10,000 households, whole model; results identical) | Not reported |
 | 32 | Memory-mapped skims: mapping the cache file once (1.x's own unused `JIT = False` branch) runs as fast as skims in memory with a seventh of the memory; with memory short, files by time period and zone pair keep that speed, where 1.x's order reads the file 30 times over and takes 2.2 times as long | Speed and memory | Measured (MTC full zones, 10,000 households, whole model, prototype; results identical, also on the shipped examples, two-zone and in two processes) | Not reported |
+| 33 | Location choice logsums: the join with the persons table and the logsum preprocessor run on every sampled (chooser, destination) row at once; `explicit_chunk` reaches only the utilities after them | Memory | From reading the code; seen at SANDAG's full scale (disaggregate accessibility: 5.5 million rows at once; on a 30 GB laptop, three runs ran out of memory there) | Not reported |
 
 ---
 
@@ -1334,6 +1335,40 @@ The pull requests' descriptions, and the checks still to run on the
 branch `memmap-pr-testing`. The prototype and the probes that measured
 it (`probes/skim_layout/asim1/`) were removed once the change had
 branches of its own; they are in this repository's history.
+
+---
+
+## 33. Location choice logsums: every sampled row at once, whatever the chunk setting
+
+**Evidence: from reading the code; seen at SANDAG's full scale.**
+
+**What happens.** `run_location_choice` (`abm/models/location_choice.py`)
+runs each segment in three parts: the sample of destinations, the logsums,
+and the choice. The sample and the choice work through the choosers a chunk
+at a time (`explicit_chunk`, or 1.x's adaptive chunking). The logsums don't:
+`run_location_logsums` joins every sampled (chooser, destination) row with
+`persons_merged`, and `compute_location_choice_logsums`
+(`abm/models/util/logsums.py`) runs the logsum preprocessor, with its skim
+lookups, on all of those rows. Only `simple_simulate_logsums`, after them,
+is chunked. So this part's memory grows with the choosers times the sample
+size, whatever the chunk setting.
+
+**Where it shows.** SANDAG's disaggregate accessibility runs the location
+models for a proto-population: 5,000 origins (`ORIGIN_SAMPLE_SIZE`), 100
+destinations sampled for each (`DESTINATION_SAMPLE_SIZE`). At full scale its
+workplace logsums for one segment have 5,536,620 rows
+(`workplace_location.accessibilities.logsums.mngt_busi_scic_arts`). On a
+30 GB Windows laptop, with `chunk_training_mode: explicit` and
+`explicit_chunk: 2000` for disaggregate accessibility and the location
+models, all three runs of the whole model (its skims memory-mapped three
+ways) ran out of memory there within 11 minutes. On SANDAG's example data
+the same step has 620,235 rows, and it is where those runs' own memory is
+highest (5.0 to 6.1 GB). SANDAG runs its model on a server with 1 TB of
+memory, with chunking off.
+
+**Suggested change.** Chunk the logsum part over choosers as the sample and
+the choice are: the join and the preprocessor along with the utilities, or
+the three parts together for each chunk of choosers. Not tried.
 
 ---
 
