@@ -121,11 +121,11 @@ memory, can set `memmap_skim_access: jit`.
 
 - Earlier, with the same code applied as a patch, `prototype_mwcog` and
   `prototype_mtc_extended` gave identical results too.
-- Windows 11 (Python 3.13, numpy 2.4): `test_los.py` and `test_skim.py`,
-  22 passed; MTC's example (2,000 households) with `map_once` and `jit`, in
-  two processes (all households) with `map_once`, and SEMCOG's (two zones,
-  2,000 households) with `map_once`: all identical to `main` with skims in
-  memory.
+- Windows 11: `test_los.py` and `test_skim.py`, 22 passed (Python 3.13,
+  numpy 2.4); MTC's example (2,000 households) with `map_once` and `jit`,
+  in two processes (all households) with `map_once`, and SEMCOG's (two
+  zones, 2,000 households) with `map_once`: all identical to `main` with
+  skims in memory (Python 3.10, numpy 2.2).
 
 ## For reviewers
 

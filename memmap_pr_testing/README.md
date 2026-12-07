@@ -55,8 +55,15 @@ the commit messages the pull requests need.
 - **On the Windows laptop** (`windows_check.py`, pull request 1): the skim
   tests passed, and MTC (one and two processes) and SEMCOG with `map_once`
   and `jit` were identical to `main` with skims in memory.
-- Not yet: SANDAG at full scale (`sandag_laptop.py`, both pull requests),
-  which is also pull request 2's Windows check.
+- **On the laptop, `sandag_laptop.py`** (both pull requests; its report is
+  in `results/`): the skim tests passed, and on SANDAG's example data
+  `flipped` was identical to skims in memory. At full scale the flipped
+  files were built from the OMX files in 25 minutes (the skim cache file in
+  34), but all three runs stopped for memory in disaggregate accessibility,
+  before the skims mattered: 1.x computes its location logsums for all
+  60,000 proto-population workers at once (5.5 million rows), and its
+  explicit chunk doesn't reach that part.
+- Not yet: SANDAG's whole model at full scale.
 
 ## To open the pull requests
 
