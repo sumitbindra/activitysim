@@ -225,6 +225,11 @@ def test_one_zone_memmap_skims(tmp_path, memmap_skim_access, configs):
             skim_dict.lookup_3d(orig, dest, periods, key),
             expected.lookup_3d(orig, dest, periods, key),
         )
+    if memmap_skim_access == "flipped":
+        # every zone pair at once: each skim read whole (and kept, there's room)
+        assert sorted(skim_data._whole) == sorted(
+            expected.skim_info.block_offsets.values()
+        )
 
 
 def test_two_zone():

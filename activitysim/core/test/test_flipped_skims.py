@@ -11,7 +11,7 @@ import openmatrix as omx
 from activitysim.core import flipped_skims
 
 
-def _skims(tmp_path):
+def _skims(tmp_path, whole_skims=0):
     # five skims of 7 zones: two time periods of two skims each, and one without a period
     names = ["SOV__AM", "DIST", "SOV__PM", "BUS__AM", "BUS__PM"]
     zones = 7
@@ -29,7 +29,9 @@ def _skims(tmp_path):
         calls.append(1)
         return flipped_skims.CacheRows(cache)
 
-    flipped = flipped_skims.FlippedSkims(skim_info, tmp_path / "flipped", open_source)
+    flipped = flipped_skims.FlippedSkims(
+        skim_info, tmp_path / "flipped", open_source, whole_skims * zones * zones * 4
+    )
     return cache, skim_info, flipped, calls
 
 
@@ -110,3 +112,56 @@ def test_page_runs():
     npt.assert_array_equal(count, [2, 1])
     first, count = flipped_skims.page_runs(np.array([], dtype=np.int64), 10, 64)
     assert len(first) == len(count) == 0
+
+
+def test_full_block():
+    zones = 7
+    every = np.arange(zones * zones)
+    assert flipped_skims.full_block(every, zones)
+    # every destination of two origins, and every origin of two destinations
+    o, d = np.repeat([2, 5], zones), np.tile(np.arange(zones), 2)
+    assert flipped_skims.full_block(o * zones + d, zones)
+    assert flipped_skims.full_block(d * zones + o, zones)
+    # repeated pairs, as two-zone models' lookups of zones by MAZ have
+    assert flipped_skims.full_block(np.repeat(o * zones + d, 3), zones)
+    # one zone's worth of pairs at least
+    assert not flipped_skims.full_block(np.array([3, 3, 3, 3, 3, 3, 3, 3]), zones)
+    assert not flipped_skims.full_block(np.arange(zones - 1), zones)
+    # scattered pairs: a sample of destinations for each origin
+    rng = np.random.default_rng(3)
+    o = np.repeat(np.arange(zones), 2)
+    d = rng.integers(0, zones, len(o))
+    assert not flipped_skims.full_block(o * zones + d, zones)
+
+
+def test_whole_skims(tmp_path):
+    # lookups of full blocks of zone pairs read their skims whole, two at most
+    cache, skim_info, flipped, calls = _skims(tmp_path, whole_skims=2)
+    zones = 7
+    o, d = np.repeat([2, 5], zones), np.tile(np.arange(zones), 2)
+    for b in (0, 3, 0):  # SOV__AM and BUS__AM, every destination of two origins
+        npt.assert_array_equal(flipped[b, o, d], cache[b, o, d])
+    assert len(calls) == 3  # opened to build the files, and to read each skim whole
+    assert list(flipped._whole) == [3, 0]
+    # every origin of two destinations: SOV__PM pushes out BUS__AM, used least recently
+    npt.assert_array_equal(flipped[2, d, o], cache[2, d, o])
+    assert list(flipped._whole) == [0, 2]
+    # the same batch of pairs: DIST pushes out SOV__AM, but a batch doesn't push
+    # out the skims it has read whole itself, so BUS__PM is read from the flipped files
+    for b in (1, 4):
+        npt.assert_array_equal(flipped[b, d, o], cache[b, d, o])
+    assert list(flipped._whole) == [2, 1]
+    assert len(calls) == 5
+    # scattered pairs, and time periods row by row, from the flipped files
+    rng = np.random.default_rng(4)
+    orig, dest = rng.integers(0, zones, 30), rng.integers(0, zones, 30)
+    npt.assert_array_equal(flipped[0, orig, dest], cache[0, orig, dest])
+    offsets = rng.integers(0, len(cache), len(o))
+    npt.assert_array_equal(flipped[offsets, o, d], cache[offsets, o, d])
+    assert list(flipped._whole) == [2, 1]
+    assert len(calls) == 5
+
+    # none read whole without memory for them
+    cache, skim_info, flipped, calls = _skims(tmp_path / "none", whole_skims=0)
+    npt.assert_array_equal(flipped[0, o, d], cache[0, o, d])
+    assert not flipped._whole and calls == [1]

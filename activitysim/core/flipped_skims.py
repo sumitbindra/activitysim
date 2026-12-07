@@ -27,6 +27,16 @@ needed, a block of origins at a time, in the cache directory's
 which isn't needed: it's built (and read) only for skims in parquet files.
 The values are copied as the skim cache file gets them, never changed, so the
 results are the same as with the skim cache file.
+
+Some lookups read a skim for every destination of a set of origins, or every
+origin of a set of destinations: accessibility does, and so does sampling
+from every destination. In the flipped files that touches each of those zone
+pairs' rows, holding all of the period's skims, to use one value from each;
+for the reversed pairs the rows are spread over the whole file. Such a skim
+is read whole instead, from where the files are built from (the OMX files,
+or the skim cache file), and kept in memory for later lookups, up to
+``memmap_whole_skims_mb`` (setting it to 0 turns this off). Its values are
+the ones the flipped files hold.
 """
 
 from __future__ import annotations
@@ -50,6 +60,9 @@ BATCHES_REMEMBERED = (
     16  # per file: a batch's pages are asked for at its first lookup there
 )
 PREFETCH_CHUNK = 1 << 14  # page ranges per PrefetchVirtualMemory call
+# a batch of zone pairs is a full block when its pairs fill at least this much of
+# (its origins x its destinations), and are at least one zone's worth
+FULL_BLOCK = 0.5
 MADV_WILLNEED = getattr(mmap, "MADV_WILLNEED", None)
 
 
@@ -75,6 +88,31 @@ def page_runs(first_byte, row_bytes: int, page: int = mmap.PAGESIZE):
     starts = lo[np.r_[0, new]]
     ends = hi[np.r_[new - 1, len(lo) - 1]]
     return starts, ends - starts + 1
+
+
+def fingerprint(rows: np.ndarray) -> tuple:
+    """A short fingerprint of a batch of zone pairs' rows."""
+    return len(rows), int(rows.sum()), rows[:: max(1, len(rows) // 64)].tobytes()
+
+
+def full_block(rows: np.ndarray, zones: int) -> bool:
+    """
+    Whether these zone pairs' rows (origin * zones + destination) are a full
+    block: every destination of their origins, or every origin of their
+    destinations, near enough (``FULL_BLOCK``), and at least ``zones`` pairs.
+    """
+    if len(rows) < zones:
+        return False
+    orig = rows // zones
+    origins = np.count_nonzero(np.bincount(orig, minlength=zones))
+    destinations = np.count_nonzero(np.bincount(rows - orig * zones, minlength=zones))
+    block = origins * destinations
+    if len(rows) < FULL_BLOCK * block:  # too few rows to fill it, repeats or not
+        return False
+    seen = np.zeros(zones * zones, dtype=bool)  # the distinct pairs, without sorting
+    seen[rows] = True
+    pairs = np.count_nonzero(seen)
+    return pairs >= zones and pairs >= FULL_BLOCK * block
 
 
 def _windows_prefetcher():
@@ -130,15 +168,14 @@ class FlippedFile:
         self.row_bytes = num_skims * self.data.dtype.itemsize
         self._batches = OrderedDict()
 
-    def prefetch_once(self, rows: np.ndarray) -> None:
+    def prefetch_once(self, rows: np.ndarray, key: tuple) -> None:
         """
         Ask for these rows' pages, unless this batch's were asked for already.
-        A batch is known by a short fingerprint of its rows. A mistaken match
-        only leaves the pages to be read as they are touched.
+        A batch is known by a short fingerprint of its rows (``key``). A
+        mistaken match only leaves the pages to be read as they are touched.
         """
         if not len(rows):
             return
-        key = (len(rows), int(rows.sum()), rows[:: max(1, len(rows) // 64)].tobytes())
         if key in self._batches:
             self._batches.move_to_end(key)
             return
@@ -263,7 +300,7 @@ class FlippedSkims:
     zero counts from the end; one past the last is an IndexError).
     """
 
-    def __init__(self, skim_info, folder, open_source):
+    def __init__(self, skim_info, folder, open_source, whole_skims_bytes: int = 0):
         """
         Parameters
         ----------
@@ -272,8 +309,11 @@ class FlippedSkims:
             where the flipped files are kept (made if missing)
         open_source : callable
             returns where to read the skims from to build a file (an
-            ``OmxRows`` or ``CacheRows``); called only if a flipped file has
-            to be built, and closed after
+            ``OmxRows`` or ``CacheRows``); called if a flipped file has to be
+            built, and each time a skim is read whole, and closed after
+        whole_skims_bytes : int
+            memory for skims read whole, for lookups of full blocks of zone
+            pairs (0: none, read those from the flipped files too)
         """
         self._shape = tuple(int(n) for n in skim_info.skim_data_shape)
         num_skims, zones, zones2 = self._shape
@@ -322,6 +362,21 @@ class FlippedSkims:
             source.close()
         logger.info(f"flipped skims: {len(self.files)} files in {folder}")
 
+        self._open_source = open_source
+        self._dtype = dtype
+        self._skim_bytes = zones * zones * dtype.itemsize
+        self._whole_bytes = int(whole_skims_bytes)
+        # block offset -> the skim read whole (flat), least recently used first
+        self._whole = OrderedDict()
+        # batch fingerprint -> block offsets read whole for it, or None
+        self._blocks = OrderedDict()
+        if self._whole_bytes >= self._skim_bytes:
+            logger.info(
+                "flipped skims: lookups of full blocks of zone pairs read their skims "
+                f"whole, up to {self._whole_bytes // self._skim_bytes} skims "
+                f"({self._whole_bytes / 2**20:.0f} MB)"
+            )
+
     @property
     def shape(self):
         return self._shape
@@ -355,7 +410,54 @@ class FlippedSkims:
         return out.reshape(shape)
 
     def _read(self, offset: int, rows: np.ndarray) -> np.ndarray:
+        key = fingerprint(rows)
+        if self._whole_bytes >= self._skim_bytes:
+            skim = self._whole_skim(offset, rows, key)
+            if skim is not None:
+                return skim[rows]
         f, j = self.where[offset]
         file = self.files[f]
-        file.prefetch_once(rows)
+        file.prefetch_once(rows, key)
         return np.asarray(file.data[rows, j])
+
+    def _whole_skim(self, offset: int, rows: np.ndarray, key: tuple):
+        """
+        The skim read whole (flat), if these rows (fingerprint ``key``) are a
+        full block of zone pairs and it fits; else None. A batch doesn't push
+        out a skim it has read whole itself: past what fits, it reads the
+        flipped files.
+        """
+        if key in self._blocks:
+            self._blocks.move_to_end(key)
+            used = self._blocks[key]
+        else:
+            used = set() if full_block(rows, self.zones) else None
+            self._blocks[key] = used
+            if len(self._blocks) > BATCHES_REMEMBERED:
+                self._blocks.popitem(last=False)
+        if used is None:
+            return None
+        if offset in self._whole:
+            self._whole.move_to_end(offset)
+            used.add(offset)
+            return self._whole[offset]
+        others = [b for b in self._whole if b not in used]  # least recently used first
+        room = self._whole_bytes - len(self._whole) * self._skim_bytes
+        if room + len(others) * self._skim_bytes < self._skim_bytes:
+            return None
+        for b in others:
+            if room >= self._skim_bytes:
+                break
+            del self._whole[b]
+            room += self._skim_bytes
+        source = self._open_source()  # rarely: closed after
+        try:
+            # a copy in memory, cast as the flipped files' values were
+            skim = np.array(
+                source.rows(offset, 0, self.zones), dtype=self._dtype
+            ).reshape(-1)
+        finally:
+            source.close()
+        self._whole[offset] = skim
+        used.add(offset)
+        return skim
