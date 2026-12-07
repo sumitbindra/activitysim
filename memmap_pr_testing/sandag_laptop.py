@@ -40,6 +40,14 @@ their choosers a number at a time: accessibility 100 origins
 disaggregate accessibility 2,000 choosers (``--explicit-chunk``). 1.x's
 chunking doesn't change results.
 
+The full-scale runs also have the harness's patch ``location_logsum_blocks``
+(``asim_core/harness/asim1_patches.py``; ``--no-logsum-blocks`` leaves it
+out): 1.x's location and tour destination choices compute their logsums for
+every sampled (chooser, destination) row at once, which its chunking doesn't
+reach. In SANDAG's disaggregate accessibility that is 5.5 million rows, more
+than 30 GB of memory holds. The patch computes them a block of choosers at a
+time; the logsums are the same numbers.
+
 From the repository root, in the environment with ActivitySim 1.x's
 requirements (numpy, pandas, numba, openmatrix, tables, psutil...)::
 
@@ -332,6 +340,18 @@ def num(r: dict, col: str) -> float | None:
     return float(v) if v not in (None, "") else None
 
 
+def steps_started(out: Path) -> list[str]:
+    """The steps 1.x's log says it started, in order (a stopped run's profile may have none)."""
+    log = out / "activitysim.log"
+    started = []
+    if log.exists():
+        with open(log, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if "#run_model running step " in line:
+                    started.append(line.rsplit("running step ", 1)[1].strip())
+    return started
+
+
 def run_row(label: str, res: dict | None, out: Path, steps: list[str]) -> str:
     if res is None:
         return f"| {label} | not run | | | | | | |"
@@ -340,7 +360,9 @@ def run_row(label: str, res: dict | None, out: Path, steps: list[str]) -> str:
     if res["rc"] == 0 and not res.get("stopped"):
         result = "finished"
     else:
-        nxt = next((s for s in steps if s not in done), "?")
+        started = steps_started(out)
+        nxt = started[-1] if started else next((s for s in steps if s not in done), "?")
+        done = done or started[:-1]
         result = f"{res.get('stopped') or 'failed (exit ' + str(res['rc']) + ')'}, in {nxt}"
     steps_s = sum(num(r, "wall_s") or 0 for r in rows)
 
@@ -393,7 +415,10 @@ def write_report(work: Path, state: dict, args, steps: list[str]) -> None:
         lines += [""]
     runs = state.get("runs", {})
     if runs:
+        blocks = "; ".join(f"{label} {'yes' if r.get('logsum_blocks') else 'no'}" for label, r in runs.items() if r)
         lines += ["## Whole model, full scale", "",
+                  f"1.x's location logsums in blocks of choosers (harness patch `location_logsum_blocks`): {blocks}.",
+                  "",
                   "Own memory: the process's private bytes (Windows) or anonymous memory (Linux), the highest of any "
                   "step. Working set: with the skim pages mapped. Room: for the processes' own memory, the lowest. "
                   "Disk read: all drives, during the run.", "",
@@ -444,6 +469,8 @@ def main(argv=None) -> int:
     p.add_argument("--stages", nargs="+", default=["check", "code", "small", "runs", "compare"])
     p.add_argument("--again", action="store_true", help="redo stages and runs already done")
     p.add_argument("--force", action="store_true", help="go on even if the disk check finds too little room")
+    p.add_argument("--no-logsum-blocks", action="store_true",
+                   help="full-scale runs without the harness's location_logsum_blocks patch (1.x as it is)")
     args = p.parse_args(argv)
 
     import psutil
@@ -542,10 +569,10 @@ def main(argv=None) -> int:
         if rc:
             return 4
 
-    def model_cmd(label, cfg, data_dir, households):
+    def model_cmd(label, cfg, data_dir, households, patches=()):
         return [HARNESS / "run_asim1.py", "--example-dir", example, "--configs", cfg, "configs/common",
                 "configs/resident", "--data", data_dir, "--ext", "extensions", "--households", households,
-                "--out", work / label, "--split-memory"]
+                "--out", work / label, "--split-memory", *(["--patch", *patches] if patches else [])]
 
     def compare(a: Path, b: Path) -> str:
         c = subprocess.run([sys.executable, HARNESS / "compare_asim1_runs.py", a, b], cwd=REPO, env=env,
@@ -613,11 +640,17 @@ def main(argv=None) -> int:
 
     if "runs" in args.stages:
         runs = state.setdefault("runs", {})
+        blocks = not args.no_logsum_blocks
+        pending = []
         for label in args.runs:
             done = runs.get(label)
-            if done and not args.again and not interrupted([done]):
+            if done and not args.again and not interrupted([done]) and done.get("logsum_blocks") == blocks:
                 print(f"== full_{label}: done before, kept", flush=True)
-                continue
+            else:
+                pending.append(label)
+        # the runs whose skim files are on disk first, so they aren't built again
+        pending.sort(key=lambda label: label != "in_memory" and not skims_path(SKIM_FILES[label]).exists())
+        for label in pending:
             if label != "in_memory":
                 built = prepare(SKIM_FILES[label])
                 if interrupted([built]):
@@ -630,8 +663,10 @@ def main(argv=None) -> int:
                           args.explicit_chunk, args.accessibility_chunk)
             if (work / f"full_{label}").exists():
                 shutil.rmtree(work / f"full_{label}")
-            runs[label] = run_watched(model_cmd(f"full_{label}", cfg, data, args.households),
+            runs[label] = run_watched(model_cmd(f"full_{label}", cfg, data, args.households,
+                                                ["location_logsum_blocks"] if blocks else []),
                                       work / f"full_{label}.log", env, args.max_hours, args.min_room_gb)
+            runs[label]["logsum_blocks"] = blocks
             save()
             r = runs[label]
             print(f"   exit {r['rc']}, {r['secs'] / 3600:.2f} h{', ' + r['stopped'] if r['stopped'] else ''}",
