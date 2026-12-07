@@ -52,8 +52,8 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 29 | Trips chosen again in `trip_purpose_and_destination` keep the destination logsum of their first destination (or none); school escort trips are not set apart there | Bug | Measured (MTC 100 and SANDAG 5,000 households with `testing_fail_trip_destination`: 217 and 65 trips) | Not reported |
 | 30 | SANDAG's `adjust_auto_operating_cost` scales vehicle operating costs to the target mean over each process's vehicles, so in a multiprocess run every trip's operating cost depends on the number of processes; `tour_id_temp` (a per-process counter) goes to the output | Reproducibility; model extension | Measured (SANDAG example, 5,000 households, 1 and 2 processes: every vehicle's cost ±0.18%, 12,335 trips' costs, 8,636 tour logsums, 2 trip modes) | Not reported |
 | 31 | Memory-mapped skims (`MemMapSkimFactory`): the default order takes a sixth of the memory for 30% more time; the other order (`ROW_MAJOR_LAYOUT = False`) makes the run three times slower, uses as much memory as skims in memory, and its cache file takes over 30 minutes to build | Speed and memory | Measured (MTC full zones, 10,000 households, whole model; results identical) | Not reported |
-| 32 | Memory-mapped skims: mapping the cache file once (1.x's own unused `JIT = False` branch) runs as fast as skims in memory with a seventh of the memory; with memory short, files by time period and zone pair keep that speed, where 1.x's order reads the file 30 times over and takes 2.2 times as long | Speed and memory | Measured (MTC full zones, 10,000 households, whole model, prototype; results identical, also on the shipped examples, two-zone and in two processes) | Not reported |
-| 33 | Location choice logsums: the join with the persons table and the logsum preprocessor run on every sampled (chooser, destination) row at once; `explicit_chunk` reaches only the utilities after them | Memory | From reading the code; seen at SANDAG's full scale (disaggregate accessibility: 5.5 million rows at once; on a 30 GB laptop, three runs ran out of memory there); patch tested (SANDAG example: results identical, that step's memory 6.0 to 2.2 GB) | Not reported |
+| 32 | Memory-mapped skims: mapping the cache file once (1.x's own unused `JIT = False` branch) runs as fast as skims in memory with a seventh of the memory; with memory short, files by time period and zone pair keep that speed, where 1.x's order reads the file 30 times over and takes 2.2 times as long | Speed and memory | Measured (MTC full zones, 10,000 households, whole model, prototype; results identical, also on the shipped examples, two-zone and in two processes; SANDAG full scale on a 30 GB laptop: mapped once 4.8 h against 7.0 h, flipped files 1 h for all steps but accessibility, which takes them 3.8 h); pull requests drafted, the second on hold | Not reported |
+| 33 | Location choice logsums: the join with the persons table and the logsum preprocessor run on every sampled (chooser, destination) row at once; `explicit_chunk` reaches only the utilities after them | Memory | From reading the code; seen at SANDAG's full scale (disaggregate accessibility: 5.5 million rows at once; on a 30 GB laptop, three runs ran out of memory there); patch tested (SANDAG example: results identical, that step's memory 6.0 to 2.2 GB; with it, SANDAG's full scale runs on the laptop) | Not reported |
 
 ---
 
@@ -1376,8 +1376,19 @@ each one commit on ActivitySim's `main`, ready to open:
    byte for byte the files built from the cache file; capped at 4 GB,
    315 s against 696 s mapped once.
 
-The pull requests' descriptions, and the checks still to run on the
-32 GB Windows laptop (Windows, and SANDAG's full-scale model), are on the
+**SANDAG at full scale** (4,947 zones, 1,755 skims, 172 GB as the cache
+file), 10,000 households, one process, on the 30 GB Windows laptop, with
+the logsum patch of finding 33: all three ways finished, identical.
+Mapped once 4.83 h, as shipped (`jit`) 7.03 h, flipped 4.77 h. Flipped's
+other steps took about 1 h against mapped once's 4.7 h (trip destination
+434 s against 8,929 s, non-mandatory tour scheduling 64 s against
+1,272 s), but `compute_accessibility` took it 3.8 h against 6 minutes:
+that step reads a few skims for every zone pair, the order the cache file
+suits and the flipped files suit worst. So pull request 2 is on hold until
+that step is fixed; pull request 1 is ready, with its Windows and SANDAG
+results.
+
+The pull requests' descriptions and the laptop's reports are on the
 branch `memmap-pr-testing`. The prototype and the probes that measured
 it (`probes/skim_layout/asim1/`) were removed once the change had
 branches of its own; they are in this repository's history.
@@ -1423,7 +1434,9 @@ rows, and the logsums go back in the rows' order. On SANDAG's example data
 (2,000 households, skims in memory, explicit chunking), with blocks of
 5,000 rows so that every logsum step ran in many blocks, every table was
 identical to the unpatched run, and the run's own memory peak, in
-disaggregate accessibility both times, went from 6.0 to 2.2 GB.
+disaggregate accessibility both times, went from 6.0 to 2.2 GB. At
+SANDAG's full scale (10,000 households, 30 GB laptop) it let all three
+memory-mapped runs of finding 32 finish, with own memory at most 14.2 GB.
 
 ---
 
