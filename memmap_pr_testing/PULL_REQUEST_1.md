@@ -126,6 +126,15 @@ memory, can set `memmap_skim_access: jit`.
   in two processes (all households) with `map_once`, and SEMCOG's (two
   zones, 2,000 households) with `map_once`: all identical to `main` with
   skims in memory (Python 3.10, numpy 2.2).
+- SANDAG at full scale (4,947 zones, 1,755 skims, 172 GB as the skim cache
+  file, much more than memory), 10,000 households, one process, on a
+  Windows 11 laptop with 30 GB of memory: `map_once` 4.83 h, `jit` 7.03 h,
+  identical. `jit` was slower mostly in disaggregate accessibility (8,861 s
+  against 3,749 s) and trip destination (10,745 s against 8,929 s). For
+  1.x to fit in memory at all, these runs computed disaggregate
+  accessibility's location logsums a block of choosers at a time (a patch
+  in our test harness, not part of this PR; on SANDAG's example data it
+  changed no result).
 
 ## For reviewers
 
