@@ -1387,8 +1387,8 @@ that step reads a few skims for every zone pair, the order the cache file
 suits and the flipped files suit worst. Pull request 1 is ready, with its
 Windows and SANDAG results.
 
-**The fix for `compute_accessibility`** (pull request 2's commit,
-amended). Accessibility looks up a skim for every destination of a block
+**The fix for `compute_accessibility`** (a second commit on pull request
+2's branch). Accessibility looks up a skim for every destination of a block
 of origins, and the reversed pairs; destination sampling for every
 destination of its choosers' zones. From the flipped files each value
 brings in its zone pair's row of all the period's skims, and the reversed
