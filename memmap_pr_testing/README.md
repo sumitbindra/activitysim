@@ -1,22 +1,25 @@
-# Two pull requests to ActivitySim: memory-mapped skims
+# Pull requests to ActivitySim: memory-mapped skims and scheduling logsums
 
-Two changes to ActivitySim 1.x's `MemMapSkimFactory`, ready to open as pull
-requests from this fork, and the checks still to run on the 32 GB Windows
-laptop. This branch is only for those: delete it once the pull requests are
-open and the laptop's results are in them.
+Two changes to ActivitySim 1.x's `MemMapSkimFactory` and one to its tour
+scheduling, ready to open as pull requests from this fork, and the checks
+still to run on the 32 GB Windows laptop (for the first two). This branch
+is only for those: delete it once the pull requests are open and the
+laptop's results are in them.
 
 | Branch | Pull request | Its commits on `main` |
 |---|---|---|
 | `memmap-map-once` | 1: map the skim cache file once (`memmap_skim_access: map_once`, the new default, or `jit`, the old behavior) | one |
 | `memmap-flipped` | 2: files by time period and zone pair (`memmap_skim_access: flipped`), for skims bigger than memory | pull request 1's, then its own |
+| `logsum-dedupe` | 3: tour scheduling computes one mode choice logsum for all durations when the logsums don't read duration (`SHARE_LOGSUMS_ACROSS_DURATIONS`); see the section at the end | one |
 
-Both start from this fork's `main` at `e945c4c`, ActivitySim's `main` as of
+All three start from this fork's `main` at `e945c4c`, ActivitySim's `main` as of
 4 December 2026. The commits are yours (your GitHub no-reply address), with
 the commit messages the pull requests need.
 
 | File | What it is |
 |---|---|
-| `PULL_REQUEST_1.md`, `PULL_REQUEST_2.md` | each pull request's title and description, to paste on GitHub |
+| `PULL_REQUEST_1.md`, `PULL_REQUEST_2.md`, `PULL_REQUEST_3.md` | each pull request's title and description, to paste on GitHub |
+| `logsum_dedupe_bits.py` | pull request 3: every scheduling logsum computed both ways and compared bit for bit (ARC) |
 | `windows_check.py` | pull request 1 on this computer: 1.x's skim tests, and the MTC and SEMCOG examples against skims in memory (20 to 40 minutes) |
 | `sandag_laptop.py` | both pull requests on SANDAG's full-scale model (a day or more) |
 
@@ -131,3 +134,51 @@ committed, in a work folder; your checkout isn't changed.
   writes `report.md` in the work folder after each stage.
 
 Paste both reports back to Claude to fill in the pull requests' lines.
+
+## Pull request 3: tour scheduling logsums shared across durations
+
+Branch `logsum-dedupe`, one commit on this fork's `main` at `e945c4c`, yours
+(your GitHub no-reply address). It is asim1 finding 2 as a change to 1.x:
+without a `tour_departure_and_duration_segments.csv` file, and when the tour
+mode choice formulas and their preprocessor never read `duration`, tour
+scheduling computes one logsum per tour and (departure period, return
+period) instead of one per duration as well. Among the examples only ARC's
+mandatory tour scheduling takes it; the others have the segments file or
+read `duration`.
+
+How it was checked, on Linux (4 CPUs, 15 GB):
+
+- ActivitySim's CI checks as its workflow runs them (`uv sync --locked`,
+  Python 3.12): all passed, the new tests included.
+- ARC, 4,000 households, with the setting on and off: every table and column
+  identical; mandatory tour scheduling 15.6 s against 51.4 s, the run's
+  memory peak 1.4 against 2.9 GB.
+- `logsum_dedupe_bits.py`: all 6,360,778 logsums bit for bit identical; 81,759
+  computed instead of 1,245,334.
+- ARC, all 24,061 households: 333 s, 5.8 GB peak (1.x without it ran out of
+  memory, about 14 GB, in an earlier run).
+
+To repeat the ARC comparison (from the repository root, with the
+`logsum-dedupe` branch's 1.x installed; `off_configs` holds a
+`mandatory_tour_scheduling.yaml` with `inherit_settings: True` and
+`SHARE_LOGSUMS_ACROSS_DURATIONS: False`):
+
+```bash
+python asim_core/harness/run_asim1.py --example-dir <prototype_arc> --households 4000 --out work/arc_on
+```
+
+```bash
+python asim_core/harness/run_asim1.py --example-dir <prototype_arc> --configs <off_configs> configs --households 4000 --out work/arc_off
+```
+
+```bash
+python asim_core/harness/compare_asim1_runs.py work/arc_off work/arc_on
+```
+
+```bash
+python memmap_pr_testing/logsum_dedupe_bits.py <prototype_arc> work/arc_bits
+```
+
+To open it: <https://github.com/ActivitySim/activitysim/compare/main...sumitbindra:activitysim:logsum-dedupe>,
+with the title and description from `PULL_REQUEST_3.md`. It doesn't depend
+on pull requests 1 or 2.
