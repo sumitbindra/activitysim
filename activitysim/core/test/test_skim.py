@@ -94,6 +94,76 @@ def test_3dskims(data):
         skims3d["SOV"], pd.Series([12, 930, 47], index=[0, 1, 2]), check_dtype=False
     )
 
+    # time periods as a categorical, as skim_time_period_label(as_cat=True) gives
+    df["period"] = pd.Categorical(df["period"], categories=["EA", "AM", "MD", "PM"])
+    skims3d.set_df(df)
+    pdt.assert_series_equal(
+        skims3d["SOV"], pd.Series([12, 930, 47], index=[0, 1, 2]), check_dtype=False
+    )
+
+
+_PERIODS = {"EA": 3, "AM": 0, "MD": 1, "PM": 2, "EV": 4}
+_LABELS = ["PM", "AM", "PM", "EV", "EA", "AM"]
+
+
+@pytest.mark.parametrize(
+    "values, mapping",
+    [
+        (_LABELS, _PERIODS),
+        (np.array(_LABELS), _PERIODS),
+        (pd.Series(_LABELS, index=[5, 3, 1, 0, 2, 4]), _PERIODS),
+        (pd.Series(pd.Categorical(_LABELS, categories=list(_PERIODS))), _PERIODS),
+        (pd.Series(_LABELS, dtype="category"), _PERIODS),
+        (np.array([3, 1, 3, 2]), {1: "a", 2: "b", 3: "c"}),
+        (pd.Series([2.0, 1.0, 2.0]), {1: 10, 2: 20}),
+        (["a", "b", "a"], {"a": np.int32(7), "b": np.int32(8)}),
+        (["a", "b", "a"], {"a": 1, "b": 2.5}),  # dtype of the first result
+        # a value the dict doesn't have, or a missing value, goes to np.vectorize
+        (["b", "a"], {"a": 1}),
+        (pd.Series([None, "AM", "PM"]), _PERIODS),
+    ],
+)
+def test_map_with_dict(values, mapping):
+    expected = np.vectorize(mapping.get)(values)
+    result = skim_dictionary.map_with_dict(values, mapping)
+    assert result.dtype == expected.dtype
+    npt.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize(
+    "values, mapping, error",
+    [
+        # no result dtype can be inferred from an empty input
+        ([], _PERIODS, ValueError),
+        # None, for "b" or the missing value, can't be stored as an integer
+        (["a", "b"], {"a": 1}, TypeError),
+        (pd.Series(["AM", None, "PM"]), _PERIODS, TypeError),
+    ],
+)
+def test_map_with_dict_errors(values, mapping, error):
+    # raised exactly as np.vectorize raises them
+    with pytest.raises(error):
+        np.vectorize(mapping.get)(values)
+    with pytest.raises(error):
+        skim_dictionary.map_with_dict(values, mapping)
+
+
+def test_dataframe_matrix_get():
+    size_terms = pd.DataFrame(
+        {"work": [1.0, 2.0, 3.0], "shop": [10.0, 20.0, 30.0]}, index=[11, 12, 13]
+    )
+    dfm = skim_dictionary.DataFrameMatrix(size_terms)
+    zones = pd.Series([13, 11, 12, 13], index=[7, 8, 9, 10])
+    for purposes in (
+        pd.Series(["shop", "work", "shop", "work"], index=zones.index),
+        pd.Series(pd.Categorical(["shop", "work", "shop", "work"]), index=zones.index),
+    ):
+        pdt.assert_series_equal(
+            dfm.get(zones, purposes),
+            pd.Series([30.0, 1.0, 20.0, 3.0], index=zones.index),
+        )
+        npt.assert_array_equal(dfm.get_cols(purposes), [1, 0, 1, 0])
+
 
 # ---------------------------------------------------------------------------
 # Helpers for the reload-path tests
