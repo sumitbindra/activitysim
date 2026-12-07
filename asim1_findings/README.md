@@ -387,8 +387,7 @@ took 454 s against 658 s (trip destination 119 s against 185 s, workplace
 location 50 s against 89 s, mandatory tour scheduling 54 s against 85 s),
 every table, `final_*.csv` and trip matrix identical, memory unchanged; the
 shipped examples (MTC in one process and two, ARC, SEMCOG, MWCOG, MTC
-extended) identical and 4 to 17% faster; ActivitySim's CI suites so far
-(black, `activitysim.core`, `activitysim.abm.models`) pass. The
+extended) identical and 4 to 17% faster; ActivitySim's CI suites pass. The
 description is on the branch `memmap-pr-testing`
 (`memmap_pr_testing/PULL_REQUEST_4.md`), with a check for the Windows
 laptop (`labels_windows_check.py`). Not changed: sharrow's lookups
