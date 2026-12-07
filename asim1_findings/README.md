@@ -27,7 +27,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 4 | Tour mode choice's choice draw reuses random numbers already used | Random numbers | Measured | Not reported |
 | 5 | Building every tour × time option at once uses gigabytes | Memory | Measured | Not reported |
 | 6 | Numba functions are compiled again in every run | Speed | Measured | Not reported |
-| 7 | Time-of-day skim lookups are a third of tour mode choice's time | Speed | Measured | Not reported |
+| 7 | Time-of-day skim lookups call Python once per row: a third of tour mode choice's time, and of destination choice's on full MTC | Speed | Measured; change tested (results identical; full MTC 31% faster); pull request drafted | Not reported |
 | 8 | Tours of a type with no spec segment are silently left unscheduled | Bug (configuration) | From reading the code | Not reported |
 | 9 | Smaller items (9) | Various | From reading the code, one measured | Not reported |
 | 10 | Bad input data runs silently: negative employment changed results across the model with no error or warning | Data checking | Reproduced (MTC) | Not reported |
@@ -350,7 +350,7 @@ cache folder behaves on read-only installs and shared file systems).
 
 ---
 
-## 7. Time-of-day skim lookups are a third of tour mode choice's time
+## 7. Time-of-day skim lookups call Python once per row: a third of tour mode choice's time, and of destination choice's on full MTC
 
 **Evidence: measured** (Python's profiler, MTC, legacy engine).
 
@@ -363,8 +363,38 @@ Under the profiler these lookups took 2.8 s of the step's 8.0 s;
 `np.vectorize` alone took 0.56 s. Overall, evaluating the formulas one by
 one as pandas operations is about 60% of the step.
 
+**On full MTC** (1,475 zones, 826 skims, 50,000 households, shipped
+settings), Python's profiler on 1.x's `main`: `np.vectorize(dict.get)` was
+37.5 s of workplace location's 96 s, all in time-of-day skim lookups (10.3 s
+of it turning the categorical period column into Python strings), and
+77.5 s of trip destination's 248 s: 58 s in skim lookups and 19 s in its
+size terms (`DataFrameMatrix.get` maps each row's purpose to a column the
+same way).
+
 **Suggested change.** Map period labels to skim positions once per set of
 choosers (e.g. categorical codes) and reuse them for every lookup.
+
+**The change, as a pull request to 1.x.** A smaller step than the
+suggestion: on the fork's branch `skim-label-lookups`, one commit on
+ActivitySim's `main`, ready to open. A new function, `map_with_dict`, looks
+up each distinct label once (`pd.factorize`; a categorical column through
+its codes) and spreads the results back, giving the same array and dtype
+as `np.vectorize(mapping.get)`; empty input, missing values and unknown
+labels go to `np.vectorize` as before. `SkimDict.lookup_3d` (so
+`MazSkimDict` too), `DataFrameMatrix.get` and `get_cols` use it. With tests
+and a change log entry. On full MTC at 50,000 households the whole model
+took 454 s against 658 s (trip destination 119 s against 185 s, workplace
+location 50 s against 89 s, mandatory tour scheduling 54 s against 85 s),
+every table, `final_*.csv` and trip matrix identical, memory unchanged; the
+shipped examples (MTC in one process and two, ARC, SEMCOG, MWCOG, MTC
+extended) identical and 4 to 17% faster; ActivitySim's CI suites so far
+(black, `activitysim.core`, `activitysim.abm.models`) pass. The
+description is on the branch `memmap-pr-testing`
+(`memmap_pr_testing/PULL_REQUEST_4.md`), with a check for the Windows
+laptop (`labels_windows_check.py`). Not changed: sharrow's lookups
+(`skim_dataset.py`), which do the same once per table. What is left of the
+suggestion: trip destination still spends about 13 s turning origin and
+destination zones into positions again for each skim.
 
 ---
 
