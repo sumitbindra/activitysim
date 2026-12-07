@@ -180,9 +180,12 @@ def run_watched(cmd: list, log: Path, env: dict, max_hours: float, min_room_gb: 
                                 stderr=subprocess.STDOUT)
 
         def kill():
-            try:
-                for c in psutil.Process(proc.pid).children(recursive=True):
+            try:  # the children first, and wait for them: on Windows a venv's python.exe is a launcher whose
+                # child is the real interpreter, which holds the skim files mapped until it has exited
+                children = psutil.Process(proc.pid).children(recursive=True)
+                for c in children:
                     c.kill()
+                psutil.wait_procs(children, timeout=120)
             except psutil.Error:
                 pass
             proc.kill()
@@ -473,10 +476,17 @@ def main(argv=None) -> int:
 
     def remove_skims(kind) -> None:
         path = skims_path(kind)
-        if path.is_dir():
-            shutil.rmtree(path)
-        elif path.exists():
-            path.unlink()
+        for attempt in range(30):  # Windows can hold a file mapped a little after its process has gone
+            try:
+                if path.is_dir():
+                    shutil.rmtree(path)
+                elif path.exists():
+                    path.unlink()
+                return
+            except PermissionError:
+                if attempt == 29:
+                    raise
+                time.sleep(2)
 
     for need in (example / "configs" / "resident" / "settings.yaml", data):
         if not need.exists():
