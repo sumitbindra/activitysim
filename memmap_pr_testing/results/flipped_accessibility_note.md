@@ -5,8 +5,13 @@ From the laptop's `sandag_laptop.py --work S:/asim1_pr` run on 7 December 2026, 
 with 10,000 households, one process, and the script's overlays: `explicit_chunk` 100 for
 accessibility and 2,000 elsewhere.
 
-This note was written while the `flipped` run was still going; its final result will be in
-`sandag_laptop_report.md`.
+This note was first written while the `flipped` run was still going. **Update, after the
+run:** `flipped` finished in 4.77 h, identical to `map_once`. `compute_accessibility` took
+13,724 s (3.8 h), against map_once's 366 s. The later chunks went faster than the
+projection below assumed (chunk 244 at 14:05:25), so the run wasn't stopped. In every other
+step `flipped` was as fast or much faster: its other steps took about 1 h in all, against
+map_once's 4.7 h. Full step times are in `sandag_laptop_report.md`. So the issue is the one
+step; it costs `flipped` most of its time.
 
 ## What we saw
 
@@ -16,7 +21,7 @@ This note was written while the `flipped` run was still going; its final result 
 |---|---|---|
 | map_once | 6 min 6 s (22:22:29 to 22:28:35) | finished, 4.83 h |
 | jit | 6 min 48 s (04:37:25 to 04:44:13) | finished, 7.03 h |
-| flipped | at 12:14:35 on chunk 71 of 244 after 1 h 58 min; about 1.9 min a chunk | still running at the time of writing; projected to be stopped at the 8 h limit (about 17:35) still in this step |
+| flipped | 3 h 49 min (10:16:44 to 14:05:29) | finished, 4.77 h |
 
 Timestamps of `flipped`'s chunks (from `S:/asim1_pr/full_flipped/activitysim.log`):
 
@@ -26,9 +31,20 @@ Timestamps of `flipped`'s chunks (from `S:/asim1_pr/full_flipped/activitysim.log
 10:43:23  chunk 20
 11:15:16  chunk 40
 12:14:35  chunk 71
+13:03:35  chunk 100
+13:37:46  chunk 150
+13:49:12  chunk 200
+14:05:25  chunk 244
 ```
 
-The chunks are getting slower, from about 1.4 min to 1.9 min each.
+The time per chunk varies:
+- about 1.4 to 1.9 min each up to chunk 100;
+- about 0.7 min between chunks 100 and 150;
+- about 0.2 min between chunks 150 and 200;
+- about 0.4 min after that.
+
+It may depend on which origins a chunk has, for example how many distinct TAZs its MAZs
+cover or where they are in the file.
 
 While this step ran, at 11:40:
 - reads on S: were about 557 MB/s; map_once read 270 to 360 MB/s in `trip_destination`;
