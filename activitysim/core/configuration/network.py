@@ -303,10 +303,27 @@ class NetworkSettings(PydanticReadable, extra="forbid"):
       batch of zone pairs' pages is asked of the operating system at once.
       The files are in the cache directory's ``flipped_<skim tag>`` folder
       and take as much disk as the skim cache file, which isn't made (skims
-      in parquet files still go through it). Steps that read a few skims for
-      every zone pair, such as accessibility, are slower this way.
+      in parquet files still go through it). Lookups of a skim for every
+      destination of a set of origins (or every origin of a set of
+      destinations), as accessibility makes, read that skim whole instead
+      (``memmap_whole_skims_mb``).
 
     Results are the same either way. Not used by the NumpyArraySkimFactory.
+    """
+
+    memmap_whole_skims_mb: float = 2048
+    """Memory (MB) for skims read whole, with ``memmap_skim_access: flipped``.
+
+    A lookup of a skim for every destination of a set of origins, or every
+    origin of a set of destinations (accessibility, or sampling from every
+    destination), would read each of those zone pairs' rows of the flipped
+    files, holding all of a period's skims, to use one value from each. It
+    reads the skim whole instead, from the OMX files (or the skim cache
+    file, for skims in parquet files), and keeps it for later lookups, up to
+    this much memory in each process: a skim takes zones x zones x 4 bytes
+    (98 MB at 4,947 zones). Set it to 0 to read those lookups from the
+    flipped files too.
+    Results are the same either way.
     """
 
     source_file_paths: list[Path] = None

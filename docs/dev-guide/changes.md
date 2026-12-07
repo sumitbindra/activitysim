@@ -22,7 +22,9 @@ each time period that holds all of that period's skims side by side for each
 origin and destination, so the many skims a step looks up for a zone pair are
 read from disk together. Results are the same. The files are in the cache
 directory's `flipped_<skim tag>` folder and take as much disk as the skim
-cache file, which isn't made.
+cache file, which isn't made. Lookups of a skim for every destination of a
+set of origins, as accessibility makes, read that skim whole instead and keep
+it in memory, up to `memmap_whole_skims_mb` (2048 MB by default).
 
 ### Memory-Mapped Skims Mapped Once
 
