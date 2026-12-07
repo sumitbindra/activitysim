@@ -1369,7 +1369,7 @@ each one commit on ActivitySim's `main`, ready to open:
    OMX files, so the cache file isn't made and the skims take the disk
    once (172 GB at SANDAG's full scale, not 344); it looks up as 1.x
    indexes its skims and asks for each batch's pages at once (Linux and
-   Windows); a third value, `flipped`, for the setting: about 250 lines of
+   Windows); a third value, `flipped`, for the setting: about 300 lines of
    code. Tests against the cache file (lookups by one period and by each
    row's, a position below zero, one past the end) and of files built from
    OMX files. Full MTC: the six files built from the OMX file (105 s) are
