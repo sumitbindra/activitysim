@@ -22,7 +22,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | # | Finding | Kind | Evidence | Status |
 |---|---|---|---|---|
 | 1 | `mandatory_tour_frequency` crashes when a household's choice fails | Bug | Reproduced (MWCOG, all households) | Not reported |
-| 2 | Tour scheduling computes the same mode choice logsums many times | Speed and memory | Measured; patch tested (results identical) | Not reported |
+| 2 | Tour scheduling computes the same mode choice logsums many times | Speed and memory | Measured; patch tested (results identical); pull request drafted | Not reported |
 | 3 | Results depend on how many rows are evaluated at once (numexpr above 1M elements; padding width per chunk) | Reproducibility | Measured; one-line fix tested | Not reported |
 | 4 | Tour mode choice's choice draw reuses random numbers already used | Random numbers | Measured | Not reported |
 | 5 | Building every tour × time option at once uses gigabytes | Memory | Measured | Not reported |
@@ -137,6 +137,23 @@ model actually reads, rather than on a fixed set. A general version: find
 the chooser columns used by the mode choice spec and preprocessor, and
 compute one logsum per distinct combination. Details:
 `asim_core/docs/scheduling.md`.
+
+**The change, as a pull request to 1.x.** On the fork's branch
+`logsum-dedupe`, one commit on ActivitySim's `main`, ready to open.
+`dedupe_alt_tdd` keeps one option per (tour, departure period, return
+period) when a new function, `logsums_use_duration`, finds that the
+logsums can't read `duration`: `duration` in no expression or target of the
+logsum spec or its preprocessor (found as `drop_unused_columns` finds a
+spec's columns), not in `protect_columns`, `drop_unused_columns` on, and no
+park-and-ride lot choice for the logsums. A new setting,
+`SHARE_LOGSUMS_ACROSS_DURATIONS` (default on), turns it off. With tests,
+docs and a change log entry. Of the shipped examples only ARC takes it:
+MTC, MWCOG, SEMCOG, PSRC and SANDAG have the segments file or read
+`duration`. Checked as the patch above (ARC, 4,000 households: every table
+identical, all 6,360,778 logsums bit for bit; 15.6 s against 51.4 s, peak
+1.4 against 2.9 GB; all households in 333 s, 5.8 GB), and ActivitySim's CI
+suites pass. The description is on the branch `memmap-pr-testing`
+(`memmap_pr_testing/PULL_REQUEST_3.md`).
 
 **Also shown in asim_core**, which implements this rule generally (it
 knows which columns every formula reads): on ARC at 4,000 households it
