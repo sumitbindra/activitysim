@@ -52,7 +52,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 29 | Trips chosen again in `trip_purpose_and_destination` keep the destination logsum of their first destination (or none); school escort trips are not set apart there | Bug | Measured (MTC 100 and SANDAG 5,000 households with `testing_fail_trip_destination`: 217 and 65 trips) | Not reported |
 | 30 | SANDAG's `adjust_auto_operating_cost` scales vehicle operating costs to the target mean over each process's vehicles, so in a multiprocess run every trip's operating cost depends on the number of processes; `tour_id_temp` (a per-process counter) goes to the output | Reproducibility; model extension | Measured (SANDAG example, 5,000 households, 1 and 2 processes: every vehicle's cost ±0.18%, 12,335 trips' costs, 8,636 tour logsums, 2 trip modes) | Not reported |
 | 31 | Memory-mapped skims (`MemMapSkimFactory`): the default order takes a sixth of the memory for 30% more time; the other order (`ROW_MAJOR_LAYOUT = False`) makes the run three times slower, uses as much memory as skims in memory, and its cache file takes over 30 minutes to build | Speed and memory | Measured (MTC full zones, 10,000 households, whole model; results identical) | Not reported |
-| 32 | Memory-mapped skims: mapping the cache file once (1.x's own unused `JIT = False` branch) runs as fast as skims in memory with a seventh of the memory; with memory short, files by time period and zone pair keep that speed, where 1.x's order reads the file 30 times over and takes 2.2 times as long | Speed and memory | Measured (MTC full zones, 10,000 households, whole model, prototype; results identical, also on the shipped examples, two-zone and in two processes; SANDAG full scale on a 30 GB laptop: mapped once 4.8 h against 7.0 h, flipped files 1 h for all steps but accessibility, which takes them 3.8 h); pull requests drafted, the second on hold | Not reported |
+| 32 | Memory-mapped skims: mapping the cache file once (1.x's own unused `JIT = False` branch) runs as fast as skims in memory with a seventh of the memory; with memory short, files by time period and zone pair keep that speed, where 1.x's order reads the file 30 times over and takes 2.2 times as long | Speed and memory | Measured (MTC full zones, 10,000 households, whole model, prototype; results identical, also on the shipped examples, two-zone and in two processes; SANDAG full scale on a 30 GB laptop: mapped once 4.8 h against 7.0 h, flipped files 1 h for all steps but accessibility, which took them 3.8 h until skims looked up for every zone pair were read whole); pull requests drafted, the second awaiting its SANDAG rerun | Not reported |
 | 33 | Location choice logsums: the join with the persons table and the logsum preprocessor run on every sampled (chooser, destination) row at once; `explicit_chunk` reaches only the utilities after them | Memory | From reading the code; seen at SANDAG's full scale (disaggregate accessibility: 5.5 million rows at once; on a 30 GB laptop, three runs ran out of memory there); patch tested (SANDAG example: results identical, that step's memory 6.0 to 2.2 GB; with it, SANDAG's full scale runs on the laptop) | Not reported |
 
 ---
@@ -1384,9 +1384,25 @@ other steps took about 1 h against mapped once's 4.7 h (trip destination
 434 s against 8,929 s, non-mandatory tour scheduling 64 s against
 1,272 s), but `compute_accessibility` took it 3.8 h against 6 minutes:
 that step reads a few skims for every zone pair, the order the cache file
-suits and the flipped files suit worst. So pull request 2 is on hold until
-that step is fixed; pull request 1 is ready, with its Windows and SANDAG
-results.
+suits and the flipped files suit worst. Pull request 1 is ready, with its
+Windows and SANDAG results.
+
+**The fix for `compute_accessibility`** (pull request 2's commit,
+amended). Accessibility looks up a skim for every destination of a block
+of origins, and the reversed pairs; destination sampling for every
+destination of its choosers' zones. From the flipped files each value
+brings in its zone pair's row of all the period's skims, and the reversed
+pairs are spread over the whole file. Such lookups now read the skim whole
+from the OMX files and keep it, up to `memmap_whole_skims_mb` (2 GB by
+default; 0 turns it off). A batch of zone pairs counts when it has at
+least as many pairs as zones and its distinct pairs fill at least half of
+(its origins × its destinations). Full MTC, capped at 4 GB, the same day:
+246 s and 3.2 GB read with it, 249 s and 10.9 GB without, mapped once
+662 s and 200 GB; `compute_accessibility` 3.0 s against 8.7 s, no step
+slower; identical, as are ARC, SEMCOG and MTC in two processes. This
+machine's disk is fast, so the reads cost little here; SANDAG's `flipped`
+run on the laptop is to be repeated with it before pull request 2 is
+opened.
 
 The pull requests' descriptions and the laptop's reports are on the
 branch `memmap-pr-testing`. The prototype and the probes that measured
