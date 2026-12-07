@@ -98,7 +98,8 @@ file), on a 32 GB laptop: *to come.*
   skim cache file.)
 - **Building them.** Once, the first time: 105 s for full MTC's 826 skims
   (7.2 GB) from its 734 MB OMX file, where the skim cache file takes about
-  60 s. Memory while building: about 2 GB.
+  60 s. SANDAG's 1,755 skims (160 GB) on a laptop's SSD: 25 minutes, where
+  the skim cache file took 34. Memory while building: about 2 GB.
 - **Steps that read a few skims for every zone pair** are slower this way.
   `compute_accessibility` took 6.4 s instead of 2 s on full MTC, because
   each skim's values are now spread across the files.
@@ -151,7 +152,10 @@ file), on a 32 GB laptop: *to come.*
   | `production_semcog` (two zones) | 2,000 | |
   | `prototype_mtc` in two processes (`configs_mp`) | all | |
 
-- Windows: not tested yet.
+- Windows 11 (Python 3.13): the three test files, 27 passed; SANDAG's
+  example data (two zones, 2,000 households) with `flipped` identical to
+  skims in memory; SANDAG's full-scale flipped files built from the OMX
+  files.
 
 ## For reviewers
 
