@@ -87,7 +87,31 @@ With memory to spare, `flipped` gains nothing: the skims stay in memory
 after they're first read either way. It's for skims that don't fit.
 
 SANDAG at full scale (4,947 zones, 1,755 skims, 172 GB as the skim cache
-file), on a 32 GB laptop: *to come.*
+file), 10,000 households, one process, on a Windows 11 laptop with 30 GB
+of memory. All three runs identical. (For 1.x to fit in memory at all,
+they computed disaggregate accessibility's location logsums a block of
+choosers at a time, a patch in our test harness, not part of this PR.)
+
+| Skims | Whole run | `compute_accessibility` | The other 51 steps |
+|---|---|---|---|
+| `jit` | 7.03 h | 409 s | 6.9 h |
+| `map_once` | 4.83 h | 366 s | 4.7 h |
+| `flipped` | 4.77 h | **13,724 s (3.8 h)** | **0.95 h** |
+
+| Step | `map_once` | `flipped` |
+|---|---|---|
+| trip_destination | 8,929 s | 434 s |
+| non_mandatory_tour_scheduling | 1,272 s | 64 s |
+| trip_mode_choice | 832 s | 16 s |
+| mandatory_tour_scheduling | 669 s | 30 s |
+| compute_disaggregate_accessibility | 3,749 s | 2,475 s |
+| compute_accessibility | 366 s | 13,724 s |
+
+**Open issue: `compute_accessibility`.** It reads a few skims for every
+pair of zones, the order the skim cache file suits and `flipped` suits
+worst: each value brings in its zone pair's whole row of that period's
+skims, and with about 20 GB of the 160 GB in memory, each chunk of origins
+reads them again. Every other step is as fast or much faster.
 
 ## What it costs
 
@@ -155,7 +179,8 @@ file), on a 32 GB laptop: *to come.*
 - Windows 11 (Python 3.13): the three test files, 27 passed; SANDAG's
   example data (two zones, 2,000 households) with `flipped` identical to
   skims in memory; SANDAG's full-scale flipped files built from the OMX
-  files.
+  files (24 minutes), and its whole model at full scale with `flipped`,
+  `map_once` and `jit`, identical (above).
 
 ## For reviewers
 

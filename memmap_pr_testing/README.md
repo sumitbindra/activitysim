@@ -1,27 +1,30 @@
-# Pull requests to ActivitySim: memory-mapped skims and scheduling logsums
+# Pull requests to ActivitySim: memory-mapped skims, scheduling logsums and skim lookups
 
-Two changes to ActivitySim 1.x's `MemMapSkimFactory` and one to its tour
-scheduling, ready to open as pull requests from this fork, and the checks
-still to run on the 32 GB Windows laptop (for the first two). This branch
+Two changes to ActivitySim 1.x's `MemMapSkimFactory`, one to its tour
+scheduling and one to its skim lookups, ready to open as pull requests from
+this fork, and the checks still to run on the 32 GB Windows laptop (for
+pull requests 1, 2 and 4). This branch
 is only for those: delete it once the pull requests are open and the
 laptop's results are in them.
 
 | Branch | Pull request | Its commits on `main` |
 |---|---|---|
 | `memmap-map-once` | 1: map the skim cache file once (`memmap_skim_access: map_once`, the new default, or `jit`, the old behavior) | one |
-| `memmap-flipped` | 2: files by time period and zone pair (`memmap_skim_access: flipped`), for skims bigger than memory | pull request 1's, then its own |
-| `logsum-dedupe` | 3: tour scheduling computes one mode choice logsum for all durations when the logsums don't read duration (`SHARE_LOGSUMS_ACROSS_DURATIONS`); see the section at the end | one |
+| `memmap-flipped` | 2: files by time period and zone pair (`memmap_skim_access: flipped`), for skims bigger than memory. **On hold:** at SANDAG's full scale its other steps took 1 h against `map_once`'s 4.7 h, but `compute_accessibility` took 3.8 h against 6 min (`results/flipped_accessibility_note.md`), so the whole run was no faster; not to be opened as it is | pull request 1's, then its own |
+| `logsum-dedupe` | 3: tour scheduling computes one mode choice logsum for all durations when the logsums don't read duration (`SHARE_LOGSUMS_ACROSS_DURATIONS`); see its section below | one |
+| `skim-label-lookups` | 4: time-of-day skim lookups map each row's time period to its skim without a Python call per row; see the section at the end | one |
 
-All three start from this fork's `main` at `e945c4c`, ActivitySim's `main` as of
+All four start from this fork's `main` at `e945c4c`, ActivitySim's `main` as of
 4 December 2026. The commits are yours (your GitHub no-reply address), with
 the commit messages the pull requests need.
 
 | File | What it is |
 |---|---|
-| `PULL_REQUEST_1.md`, `PULL_REQUEST_2.md`, `PULL_REQUEST_3.md` | each pull request's title and description, to paste on GitHub |
+| `PULL_REQUEST_1.md` to `PULL_REQUEST_4.md` | each pull request's title and description, to paste on GitHub |
 | `logsum_dedupe_bits.py` | pull request 3: every scheduling logsum computed both ways and compared bit for bit (ARC) |
 | `windows_check.py` | pull request 1 on this computer: 1.x's skim tests, and the MTC and SEMCOG examples against skims in memory (20 to 40 minutes) |
 | `sandag_laptop.py` | both pull requests on SANDAG's full-scale model (a day or more) |
+| `labels_windows_check.py` | pull request 4 on this computer: 1.x's skim tests, and the MTC, ARC and SEMCOG examples on `main` and the branch, compared and timed (30 to 60 minutes) |
 
 ## How they were checked
 
@@ -73,7 +76,12 @@ the commit messages the pull requests need.
   blocks of 5,000 rows, every table was identical to the unpatched run and
   the run's own memory peak went from 6.0 to 2.2 GB. The script's dry run
   with it (100 households, `flipped` and `map_once`): identical, 2.1 GB.
-- Not yet: SANDAG's whole model at full scale.
+- **SANDAG's whole model at full scale, on the laptop** (`sandag_laptop.py`
+  again, with `location_logsum_blocks`; 10,000 households, one process,
+  160 GB of skims, 30 GB of memory; report in `results/`): all three runs
+  finished, identical. `map_once` 4.83 h, `jit` 7.03 h, `flipped` 4.77 h:
+  about 1 h for its other steps, but 3.8 h in `compute_accessibility`
+  (`map_once`: 6 min), which reads a few skims for every zone pair.
 
 ## To open the pull requests
 
@@ -89,10 +97,9 @@ the commit messages the pull requests need.
    request 1's number. Until pull request 1 is merged, GitHub shows both
    commits in it; its description says so.
 
-Pull request 1's description has its Windows results. Pull request 2's has
-two lines that wait on the laptop's SANDAG test: Windows ("not tested yet")
-and SANDAG at full scale ("to come"). Open it now and add the results as a
-comment later, or wait for them.
+Pull request 1's description has its Windows and SANDAG results. Pull
+request 2's has them too, but it is on hold (see the table above): don't
+open it as it is.
 
 ## On the laptop
 
@@ -103,17 +110,21 @@ ActivitySim 1.x's requirements:
 git fetch origin memmap-pr-testing && git checkout memmap-pr-testing
 ```
 
-```bash
-python memmap_pr_testing/windows_check.py
-```
+Still to run, for pull request 4:
 
 ```bash
-python memmap_pr_testing/sandag_laptop.py
+python memmap_pr_testing/labels_windows_check.py
 ```
+
+Done, their reports in `results/`: `windows_check.py` (pull request 1) and
+`sandag_laptop.py` (pull requests 1 and 2).
 
 Each fetches its pull request's branch from `origin` and runs it exactly as
 committed, in a work folder; your checkout isn't changed.
 
+- `labels_windows_check.py` tests `skim-label-lookups` and writes
+  `asim_core/work/pr_skim_label_lookups/report.md`. It needs nothing but the
+  examples in the repository.
 - `windows_check.py` tests `memmap-map-once` (`--branch` for another) and
   writes `asim_core/work/pr_memmap_map_once/report.md`.
 - `sandag_laptop.py` tests `memmap-flipped` with SANDAG's example and
@@ -133,7 +144,7 @@ committed, in a work folder; your checkout isn't changed.
   from where it stopped, and redoes the runs made without the patch. It
   writes `report.md` in the work folder after each stage.
 
-Paste both reports back to Claude to fill in the pull requests' lines.
+Paste the reports back to Claude to fill in the pull requests' lines.
 
 ## Pull request 3: tour scheduling logsums shared across durations
 
@@ -182,3 +193,40 @@ python memmap_pr_testing/logsum_dedupe_bits.py <prototype_arc> work/arc_bits
 To open it: <https://github.com/ActivitySim/activitysim/compare/main...sumitbindra:activitysim:logsum-dedupe>,
 with the title and description from `PULL_REQUEST_3.md`. It doesn't depend
 on pull requests 1 or 2.
+
+## Pull request 4: time-of-day skim lookups without a Python call per row
+
+Branch `skim-label-lookups`, one commit on this fork's `main` at `e945c4c`,
+yours (your GitHub no-reply address). It came from profiling 1.x's
+destination choice on full MTC: every time-of-day skim lookup
+(`odt_skims['SOV_TIME']`) mapped each row's time period to its skim with
+`np.vectorize(dict.get)`, a Python call per row for every skim a formula
+reads, and trip destination's size terms did the same for each row's
+purpose. The change looks up each distinct label once (`pd.factorize`) and
+spreads the results back; anything unusual goes to `np.vectorize` as
+before. It touches only `activitysim/core/skim_dictionary.py` (and its
+tests), so it helps every model run without sharrow, one zone or two.
+
+How it was checked, on Linux (4 CPUs, 15 GB):
+
+- ActivitySim's CI checks as its workflow runs them (`uv sync --locked`,
+  Python 3.12): all passed (`black`; core 291 and its 9 expected failures, abm.models 96,
+  abm.test 78, cli 25, the 8 under `test/`), the new tests included.
+- Full MTC (1,475 zones), 50,000 households, the whole model on `main` and
+  on the branch: every table, every `final_*.csv` and all 115 trip matrices
+  identical; 454 s against 658 s (31% faster); trip destination 119 s
+  against 185 s, workplace location 50 s against 89 s; memory unchanged
+  (peak 12.6 GB).
+- The shipped examples (MTC in one process and two, ARC, SEMCOG, MWCOG, MTC
+  extended): all identical, 4 to 17% faster (they have 25 to 53 zones;
+  the gain grows with zones and rows).
+- `labels_windows_check.py`, against the branch as pushed: the skim tests
+  passed (35), and MTC (one process and two), ARC and SEMCOG were identical
+  to `main` (ARC 22% faster; the others within a few seconds).
+
+What it doesn't change: sharrow's lookups (`skim_dataset.py`), which do the
+same once per table rather than once per skim.
+
+To open it: <https://github.com/ActivitySim/activitysim/compare/main...sumitbindra:activitysim:skim-label-lookups>,
+with the title and description from `PULL_REQUEST_4.md`. It doesn't depend
+on pull requests 1 to 3. Its Windows line waits on `labels_windows_check.py`.
