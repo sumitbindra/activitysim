@@ -2,14 +2,14 @@
 
 ---
 
-We've been working on making ActivitySim 1.x run faster, and in less
-memory, without changing its results. It came to five changes, which we'd
+I've been working on making ActivitySim 1.x run faster, and in less
+memory, without changing its results. It came to five changes, which I'd
 like to offer as five pull requests. This issue ties them together, so the
 whole picture is in one place while each pull request stays small enough to
-review on its own. We'd be glad to walk through them on a call, as the
+review on its own. I'd be glad to walk through them on a call, as the
 development guide suggests before a submission.
 
-None of them changes a result: every model we ran gave tables identical,
+None of them changes a result: every model I ran gave tables identical,
 column by column, to `main`'s. Each comes with unit tests and an entry under
 "Upcoming Changes" in `docs/dev-guide/changes.md`, and passed the CI suites
 (`black --check`, `activitysim.core`, `activitysim.abm.models`,
@@ -24,7 +24,7 @@ Sharrow is unchanged by all of them.
 | 2 | Memory-mapped skims stored by time period and zone pair, so a trip's skims are read from disk together: for regions whose skims are bigger than memory | only when set | `memmap_skim_access: flipped` | SANDAG at full scale (160 GB of skims), 10,000 households, on a laptop with 30 GB of memory: 1.09 h, against 4.83 h with `map_once` and 7.03 h with `jit` |
 | 3 | Tour scheduling computes one mode choice logsum for all durations with the same two time periods, when the logsums don't read `duration` | models without a `tour_departure_and_duration_segments.csv` whose logsums don't read `duration` (ARC, for one) | `SHARE_LOGSUMS_ACROSS_DURATIONS` (on by default; `False` as today) | `prototype_arc`, 4,000 households: mandatory tour scheduling 15.6 s against 51.4 s; all 24,061 households ran in 5.8 GB, where before they ran out of memory at about 14 GB |
 | 4 | Time-of-day skim lookups map each row's time period to its skim without a Python call per row | every model run without sharrow | none | full-scale MTC, 50,000 households: 454 s against 658 s |
-| 5 | With `flipped`, the skims read whole can be kept once for all the processes of a multiprocess run | only when set | `memmap_whole_skims: shared` (default `private`, as in 2) | no difference at the scale we could test; for big regions run in many processes |
+| 5 | With `flipped`, the skims read whole can be kept once for all the processes of a multiprocess run | only when set | `memmap_whole_skims: shared` (default `private`, as in 2) | no difference at the scale I could test; for big regions run in many processes |
 
 2 builds on 1, and 5 on 2; 3 and 4 stand alone.
 
@@ -53,7 +53,7 @@ apply to MTC, which has a segments file.
 Pull request 2's description has more on sharrow, including a test of
 sharrow reading 2's layout: sharrow's speed in a fifth of the memory.
 
-## How we'd open them
+## How I'd open them
 
 One at a time, so that each can be reviewed, changed, or turned down on its
 own:
@@ -74,7 +74,7 @@ scheduling change (3)?
   read: `TAZ_Settings` has no `backend` field. If it got through,
   `skim_dataset.load_skim_dataset_to_shared_memory` would then call
   `config.get_cache_dir()`, which `activitysim.core.config` doesn't have
-  (`state.filesystem.get_cache_dir()` is used elsewhere). We can open a
+  (`state.filesystem.get_cache_dir()` is used elsewhere). I can open a
   separate issue, or a small pull request, if that's useful.
 - `MemMapSkimFactory` builds its skim cache file (`cached_<skim tag>.mmap`)
   once, and from then on uses it whenever it exists, without comparing it
@@ -82,7 +82,11 @@ scheduling change (3)?
   between iterations therefore runs every later iteration on the first
   iteration's skims, with no warning, unless the file is deleted in
   between. (`read_skim_cache` reads its cache the same way, but only when
-  asked to.) 2's flipped files, and 5's files, are built again when the
-  skim files change: their names hold a fingerprint of the files' sizes and
-  modification times. We could do the same for the skim cache file, in 1 or
-  separately.
+  asked to.) Sharrow's zarr cache does check, against the OMX files'
+  modification times, and 2 and 5 do too for their own files: they're
+  built again when the skim files change, and the earlier ones deleted. I
+  can do the same for the skim cache file, as a small pull request after
+  2: in a multiprocess run each worker builds the file itself, so without
+  2's change (the main process builds the skim files before the workers
+  start) every worker would rewrite it at once each time the skims
+  change.
