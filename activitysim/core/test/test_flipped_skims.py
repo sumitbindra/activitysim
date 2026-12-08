@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 
 import numpy as np
@@ -262,3 +263,24 @@ def test_build_flipped_files(tmp_path):
     files[0].unlink()
     assert flipped_skims.build_flipped_files(skim_info, folder, open_source) == 1
     assert opened == [1, 1] and files[0].exists()
+
+    # a file of the same skims built from an earlier version of their files is
+    # deleted; another model's (other skims, or other files) is kept
+    held = files[0].stem.rsplit("-", 1)[0]  # "<period>-<what it holds>"
+    earlier = folder / f"{held}-000000000000.npy"
+    other = folder / f"{held.split('-')[0]}-000000000000-000000000000.npy"
+    earlier.write_bytes(b"")
+    other.write_bytes(b"")
+    assert flipped_skims.build_flipped_files(skim_info, folder, lambda: None) == 0
+    assert not earlier.exists() and other.exists()
+
+
+def test_earlier_version_deleted_meanwhile(tmp_path, monkeypatch, caplog):
+    # another process deleted an earlier file between this one listing it and
+    # deleting it (two worker processes reading the same skim whole): no warning
+    path = tmp_path / "AM-aaaaaaaaaaaa-bbbbbbbbbbbb.npy"
+    gone = tmp_path / "AM-aaaaaaaaaaaa-000000000000.npy"
+    monkeypatch.setattr(type(tmp_path), "glob", lambda self, pattern: iter([gone]))
+    with caplog.at_level(logging.INFO, logger=flipped_skims.logger.name):
+        flipped_skims._remove_earlier_versions(path)
+    assert not caplog.records

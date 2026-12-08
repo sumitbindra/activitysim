@@ -9,6 +9,7 @@ import os
 import warnings
 from abc import ABC
 from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
 import openmatrix as omx
@@ -731,15 +732,25 @@ class MemMapSkimFactory(AbstractSkimFactory):
     def _flipped_source(self, skim_tag, skim_info):
         """
         Where the flipped files not built yet (and skims read whole) are read from: the OMX
-        files; skims in parquet files go through the skim cache file.
+        files; skims in parquet files go through the skim cache file, built again when the
+        parquet files have been rewritten since (a feedback loop's new skims).
         """
         skim_cache_path = self._memmap_skim_data_path(skim_tag)
+        version_path = f"{skim_cache_path}.version"  # the skim files it was built from
 
         def open_source():
             if not any(map(is_parquet_file, skim_info.omx_file_paths)):
                 return flipped_skims.OmxRows(skim_info)
-            if not os.path.isfile(skim_cache_path):
+            sources = sorted(
+                str(Path(p).resolve()) for p in set(skim_info.omx_file_paths)
+            )
+            version = flipped_skims.files_version(sources)
+            built = None
+            if os.path.isfile(skim_cache_path) and os.path.isfile(version_path):
+                built = Path(version_path).read_text().strip()
+            if built != version:
                 self.copy_omx_to_mmap_file(skim_info)
+                Path(version_path).write_text(version)
             cache = self._open_existing_readonly_memmap_skim_cache(skim_info)
             if cache is None:
                 raise RuntimeError(f"cannot read skim cache {skim_cache_path}")

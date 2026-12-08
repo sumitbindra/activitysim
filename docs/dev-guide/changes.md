@@ -39,6 +39,13 @@ multiprocess run builds the `MemMapSkimFactory`'s files (the skim cache file,
 or the flipped files) in the main process before the worker processes start,
 so they don't each build them.
 
+When the skims' OMX (or parquet) files are rewritten, as a feedback loop's
+assignment rewrites them between runs, the next run builds new flipped files
+from them and deletes the ones built from their earlier versions: each
+file's name holds a fingerprint of the files its skims come from (paths,
+sizes and modification times). The skim cache file of `map_once` and `jit`
+is still used as it is once built, as before.
+
 ### Memory-Mapped Skims Mapped Once
 
 With `skim_dict_factory: MemMapSkimFactory`, the skim cache file is now mapped
