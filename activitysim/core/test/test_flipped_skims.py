@@ -11,7 +11,7 @@ import openmatrix as omx
 from activitysim.core import flipped_skims
 
 
-def _skims(tmp_path, whole_skims="none", whole_mb_skims=0):
+def _skims(tmp_path, whole_skims="private", whole_mb_skims=0):
     # five skims of 7 zones: two time periods of two skims each, and one without a period
     names = ["SOV__AM", "DIST", "SOV__PM", "BUS__AM", "BUS__PM"]
     zones = 7
@@ -167,11 +167,10 @@ def test_whole_skims(tmp_path):
     assert list(flipped._whole) == [2, 1]
     assert len(calls) == 5
 
-    # none read whole without memory for them, or with whole_skims "none"
-    for name, whole, mb in (("no_room", "private", 0), ("none", "none", 2)):
-        cache, skim_info, flipped, calls = _skims(tmp_path / name, whole, mb)
-        npt.assert_array_equal(flipped[0, o, d], cache[0, o, d])
-        assert not flipped._whole and calls == [1]
+    # none read whole without memory for them
+    cache, skim_info, flipped, calls = _skims(tmp_path / "none", whole_mb_skims=0)
+    npt.assert_array_equal(flipped[0, o, d], cache[0, o, d])
+    assert not flipped._whole and calls == [1]
     with pytest.raises(ValueError):
         _skims(tmp_path / "bad", "everywhere")
 

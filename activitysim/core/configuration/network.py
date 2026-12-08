@@ -306,40 +306,41 @@ class NetworkSettings(PydanticReadable, extra="forbid"):
       in parquet files still go through it). Lookups of a skim for every
       destination of a set of origins (or every origin of a set of
       destinations), as accessibility makes, read that skim whole instead
-      (``memmap_whole_skims``).
+      (``memmap_whole_skims_mb``).
 
     Results are the same either way. Not used by the NumpyArraySkimFactory.
     """
 
-    memmap_whole_skims: Literal["shared", "private", "none"] = "shared"
-    """Where skims read whole are kept, with ``memmap_skim_access: flipped``.
+    memmap_whole_skims_mb: float = 2048
+    """Memory (MB) for skims read whole, with ``memmap_skim_access: flipped``.
 
     A lookup of a skim for every destination of a set of origins, or every
     origin of a set of destinations (accessibility, or sampling from every
     destination), would read each of those zone pairs' rows of the flipped
     files, holding all of a period's skims, to use one value from each. It
     reads the skim whole instead, from the OMX files (or the skim cache
-    file, for skims in parquet files).
+    file, for skims in parquet files), and keeps it for later lookups, up to
+    this much memory in each process: a skim takes zones x zones x 4 bytes
+    (98 MB at 4,947 zones). Set it to 0 to read those lookups from the
+    flipped files too.
+    Results are the same either way.
+    """
 
+    memmap_whole_skims: Literal["private", "shared"] = "private"
+    """Where skims read whole (``memmap_whole_skims_mb``) are kept.
+
+    * ``private`` - in each process's own memory, up to
+      ``memmap_whole_skims_mb``, the most recently used kept.
     * ``shared`` - written, the first time, to a file of its own in the
       flipped files' ``whole`` folder, which every process maps: the
       operating system keeps one copy for all the processes of a
       multiprocess run, given back when memory is needed, and later runs use
-      the files as they are. A skim takes zones x zones x 4 bytes of disk
-      (98 MB at 4,947 zones). A file is written only if 10 GB of the drive
-      stays free; past that, skims are kept as ``private`` keeps them.
-    * ``private`` - read into each process's own memory, up to
-      ``memmap_whole_skims_mb``, the most recently used kept.
-    * ``none`` - not read whole: such lookups read the flipped files too.
+      the files as they are. For runs in many processes, which would each
+      keep their own copies otherwise. A skim takes zones x zones x 4 bytes
+      of disk (98 MB at 4,947 zones). A file is written only if 10 GB of the
+      drive stays free; past that, skims are kept as ``private`` keeps them.
 
     Results are the same either way.
-    """
-
-    memmap_whole_skims_mb: float = 2048
-    """Memory (MB) for skims read whole in each process, with
-    ``memmap_whole_skims: private`` (or ``shared``, once the drive has no
-    room for more of their files). A skim takes zones x zones x 4 bytes
-    (98 MB at 4,947 zones).
     """
 
     source_file_paths: list[Path] = None

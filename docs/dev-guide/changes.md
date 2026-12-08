@@ -40,6 +40,16 @@ The new tour scheduling setting `SHARE_LOGSUMS_ACROSS_DURATIONS` (default
 `duration` (as `prototype_mtc`'s preprocessor does, for parking costs), are
 not affected.
 
+### Flipped Skims Read Whole, Shared by the Processes
+
+With `memmap_skim_access: flipped`, the skims read whole (for lookups of a
+skim for every destination of a set of origins) can be kept in files every
+process maps instead of in each process's memory: `memmap_whole_skims:
+shared` in `network_los.yaml` (the default, `private`, keeps them as before).
+Each is written, the first time, to a file of its own in the flipped files'
+`whole` folder, while 10 GB of the drive stays free; a multiprocess run's
+processes then share one copy. Results are the same.
+
 ### Memory-Mapped Skims by Time Period and Zone Pair
 
 For skims bigger than the memory available, `memmap_skim_access` in
@@ -50,14 +60,11 @@ origin and destination, so the many skims a step looks up for a zone pair are
 read from disk together. Results are the same. The files are in the cache
 directory's `flipped_<skim tag>` folder and take as much disk as the skim
 cache file, which isn't made. Lookups of a skim for every destination of a
-set of origins, as accessibility makes, read that skim whole instead. By
-default (`memmap_whole_skims: shared`) it's written, the first time, to a file
-of its own that every process maps, so a multiprocess run's processes share
-one copy (while 10 GB of the drive stays free); `private` keeps it in each
-process's memory instead, up to `memmap_whole_skims_mb` (2048 MB by default). A multiprocess run builds the
-`MemMapSkimFactory`'s files (the skim cache file, or the flipped files) in
-the main process before the worker processes start, so they don't each build
-them.
+set of origins, as accessibility makes, read that skim whole instead and keep
+it in memory, up to `memmap_whole_skims_mb` (2048 MB by default). A
+multiprocess run builds the `MemMapSkimFactory`'s files (the skim cache file,
+or the flipped files) in the main process before the worker processes start,
+so they don't each build them.
 
 ### Memory-Mapped Skims Mapped Once
 

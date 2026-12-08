@@ -22,7 +22,8 @@ at a time. Linux and macOS use ``madvise(MADV_WILLNEED)``, Windows
 either way.
 
 The files are built from the skims' OMX files the first time they're
-needed, a block of origins at a time, in the cache directory's
+needed (in a multiprocess run, by the main process before the worker
+processes start), a block of origins at a time, in the cache directory's
 ``flipped_<skim tag>`` folder. They take as much disk as the skim cache file,
 which isn't needed: it's built (and read) only for skims in parquet files.
 The values are copied as the skim cache file gets them, never changed, so the
@@ -37,15 +38,15 @@ is read whole instead, from where the files are built from (the OMX files,
 or the skim cache file). Its values are the ones the flipped files hold.
 ``memmap_whole_skims`` says where it's kept:
 
-* ``shared`` (the default): written, the first time, to a file of its own in
-  the flipped files' ``whole`` folder, which every process maps. The
-  operating system keeps one copy of its pages for all the processes of a
-  multiprocess run, and later runs use the file as it is. A file is written
-  only if the drive keeps ``WHOLE_SKIMS_MIN_FREE`` free; past that, a skim
-  is kept as ``private`` keeps it.
-* ``private``: read into each process's own memory, up to
-  ``memmap_whole_skims_mb``, the most recently used kept.
-* ``none``: not read whole; such lookups read the flipped files.
+* ``private`` (the default): read into each process's own memory, up to
+  ``memmap_whole_skims_mb`` (0: none read whole, such lookups read the
+  flipped files), the most recently used kept.
+* ``shared``: written, the first time, to a file of its own in the flipped
+  files' ``whole`` folder, which every process maps. The operating system
+  keeps one copy of its pages for all the processes of a multiprocess run,
+  and later runs use the file as it is. A file is written only if the drive
+  keeps ``WHOLE_SKIMS_MIN_FREE`` free; past that, a skim is kept as
+  ``private`` keeps it.
 """
 
 from __future__ import annotations
@@ -75,7 +76,7 @@ PREFETCH_CHUNK = 1 << 14  # page ranges per PrefetchVirtualMemory call
 # (its origins x its destinations), and are at least one zone's worth
 FULL_BLOCK = 0.5
 MADV_WILLNEED = getattr(mmap, "MADV_WILLNEED", None)
-WHOLE_SKIMS = ("shared", "private", "none")  # memmap_whole_skims
+WHOLE_SKIMS = ("private", "shared")  # memmap_whole_skims
 WHOLE_SKIMS_MIN_FREE = (
     10 << 30
 )  # shared: disk left free on the drive after writing a skim's file
@@ -431,7 +432,7 @@ class FlippedSkims:
         skim_info,
         folder,
         open_source,
-        whole_skims: str = "none",
+        whole_skims: str = "private",
         whole_skims_bytes: int = 0,
     ):
         """
@@ -446,13 +447,13 @@ class FlippedSkims:
             built, and each time a skim is read whole (and not found in its
             own file), and closed after
         whole_skims : str
-            lookups of full blocks of zone pairs read their skims whole, kept
-            in files of their own that every process maps (``shared``), or in
-            this process's memory (``private``), or don't (``none``: they
-            read the flipped files too)
+            where skims read whole, for lookups of full blocks of zone pairs,
+            are kept: in this process's memory (``private``), or in files of
+            their own that every process maps (``shared``)
         whole_skims_bytes : int
             with ``private`` (and ``shared``, for skims the drive has no room
-            for), memory for skims read whole
+            for), memory for skims read whole (0: none, such lookups read the
+            flipped files too)
         """
         if whole_skims not in WHOLE_SKIMS:
             raise ValueError(f"whole_skims {whole_skims!r} is not one of {WHOLE_SKIMS}")
@@ -476,7 +477,7 @@ class FlippedSkims:
         self._dtype = np.dtype(skim_info.dtype_name)
         self._skim_bytes = self.zones * self.zones * self._dtype.itemsize
         self._shared = whole_skims == "shared"
-        self._whole_bytes = int(whole_skims_bytes) if whole_skims != "none" else 0
+        self._whole_bytes = int(whole_skims_bytes)
         self._reads_whole = self._shared or self._whole_bytes >= self._skim_bytes
         # shared: block offset -> the skim's WholeSkimFile, all kept mapped
         self._mapped = {}
