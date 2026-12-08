@@ -147,6 +147,31 @@ def test_one_zone_parquet_multi_file():
     )
 
 
+def memmap_state(tmp_path, configs, **settings):
+    """A state reading the skims of ``configs`` with the MemMapSkimFactory and these settings."""
+    configs_dir = tmp_path / "configs"
+    configs_dir.mkdir()
+    text = open(
+        os.path.join(os.path.dirname(__file__), f"los/{configs}/network_los.yaml")
+    ).read()
+    text += "\nskim_dict_factory: MemMapSkimFactory\n"
+    for name, value in settings.items():
+        text += f"{name}: {value}\n"
+    (configs_dir / "network_los.yaml").write_text(text)
+    state = workflow.State()
+    state.initialize_filesystem(
+        working_dir=os.path.dirname(__file__),
+        configs_dir=(
+            configs_dir,
+            os.path.join(os.path.dirname(__file__), f"los/{configs}"),
+        ),
+        output_dir=tmp_path,
+        cache_dir=tmp_path / "cache",
+        data_dir=(os.path.join(os.path.dirname(__file__), "los/data"),),
+    )
+    return state.load_settings()
+
+
 @pytest.mark.parametrize(
     "memmap_skim_access, configs",
     [
@@ -163,26 +188,8 @@ def test_one_zone_memmap_skims(tmp_path, memmap_skim_access, configs):
     in_memory = los.Network_LOS(add_canonical_dirs(configs).load_settings())
     in_memory.load_data()
 
-    configs_dir = tmp_path / "configs"
-    configs_dir.mkdir()
-    settings = open(
-        os.path.join(os.path.dirname(__file__), f"los/{configs}/network_los.yaml")
-    ).read()
-    settings += "\nskim_dict_factory: MemMapSkimFactory\n"
-    settings += f"memmap_skim_access: {memmap_skim_access}\n"
-    (configs_dir / "network_los.yaml").write_text(settings)
-    state = workflow.State()
-    state.initialize_filesystem(
-        working_dir=os.path.dirname(__file__),
-        configs_dir=(
-            configs_dir,
-            os.path.join(os.path.dirname(__file__), f"los/{configs}"),
-        ),
-        output_dir=tmp_path,
-        cache_dir=tmp_path / "cache",
-        data_dir=(os.path.join(os.path.dirname(__file__), "los/data"),),
-    )
-    memmapped = los.Network_LOS(state.load_settings())
+    state = memmap_state(tmp_path, configs, memmap_skim_access=memmap_skim_access)
+    memmapped = los.Network_LOS(state)
     memmapped.load_data()
 
     if memmap_skim_access == "flipped":
@@ -195,7 +202,7 @@ def test_one_zone_memmap_skims(tmp_path, memmap_skim_access, configs):
         # once they're built, they're used as they are
         if cache_file.exists():
             os.remove(cache_file)
-        memmapped = los.Network_LOS(state.load_settings())
+        memmapped = los.Network_LOS(state)
         memmapped.load_data()
         assert sorted((tmp_path / "cache" / "flipped_taz").iterdir()) == flipped_files
         assert not cache_file.exists()
@@ -230,6 +237,34 @@ def test_one_zone_memmap_skims(tmp_path, memmap_skim_access, configs):
         assert sorted(skim_data._whole) == sorted(
             expected.skim_info.block_offsets.values()
         )
+
+
+@pytest.mark.parametrize("memmap_skim_access", ["map_once", "flipped"])
+def test_memmap_build_skim_files(tmp_path, memmap_skim_access):
+    # a multiprocess run's main process builds the skim files before the
+    # worker processes start; the workers then use them as they are
+    state = memmap_state(tmp_path, "configs_1z", memmap_skim_access=memmap_skim_access)
+    cache = tmp_path / "cache"
+
+    def skim_files():  # each with when it was written
+        return {
+            p: p.stat().st_mtime_ns
+            for p in cache.rglob("*")
+            if p.is_file() and p.name != ".gitignore"
+        }
+
+    network_los = los.Network_LOS(state)
+    network_los.build_skim_files()
+    built = skim_files()
+    if memmap_skim_access == "flipped":
+        assert len(built) == len(list((cache / "flipped_taz").glob("*.npy"))) > 0
+    else:
+        assert list(built) == [cache / "cached_taz.mmap"]
+
+    network_los.build_skim_files()  # nothing more to build
+    worker = los.Network_LOS(state)
+    worker.load_data()
+    assert skim_files() == built
 
 
 def test_two_zone():

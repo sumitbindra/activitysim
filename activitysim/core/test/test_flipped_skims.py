@@ -165,3 +165,26 @@ def test_whole_skims(tmp_path):
     cache, skim_info, flipped, calls = _skims(tmp_path / "none", whole_skims=0)
     npt.assert_array_equal(flipped[0, o, d], cache[0, o, d])
     assert not flipped._whole and calls == [1]
+
+
+def test_build_flipped_files(tmp_path):
+    cache, skim_info, flipped, calls = _skims(tmp_path)
+    # a folder of its own: the files in tmp_path / "flipped" are mapped by
+    # ``flipped``, and Windows doesn't delete a mapped file
+    folder = tmp_path / "built"
+    files = [path for path, _ in flipped_skims.flipped_files(skim_info, folder)]
+    opened = []
+
+    def open_source():
+        opened.append(1)
+        return flipped_skims.CacheRows(cache)
+
+    assert flipped_skims.build_flipped_files(skim_info, folder, open_source) == 3
+    assert opened == [1] and sorted(folder.glob("*.npy")) == sorted(files)
+    for path in files:  # the files FlippedSkims built
+        assert np.array_equal(np.load(path), np.load(tmp_path / "flipped" / path.name))
+    # built already: the source isn't opened
+    assert flipped_skims.build_flipped_files(skim_info, folder, lambda: None) == 0
+    files[0].unlink()
+    assert flipped_skims.build_flipped_files(skim_info, folder, open_source) == 1
+    assert opened == [1, 1] and files[0].exists()
