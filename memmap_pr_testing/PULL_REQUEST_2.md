@@ -6,9 +6,11 @@
 
 This builds on #PR1, which adds the `memmap_skim_access` setting. Until that is
 merged, this branch holds its commit too; this pull request's own changes
-are the last three commits: the flipped files; skims read whole for lookups
-of every zone pair (which made `compute_accessibility` fast again); and, for
-multiprocess runs, the skim files built before the worker processes start.
+are the last four commits: the flipped files; skims read whole for lookups
+of every zone pair (which made `compute_accessibility` fast again); for
+multiprocess runs, the skim files built before the worker processes start;
+and the flipped files built again when the skims' files are rewritten, as a
+feedback loop rewrites them.
 (#PR5, on top of this one, lets the processes of a multiprocess run share
 the skims read whole.)
 
@@ -60,6 +62,13 @@ memmap_skim_access: flipped
   with `map_once` and `jit`) in the main process before the worker
   processes start. Before, the first steps that read skims built them: if
   those ran in several processes, each worker built all of them at once.
+- **Built again when the skims change.** A flipped file's name holds a
+  fingerprint of the skims it holds, of the files they're read from, and of
+  those files' sizes and modification times. When the OMX files are
+  rewritten between runs, as a feedback loop's assignment rewrites them, the
+  next run builds new flipped files and deletes the ones built from the
+  earlier skims. (The skim cache file of `map_once` and `jit` is used as it
+  is once built, as today.)
 
 Results are identical. The default is unchanged: `flipped` is used only when
 set. At SANDAG's full scale (160 GB of skims), 10,000 households on a laptop
@@ -162,7 +171,9 @@ whole run read 48 GB from disk instead of 4,600 GB. On full MTC limited to
   which isn't made: they're built straight from the OMX files, a block of
   origins at a time. They're kept in the cache directory's
   `flipped_<skim tag>` folder. (Skims in parquet files still go through the
-  skim cache file.)
+  skim cache file.) When the skims change, the files built from the earlier
+  skims are deleted before the new ones are built, so a feedback loop
+  doesn't fill the drive.
 - **Building them.** Once, the first time: 105 s for full MTC's 826 skims
   (7.2 GB) from its 734 MB OMX file, where the skim cache file takes about
   60 s. SANDAG's 1,755 skims (160 GB) on a laptop's SSD: 25 minutes, where
@@ -256,11 +267,17 @@ from.
   built (from the OMX files, a block of origins at a time in whole stored
   chunks; from the skim cache file for skims in parquet files), the lookups
   (indexed as the skim cache's array is, with numpy's rules), the
-  read-ahead, and the skims read whole for lookups of every zone pair.
+  read-ahead, and the skims read whole for lookups of every zone pair. A
+  file's name holds a fingerprint of the skims it holds and of the files
+  they're read from (paths, sizes, modification times); the files built
+  from those files' earlier versions are deleted.
 - `activitysim/core/skim_dict_factory.py`: `get_skim_data` returns the
   flipped skims when `memmap_skim_access: flipped`. The OMX files are opened
   only if a flipped file has to be built; the skim cache file is built and
-  read only then, and only for skims in parquet files. `build_skim_files`
+  read only then, and only for skims in parquet files; it's built again
+  when the parquet files change (the fingerprint of the files it was built
+  from is kept beside it, in `cached_<skim tag>.mmap.version`).
+  `build_skim_files`
   (a no-op for the other factories) builds the flipped files or the skim
   cache file, if they aren't built yet.
 - `activitysim/core/los.py` and `activitysim/core/mp_tasks.py`:
@@ -276,7 +293,10 @@ from.
   file would hold; which batches of zone pairs count as full blocks; skims
   read whole, kept up to the memory given, the least recently used pushed
   out, but never one the same batch read whole; flipped files built only
-  when missing, the same files `FlippedSkims` builds.
+  when missing, the same files `FlippedSkims` builds; files built from an
+  earlier version of the same skim files deleted, another model's files in
+  the same folder kept, and one another process deleted meanwhile passed
+  over without a warning.
 - `activitysim/core/test/test_los.py`: `test_one_zone_memmap_skims` also
   for `flipped`, from OMX and from parquet skims, against
   `NumpyArraySkimFactory`'s values; it checks the skim cache file is made
@@ -285,6 +305,10 @@ from.
   whole, into this process's memory. `test_memmap_build_skim_files`: the main process's
   `build_skim_files` builds the flipped files (or the skim cache file), and
   a worker's `load_data` then uses them as they are.
+  `test_flipped_skims_when_skims_change`: the skim file (OMX, and parquet)
+  rewritten between two builds, with one skim's values doubled, gives new
+  flipped files, the earlier ones deleted, and lookups read the new values;
+  the same skim files twice give the same files.
 - `docs/dev-guide/changes.md`: an entry under Upcoming Changes.
 
 ## Testing
@@ -294,8 +318,12 @@ from.
   `activitysim.core`, `activitysim.abm.models`, `activitysim.abm.test`,
   `activitysim.cli` and the tests under `test/`: all passed, after each
   commit.
-- `test_los.py`, `test_skim.py` and `test_flipped_skims.py`: 32 passed. The
-  new tests fail if a lookup through the flipped files returns a wrong value.
+- `test_los.py`, `test_skim.py` and `test_flipped_skims.py`: 35 passed. The
+  new tests fail if a lookup through the flipped files returns a wrong value,
+  and, without the fourth commit, if rewritten skim files leave the flipped
+  files as they were. The three files also passed with a pytest plugin of
+  our test harness that makes deleting or replacing a file another process
+  has mapped fail, as on Windows.
 - Whole models with `flipped`, each compared table by table and column by
   column with the same model run with `NumpyArraySkimFactory`, with each
   commit. All identical:
@@ -310,6 +338,14 @@ from.
 
   With the third commit, MTC in two processes built its flipped files in
   the main process, before the worker processes started.
+- A feedback loop, with the fourth commit: `prototype_mtc` in two
+  processes (`configs_mp`) with `flipped`, run three times from one cache
+  folder: as it is; after the OMX file's modification time moved on, as if
+  assignment had rewritten it (the main process deleted the six flipped
+  files and built them again); and after `DIST` and `SOV_TIME__AM` were
+  scaled by 1.1 in the file. Each run identical to the same model with
+  `NumpyArraySkimFactory` on the same skims; the third differs from the
+  first in 7 tables, so the new skims were read.
 - SANDAG's example data in two processes (`settings_mp.yaml`'s steps), with
   the third commit and no files built yet: the main process built the six
   flipped files (18 s) before the worker processes started, and the
@@ -352,10 +388,23 @@ from.
   them (`omx_file[key]`, assigned to the skims' dtype). On full MTC, each of
   the six files built from the OMX file is byte for byte the same as the
   file built from the skim cache file.
-- **When the skims change**, the flipped files have to be deleted, as the
-  skim cache file has to be today: neither is checked against the OMX
-  files. Each file's name holds a fingerprint of the skims it
-  holds, so a model with other skims builds files of its own.
+- **When the skims change.** A file is named
+  `<period>-<what it holds>-<version>.npy`. "What it holds" is a
+  fingerprint of the skims' type, the zones, the skims' names and the paths
+  of the files they're read from, so a model with other skims, or skims from
+  other files, builds files of its own. "Version" is a fingerprint of those
+  files' sizes and modification times, as a feedback loop's assignment
+  changes them: the next run builds new files, and first deletes the ones
+  with the same "what it holds" and another version (on Windows, a file
+  another process has mapped can't be deleted: it's left, with a warning,
+  for a later run; one another process has deleted meanwhile is passed
+  over). The version comes from the files' sizes and modification
+  times, not their contents: reading every skim to check would cost what
+  building the files does. A skim file restored with its old modification
+  time would be missed. Skims in parquet files go through the skim cache
+  file, which is now built again when the parquet files' version differs
+  from the one it was built from. The skim cache file of `map_once` and
+  `jit` is still used as it is once built, as 1.x uses it today.
 - **Several processes.** Each maps the files. A multiprocess run's main
   process builds them first (`Network_LOS.build_skim_files`, from
   `run_multiprocess`, beside the shared buffers it allocates for the other
