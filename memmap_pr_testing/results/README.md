@@ -351,10 +351,11 @@ uv run python memmap_pr_testing/sandag_laptop.py --work S:/asim1_pr --branch all
 - **4 processes stopped for memory again**, as before: at 0.02 h, room 1.4 GB, at the start of
   compute_disaggregate_accessibility (the report names initialize_proto_population, the last step
   with a profile).
-- **Only 14 skims were read whole** (1.3 GB of files). At full scale those are compute_accessibility's;
-  destination sampling and the location logsums look up too few of 4,947 × 4,947 zone pairs for a
-  batch to count as a full block. So each process's own copies were at most 1.3 GB, and only in
-  the accessibility workers, which don't run alongside disaggregate accessibility's.
+- **Only 14 skims were read whole** (1.3 GB of files; their names are in `S:/asim1_pr`'s flipped
+  folder, under `whole/`). Most likely compute_accessibility's: at 4,947 zones, destination
+  sampling and the location logsums rarely look up enough of a block of zone pairs for it to count
+  as full. So before the change each process's own copies came to 1.3 GB at most, mostly in the
+  accessibility workers, which run after disaggregate accessibility's, not alongside them.
 
 **What this says.** Sharing the skims read whole works and changes no result, but on this laptop
 there was little to share: the memory that limits SANDAG to 3 processes is disaggregate
