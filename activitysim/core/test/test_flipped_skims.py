@@ -244,17 +244,22 @@ def test_publish_when_another_process_wrote_it(tmp_path, monkeypatch):
 
 def test_build_flipped_files(tmp_path):
     cache, skim_info, flipped, calls = _skims(tmp_path)
-    folder = tmp_path / "flipped"
+    # a folder of its own: the files in tmp_path / "flipped" are mapped by
+    # ``flipped``, and Windows doesn't delete a mapped file
+    folder = tmp_path / "built"
     files = [path for path, _ in flipped_skims.flipped_files(skim_info, folder)]
-    assert sorted(folder.glob("*.npy")) == sorted(files)
-    # built already: the source isn't opened
-    assert flipped_skims.build_flipped_files(skim_info, folder, lambda: None) == 0
-    files[0].unlink()
     opened = []
 
     def open_source():
         opened.append(1)
         return flipped_skims.CacheRows(cache)
 
+    assert flipped_skims.build_flipped_files(skim_info, folder, open_source) == 3
+    assert opened == [1] and sorted(folder.glob("*.npy")) == sorted(files)
+    for path in files:  # the files FlippedSkims built
+        assert np.array_equal(np.load(path), np.load(tmp_path / "flipped" / path.name))
+    # built already: the source isn't opened
+    assert flipped_skims.build_flipped_files(skim_info, folder, lambda: None) == 0
+    files[0].unlink()
     assert flipped_skims.build_flipped_files(skim_info, folder, open_source) == 1
-    assert opened == [1] and files[0].exists()
+    assert opened == [1, 1] and files[0].exists()
