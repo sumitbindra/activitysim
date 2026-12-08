@@ -120,6 +120,8 @@ uv run python memmap_pr_testing/sandag_laptop.py --work S:/asim1_pr --branch all
 - **Against the pull-request-2-only run: IDENTICAL**
   (`compare_asim1_runs.py S:/asim1_pr/full_flipped_pr2 S:/asim1_pr/full_flipped`).
   That run is kept in `S:/asim1_pr/full_flipped_pr2`, with `report_pr2.md` and `state_pr2.json`.
+- The report's "Small" and "Full-scale skims" sections are carried over from the earlier runs:
+  the small stage wasn't run again, and the flipped files were reused.
 
 Steps' time, seconds: pull request 2 only (`sandag_laptop_report_whole_skims.md`, e5320996)
 against all four combined (4e7736dd). Differences of under about 10% may be day-to-day

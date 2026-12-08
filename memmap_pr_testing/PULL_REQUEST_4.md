@@ -108,6 +108,17 @@ Memory is unchanged (the run's peak 12.6 GB on both).
   2.4: the skim tests, 35 passed; MTC, MTC in two processes, ARC and SEMCOG
   each identical to `main`, one run each (2%, 6%, 16% and -1% faster; ARC's
   mandatory tour scheduling 37.0 to 23.1 s).
+- SANDAG's full-scale model (two zones: 4,947 TAZs, 24,333 MAZs, 160 GB
+  of skims), 10,000 households, on the same Windows laptop, with this
+  branch merged with pull requests 1 to 3 and `memmap_skim_access: flipped`
+  (pull request 3 doesn't apply to SANDAG, which has a segments file):
+  identical to the run on pull request 1's code. Against an earlier run
+  of pull request 2 alone, the steps took 3,511 s instead of 3,879 s (9%):
+  `compute_disaggregate_accessibility` 2,167 s against 2,473 s,
+  `trip_destination` 400 s against 432 s, `trip_mode_choice` 13.8 s
+  against 16.4 s. Steps without time-of-day skim lookups took the same
+  time (`compute_accessibility` 485.9 s against 486.2 s,
+  `write_trip_matrices` 74.6 s against 75.0 s).
 
 ## For reviewers
 
