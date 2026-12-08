@@ -76,3 +76,13 @@ scheduling change (3)?
   `config.get_cache_dir()`, which `activitysim.core.config` doesn't have
   (`state.filesystem.get_cache_dir()` is used elsewhere). We can open a
   separate issue, or a small pull request, if that's useful.
+- `MemMapSkimFactory` builds its skim cache file (`cached_<skim tag>.mmap`)
+  once, and from then on uses it whenever it exists, without comparing it
+  with the OMX files. A feedback loop whose assignment rewrites the skims
+  between iterations therefore runs every later iteration on the first
+  iteration's skims, with no warning, unless the file is deleted in
+  between. (`read_skim_cache` reads its cache the same way, but only when
+  asked to.) 2's flipped files, and 5's files, are built again when the
+  skim files change: their names hold a fingerprint of the files' sizes and
+  modification times. We could do the same for the skim cache file, in 1 or
+  separately.

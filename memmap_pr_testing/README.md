@@ -33,6 +33,52 @@ all passed. `activitysim.core`: 278 (1), 288 (2), 276 (3), 291 (4) and 292
 (`test_random_seed` leaves its config folders behind, and fails if they're
 there), with the environment's `activitysim` command on `PATH`.
 
+**Later on 8 December, pull requests 2 and 5 gained a commit each**, on the
+`pr-` branches only (not on the branches in the second table below, nor on
+`all-prs-combined`). A flipped file's name held a fingerprint of the skims'
+names, and the files were built only if missing: when a feedback loop's
+assignment rewrote the OMX files between runs, the next run kept using the
+flipped files built from the first skims, without a warning, and with skims
+read whole (from the OMX files) it mixed new skims with old. Now a file's
+name also holds a fingerprint of the files its skims come from (their
+paths, sizes and modification times): rewritten skim files give new names,
+so the files are built again, and the ones built from the earlier skims are
+deleted. Pull request 5's files of skims read whole (`shared`) do the same;
+`pr-memmap-shared-whole-skims` merges `pr-memmap-flipped`'s new commit, then
+adds its own. Skims in parquet files go through the skim cache file, which
+is now built again when the parquet files change. The skim cache file of
+`map_once` and `jit` is used as it is once built, as 1.x uses it today.
+Checked with:
+
+- unit tests: the skim tests, 35 passed on `pr-memmap-flipped` and 40 on
+  `pr-memmap-shared-whole-skims`, also with deleting or replacing a mapped
+  file made to fail, as on Windows. The new tests rewrite a skim file with
+  one skim's values doubled and check the new values are read; without the
+  fix, they fail;
+- the CI suites above, on both branches (`pr-memmap-flipped` at `1b42ffd`,
+  `pr-memmap-shared-whole-skims` at `59c2d1a`): all passed, `activitysim.core`
+  291 and 296 with their 9 expected failures, the others as above;
+- `prototype_mtc` in two processes (`configs_mp`) with `flipped`, with
+  `private` and with `shared`, run three times from one cache folder:
+  as it is; after the OMX file's modification time moved on, as if
+  assignment had rewritten it; and after `DIST` and `SOV_TIME__AM` were
+  scaled by 1.1 in the file. Every run identical to the same model with
+  `NumpyArraySkimFactory` on the same skims (the third differs from the
+  first in 7 tables, so the new skims were read). In each later run the 6
+  earlier flipped files were deleted (by the main process), and with
+  `shared` the 751 earlier files of skims read whole too (by the worker
+  processes), with no warning. A first try of `shared` here, with less than
+  10 GB free, kept the skims in memory as it should; and, before the last
+  fix, two workers deleting the same earlier file logged 191 warnings that
+  a file was left that was in fact gone (now passed over without one).
+
+**On the laptop**, if you run `sandag_laptop.py --branch pr-memmap-flipped`
+(or any branch with this commit): its flipped files are named differently
+now, so it builds them again (25 minutes, 160 GB), and doesn't recognise
+the ones built before as its own, so it never deletes them. Delete the
+`flipped_taz` folder in the script's cache folder (`<work>/cache`, by
+default `asim1_pr/cache` beside the data folder) before that run.
+
 `ISSUE.md` is a draft of an issue to post on ActivitySim before opening
 them: the five together, their results side by side, the order to open
 them in, and two bugs found along the way.

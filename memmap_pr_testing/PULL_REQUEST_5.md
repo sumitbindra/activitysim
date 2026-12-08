@@ -7,8 +7,11 @@
 ---
 
 This builds on #PR2 (`memmap_skim_access: flipped`), which builds on #PR1.
-Until those are merged, this branch holds their commits too; this pull
-request's own change is the last commit. It's separate so that it can be
+Until those are merged, this branch holds their commits too. This pull
+request's own changes are two commits, "Flipped skims: skims read whole can
+be shared by the processes" and "Shared skims read whole: write new files
+when the skim files are rewritten"; the merge between them brings in #PR2's
+last commit, which the second one builds on. It's separate so that it can be
 taken or left on its own: it changes no result, it's off by default, and
 on the machine we could test it on at full scale it made no difference
 (below).
@@ -33,8 +36,11 @@ memmap_whole_skims: shared
 - **`private`** (the default): in each process's own memory, as before.
 - **`shared`**: a skim read whole is written, the first time, to a file of
   its own in the flipped files' `whole` folder, and every process maps it.
-  The operating system keeps one copy for all the processes, and later runs
-  use the files as they are. A file is written only while 10 GB of the
+  The operating system keeps one copy for all the processes. Later runs
+  use the files as they are, until the skims' OMX files are rewritten (as a
+  feedback loop rewrites them): then new files are written, and the earlier
+  ones deleted, as #PR2 does for the flipped files. A file is written only
+  while 10 GB of the
   drive stays free; past that, skims are kept as `private` keeps them.
 
 Results are the same either way.
@@ -77,13 +83,13 @@ can be closed without affecting #PR2.
 - **Disk**, with `shared`: a file for each skim read whole, zones × zones
   × 4 bytes (8.7 MB at full MTC's 1,475 zones, 98 MB at SANDAG's 4,947).
   At SANDAG's full scale, 14 files, 1.3 GB. They're kept in the cache
-  directory with the flipped files, and, like them, have to be deleted
-  when the skims change.
+  directory with the flipped files, and, like them, are written again when
+  the skims' files are rewritten, the earlier ones deleted.
 - **Memory reported**: the files' pages a process has read stay mapped, so
   memory logs and tools that show resident memory or the working set count
   them in each process that maps them, though the operating system holds
   them once.
-- **Code**: 190 lines added and 53 removed in `flipped_skims.py`: the
+- **Code**: 202 lines added and 55 removed in `flipped_skims.py`: the
   shared files' writing and mapping, and a `MappedFile` class the flipped
   files now share with them.
 
@@ -93,7 +99,9 @@ can be closed without affecting #PR2.
   is written to a `.npy` file of its own (under a temporary name, then
   moved into place) and mapped; a file another process has written
   meanwhile is kept and used. The flipped files and these files share a
-  `MappedFile` class for the mapping and the read-ahead.
+  `MappedFile` class for the mapping and the read-ahead. A file's name
+  holds the fingerprint and version #PR2 gives the flipped files; the file
+  from an earlier version of the skim's OMX file is deleted.
 - `activitysim/core/skim_dict_factory.py`: passes `memmap_whole_skims` to
   the flipped skims.
 - `activitysim/core/configuration/network.py`: `memmap_whole_skims`
@@ -102,7 +110,10 @@ can be closed without affecting #PR2.
   files of their own, mapped, and used as they are by a second reader;
   kept in memory when the drive has no room for their files; a file
   another process has written meanwhile kept; a value other than
-  `private` or `shared` refused.
+  `private` or `shared` refused. `test_shared_whole_skims_when_skims_change`:
+  one of two OMX files rewritten between runs, with its skims' values
+  doubled, gives new files for its skims only (read whole, and flipped),
+  the earlier ones deleted, and the new values.
 - `activitysim/core/test/test_los.py`: `test_one_zone_memmap_skims` also
   with `shared`, from OMX and from parquet skims, against
   `NumpyArraySkimFactory`'s values; it checks that the skims it looks up
@@ -115,7 +126,11 @@ can be closed without affecting #PR2.
   (`uv sync --locked`, Python 3.12): `black --check`, and pytest of
   `activitysim.core`, `activitysim.abm.models`, `activitysim.abm.test`,
   `activitysim.cli` and the tests under `test/`: all passed.
-- `test_los.py`, `test_skim.py` and `test_flipped_skims.py`: 36 passed.
+- `test_los.py`, `test_skim.py` and `test_flipped_skims.py`: 40 passed,
+  also with the pytest plugin of our test harness that makes deleting or
+  replacing a mapped file fail, as on Windows. Without the second commit,
+  `test_shared_whole_skims_when_skims_change` fails: 28 of the 70 values
+  looked up were the earlier skims'.
 - Whole models with `flipped`, with `shared` and with the default, each
   compared table by table and column by column with the same model run
   with `NumpyArraySkimFactory`. All identical:
@@ -126,6 +141,15 @@ can be closed without affecting #PR2.
   | `production_semcog` (two zones) | 2,000 | 1,207 |
   | `prototype_mtc` in two processes (`configs_mp`) | all | 751, each process mapping the files the other had written |
 
+- A feedback loop, with the second commit: `prototype_mtc` in two
+  processes (`configs_mp`) with `shared`, run three times from one cache
+  folder: as it is (751 files of skims read whole); after the OMX file's
+  modification time moved on, as if assignment had rewritten it; and after
+  `DIST` and `SOV_TIME__AM` were scaled by 1.1 in the file. In each of the
+  later runs, the processes deleted the 751 earlier files and the 6 earlier
+  flipped files and wrote new ones, with no warning, and the folders held
+  only the new ones. Each run identical to the same model with
+  `NumpyArraySkimFactory` on the same skims.
 - SANDAG's example data (two zones, 2,000 households) with `shared`, in one
   process (identical to skims in memory) and in two (identical to the same
   run with `private`): 236 files of skims read whole.
@@ -135,9 +159,11 @@ can be closed without affecting #PR2.
 
 ## For reviewers
 
-- **The files** are plain `.npy` files, named by the skim's OMX key and a
-  fingerprint of its key, type and zones, so a model with other skims
-  writes files of its own. Each holds the skim as `private` would keep it:
+- **The files** are plain `.npy` files, named by the skim's OMX key, a
+  fingerprint of its key, type, zones and OMX file's path, so a model with
+  other skims writes files of its own, and a version: a fingerprint of the
+  OMX file's size and modification time, as #PR2 names the flipped files.
+  Each holds the skim as `private` would keep it:
   read from where the flipped files are built from, cast the same way.
 - **A process keeps every file it has used mapped** (mapping costs address
   space, not memory) and asks for the file's pages once for each batch of
