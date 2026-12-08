@@ -2,7 +2,7 @@
 
 **Title:** Flipped skims: skims read whole can be shared by the processes (`memmap_whole_skims: shared`)
 
-**Branch:** `sumitbindra:memmap-shared-whole-skims` into `ActivitySim:main`
+**Branch:** `sumitbindra:pr-memmap-shared-whole-skims` into `ActivitySim:main`
 
 ---
 

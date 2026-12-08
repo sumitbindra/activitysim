@@ -6,6 +6,37 @@ this fork, and the checks run for them on the 32 GB Windows laptop (for
 pull requests 1, 2, 4 and 5; all done, their results in the descriptions).
 This branch is only for those: delete it once the pull requests are open.
 
+**Open the pull requests from the `pr-` branches** (made 8 December). The
+branches in the table below start from this fork's `main`, which also holds
+`.github/dosu-beta.yml` and five merge commits that ActivitySim's `main`
+doesn't have, so a pull request from them would carry those too. Each `pr-`
+branch is one of them rebuilt on ActivitySim's own `main` (`4916024`, #1130
+of 6 November, its latest), with only that pull request's commits, still
+yours; apart from that file, its code is the same as its branch's:
+
+| Pull request | Branch | Builds on |
+|---|---|---|
+| 1 | `pr-memmap-map-once` | ActivitySim's `main` |
+| 2 | `pr-memmap-flipped` | 1 |
+| 3 | `pr-logsum-dedupe` | ActivitySim's `main` |
+| 4 | `pr-skim-label-lookups` | ActivitySim's `main` |
+| 5 | `pr-memmap-shared-whole-skims` | 2 |
+
+On each `pr-` branch, 8 December, with ActivitySim's CI environment
+(`uv sync --locked`, Python 3.12, black 22.12.0): `black --check`, and
+pytest of `activitysim.core`, `activitysim.abm.models`,
+`activitysim.abm.test`, `activitysim.cli` and the four tests under `test/`
+all passed. `activitysim.core`: 278 (1), 288 (2), 276 (3), 291 (4) and 292
+(5), each with its 9 expected failures; `activitysim.abm.models` 96 (105 on
+3, with its tests); `activitysim.abm.test` 78; `activitysim.cli` 25;
+`test/` 8. Run as CI runs them: from a clean checkout of `test/`
+(`test_random_seed` leaves its config folders behind, and fails if they're
+there), with the environment's `activitysim` command on `PATH`.
+
+`ISSUE.md` is a draft of an issue to post on ActivitySim before opening
+them: the five together, their results side by side, the order to open
+them in, and two bugs found along the way.
+
 | Branch | Pull request | Its commits on `main` |
 |---|---|---|
 | `memmap-map-once` | 1: map the skim cache file once (`memmap_skim_access: map_once`, the new default, or `jit`, the old behavior) | one |
