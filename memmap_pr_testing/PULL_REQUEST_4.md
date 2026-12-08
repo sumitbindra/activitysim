@@ -104,7 +104,10 @@ Memory is unchanged (the run's peak 12.6 GB on both).
   The gain grows with the number of zones and rows: these examples have
   25 to 53 zones (SEMCOG's, 184 MAZs), against full MTC's 1,475.
 - Windows, where NumPy 1.x's default integer is 32 bits (the tests check
-  the dtype against `np.vectorize`'s): WINDOWS_RESULTS
+  the dtype against `np.vectorize`'s): Windows 11, Python 3.13, numpy
+  2.4: the skim tests, 35 passed; MTC, MTC in two processes, ARC and SEMCOG
+  each identical to `main`, one run each (2%, 6%, 16% and -1% faster; ARC's
+  mandatory tour scheduling 37.0 to 23.1 s).
 
 ## For reviewers
 
