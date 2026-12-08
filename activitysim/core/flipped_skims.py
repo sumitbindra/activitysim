@@ -22,7 +22,8 @@ at a time. Linux and macOS use ``madvise(MADV_WILLNEED)``, Windows
 either way.
 
 The files are built from the skims' OMX files the first time they're
-needed, a block of origins at a time, in the cache directory's
+needed (in a multiprocess run, by the main process before the worker
+processes start), a block of origins at a time, in the cache directory's
 ``flipped_<skim tag>`` folder. They take as much disk as the skim cache file,
 which isn't needed: it's built (and read) only for skims in parquet files.
 The values are copied as the skim cache file gets them, never changed, so the
@@ -291,6 +292,61 @@ def _build(source, offsets: list[int], zones: int, dtype, path: Path) -> None:
     logger.info(f"built {path} ({k} skims) in {time.time() - t0:.1f} s")
 
 
+def flipped_files(skim_info, folder) -> list[tuple[Path, list[int]]]:
+    """
+    The flipped files that hold these skims, one for each time period (and
+    one for skims without a period): each file's path, and the block offsets
+    of its skims, in its columns' order.
+    """
+    num_skims, zones, zones2 = (int(n) for n in skim_info.skim_data_shape)
+    if zones != zones2:
+        raise RuntimeError(f"flipped skims need square skims, not {zones} x {zones2}")
+    names = {
+        offset: skim_info.omx_keys[key]
+        for key, offset in skim_info.block_offsets.items()
+    }
+    if sorted(names) != list(range(num_skims)):
+        raise RuntimeError("the skims' block offsets don't cover the skim cache")
+    by_period: dict[str, list[int]] = {}
+    for offset in range(
+        num_skims
+    ):  # in the cache's order, so the same skims give the same files
+        by_period.setdefault(time_period(names[offset]), []).append(offset)
+    dtype = np.dtype(skim_info.dtype_name)
+    files = []
+    for period, offsets in sorted(by_period.items()):
+        # a fingerprint of what the file holds, so other skims get other files
+        what = [dtype.str, str(zones)] + [names[b] for b in offsets]
+        digest = hashlib.sha1("\n".join(what).encode()).hexdigest()[:12]
+        files.append((Path(folder) / f"{period or '_no_period'}-{digest}.npy", offsets))
+    return files
+
+
+def build_flipped_files(skim_info, folder, open_source) -> int:
+    """
+    Build the flipped files not built yet, reading the skims from
+    ``open_source()``; returns how many were built. A multiprocess run builds
+    them in the main process before the worker processes start, so that they
+    don't each build them.
+    """
+    Path(folder).mkdir(parents=True, exist_ok=True)
+    zones = int(skim_info.skim_data_shape[1])
+    dtype = np.dtype(skim_info.dtype_name)
+    source = None
+    built = 0
+    try:
+        for path, offsets in flipped_files(skim_info, folder):
+            if not path.exists():
+                if source is None:
+                    source = open_source()
+                _build(source, offsets, zones, dtype, path)
+                built += 1
+    finally:
+        if source is not None:
+            source.close()
+    return built
+
+
 class FlippedSkims:
     """
     The skims a skim cache file would hold, read from flipped files.
@@ -316,55 +372,22 @@ class FlippedSkims:
             pairs (0: none, read those from the flipped files too)
         """
         self._shape = tuple(int(n) for n in skim_info.skim_data_shape)
-        num_skims, zones, zones2 = self._shape
-        if zones != zones2:
-            raise RuntimeError(
-                f"flipped skims need square skims, not {zones} x {zones2}"
-            )
-        self.zones = zones
-        names = {
-            offset: skim_info.omx_keys[key]
-            for key, offset in skim_info.block_offsets.items()
-        }
-        if sorted(names) != list(range(num_skims)):
-            raise RuntimeError("the skims' block offsets don't cover the skim cache")
-        by_period: dict[str, list[int]] = {}
-        for offset in range(
-            num_skims
-        ):  # in the cache's order, so the same skims give the same files
-            by_period.setdefault(time_period(names[offset]), []).append(offset)
-
+        self.zones = self._shape[1]
         folder = Path(folder)
-        folder.mkdir(parents=True, exist_ok=True)
-        dtype = np.dtype(skim_info.dtype_name)
-        source = None
+        build_flipped_files(skim_info, folder, open_source)
         self.files: list[FlippedFile] = []
         self.where = np.empty(
-            (num_skims, 2), dtype=np.int64
+            (self._shape[0], 2), dtype=np.int64
         )  # block offset -> (file, column)
-        for f, (period, offsets) in enumerate(sorted(by_period.items())):
-            # a fingerprint of what the file holds, so other skims get other files
-            what = [dtype.str, str(zones)] + [names[b] for b in offsets]
-            digest = hashlib.sha1("\n".join(what).encode()).hexdigest()[:12]
-            path = folder / f"{period or '_no_period'}-{digest}.npy"
-            if not path.exists():
-                if source is None:
-                    source = open_source()
-                try:
-                    _build(source, offsets, zones, dtype, path)
-                except BaseException:
-                    source.close()
-                    raise
-            self.files.append(FlippedFile(path, len(offsets), zones))
+        for f, (path, offsets) in enumerate(flipped_files(skim_info, folder)):
+            self.files.append(FlippedFile(path, len(offsets), self.zones))
             self.where[offsets, 0] = f
             self.where[offsets, 1] = np.arange(len(offsets))
-        if source is not None:
-            source.close()
         logger.info(f"flipped skims: {len(self.files)} files in {folder}")
 
         self._open_source = open_source
-        self._dtype = dtype
-        self._skim_bytes = zones * zones * dtype.itemsize
+        self._dtype = np.dtype(skim_info.dtype_name)
+        self._skim_bytes = self.zones * self.zones * self._dtype.itemsize
         self._whole_bytes = int(whole_skims_bytes)
         # block offset -> the skim read whole (flat), least recently used first
         self._whole = OrderedDict()
