@@ -13,6 +13,16 @@ This section describes changes that are implemented in current development
 branch (i.e., the main branch on GitHub), but not yet released in a stable version
 of ActivitySim.
 
+### Flipped Skims Read Whole, Shared by the Processes
+
+With `memmap_skim_access: flipped`, the skims read whole (for lookups of a
+skim for every destination of a set of origins) can be kept in files every
+process maps instead of in each process's memory: `memmap_whole_skims:
+shared` in `network_los.yaml` (the default, `private`, keeps them as before).
+Each is written, the first time, to a file of its own in the flipped files'
+`whole` folder, while 10 GB of the drive stays free; a multiprocess run's
+processes then share one copy. Results are the same.
+
 ### Memory-Mapped Skims by Time Period and Zone Pair
 
 For skims bigger than the memory available, `memmap_skim_access` in

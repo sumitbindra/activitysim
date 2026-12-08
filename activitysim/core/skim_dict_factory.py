@@ -788,12 +788,14 @@ class MemMapSkimFactory(AbstractSkimFactory):
         if access == "flipped":
             if not skim_dictionary.ROW_MAJOR_LAYOUT:
                 raise RuntimeError("memmap_skim_access: flipped needs ROW_MAJOR_LAYOUT")
+            whole = self.network_los.setting("memmap_whole_skims", "private")
             whole_mb = self.network_los.setting("memmap_whole_skims_mb", 2048)
             return SkimData(
                 flipped_skims.FlippedSkims(
                     skim_info,
                     self._flipped_folder(skim_tag),
                     self._flipped_source(skim_tag, skim_info),
+                    whole,
                     int(whole_mb * 2**20),
                 )
             )

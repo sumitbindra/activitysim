@@ -326,6 +326,23 @@ class NetworkSettings(PydanticReadable, extra="forbid"):
     Results are the same either way.
     """
 
+    memmap_whole_skims: Literal["private", "shared"] = "private"
+    """Where skims read whole (``memmap_whole_skims_mb``) are kept.
+
+    * ``private`` - in each process's own memory, up to
+      ``memmap_whole_skims_mb``, the most recently used kept.
+    * ``shared`` - written, the first time, to a file of its own in the
+      flipped files' ``whole`` folder, which every process maps: the
+      operating system keeps one copy for all the processes of a
+      multiprocess run, given back when memory is needed, and later runs use
+      the files as they are. For runs in many processes, which would each
+      keep their own copies otherwise. A skim takes zones x zones x 4 bytes
+      of disk (98 MB at 4,947 zones). A file is written only if 10 GB of the
+      drive stays free; past that, skims are kept as ``private`` keeps them.
+
+    Results are the same either way.
+    """
+
     source_file_paths: list[Path] = None
     """
     A list of source files from which these settings were loaded.
