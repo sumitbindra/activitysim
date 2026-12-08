@@ -93,3 +93,10 @@ were reused, and the full-scale run had the `location_logsum_blocks` patch.
 - Compared with the map_once run from before: **flipped IDENTICAL, and jit IDENTICAL**.
 - The report's run table lists only `flipped`, the run redone; map_once's and jit's
   are in `sandag_laptop_report.md`.
+
+# Pull request 4 on Windows, 7 December 2026
+
+`uv run python memmap_pr_testing/labels_windows_check.py` (`skim-label-lookups` at
+97420d0 against `main` at e945c4c), 18:43 to 18:54, exit 0:
+`labels_windows_report.md`. Skim tests 35 passed. MTC, MTC in 2 processes, ARC and SEMCOG
+were each IDENTICAL to `main`, and 2%, 6%, 16% and -1% faster.
