@@ -27,7 +27,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 4 | Tour mode choice's choice draw reuses random numbers already used | Random numbers | Measured | Not reported |
 | 5 | Building every tour × time option at once uses gigabytes | Memory | Measured | Not reported |
 | 6 | Numba functions are compiled again in every run | Speed | Measured | Not reported |
-| 7 | Time-of-day skim lookups call Python once per row: a third of tour mode choice's time, and of destination choice's on full MTC | Speed | Measured; change tested (results identical; full MTC 31% faster); pull request drafted | Not reported |
+| 7 | Time-of-day skim lookups call Python once per row: a third of tour mode choice's time, and of destination choice's on full MTC | Speed | Measured; change tested (results identical, also on Windows; full MTC 31% faster); pull request drafted, ready | Not reported |
 | 8 | Tours of a type with no spec segment are silently left unscheduled | Bug (configuration) | From reading the code | Not reported |
 | 9 | Smaller items (9) | Various | From reading the code, one measured | Not reported |
 | 10 | Bad input data runs silently: negative employment changed results across the model with no error or warning | Data checking | Reproduced (MTC) | Not reported |
@@ -52,7 +52,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 29 | Trips chosen again in `trip_purpose_and_destination` keep the destination logsum of their first destination (or none); school escort trips are not set apart there | Bug | Measured (MTC 100 and SANDAG 5,000 households with `testing_fail_trip_destination`: 217 and 65 trips) | Not reported |
 | 30 | SANDAG's `adjust_auto_operating_cost` scales vehicle operating costs to the target mean over each process's vehicles, so in a multiprocess run every trip's operating cost depends on the number of processes; `tour_id_temp` (a per-process counter) goes to the output | Reproducibility; model extension | Measured (SANDAG example, 5,000 households, 1 and 2 processes: every vehicle's cost ±0.18%, 12,335 trips' costs, 8,636 tour logsums, 2 trip modes) | Not reported |
 | 31 | Memory-mapped skims (`MemMapSkimFactory`): the default order takes a sixth of the memory for 30% more time; the other order (`ROW_MAJOR_LAYOUT = False`) makes the run three times slower, uses as much memory as skims in memory, and its cache file takes over 30 minutes to build | Speed and memory | Measured (MTC full zones, 10,000 households, whole model; results identical) | Not reported |
-| 32 | Memory-mapped skims: mapping the cache file once (1.x's own unused `JIT = False` branch) runs as fast as skims in memory with a seventh of the memory; with memory short, files by time period and zone pair keep that speed, where 1.x's order reads the file 30 times over and takes 2.2 times as long | Speed and memory | Measured (MTC full zones, 10,000 households, whole model, prototype; results identical, also on the shipped examples, two-zone and in two processes; SANDAG full scale on a 30 GB laptop: mapped once 4.8 h against 7.0 h, flipped files 1 h for all steps but accessibility, which took them 3.8 h until skims looked up for every zone pair were read whole); pull requests drafted, the second awaiting its SANDAG rerun | Not reported |
+| 32 | Memory-mapped skims: mapping the cache file once (1.x's own unused `JIT = False` branch) runs as fast as skims in memory with a seventh of the memory; with memory short, files by time period and zone pair keep that speed, where 1.x's order reads the file 30 times over and takes 2.2 times as long | Speed and memory | Measured (MTC full zones, 10,000 households, whole model, prototype; results identical, also on the shipped examples, two-zone and in two processes; SANDAG full scale on a 30 GB laptop: mapped once 4.8 h against 7.0 h, flipped files 1.09 h, identical, once skims looked up for every zone pair were read whole (before, accessibility alone took 3.8 h)); pull requests drafted, both ready | Not reported |
 | 33 | Location choice logsums: the join with the persons table and the logsum preprocessor run on every sampled (chooser, destination) row at once; `explicit_chunk` reaches only the utilities after them | Memory | From reading the code; seen at SANDAG's full scale (disaggregate accessibility: 5.5 million rows at once; on a 30 GB laptop, three runs ran out of memory there); patch tested (SANDAG example: results identical, that step's memory 6.0 to 2.2 GB; with it, SANDAG's full scale runs on the laptop) | Not reported |
 
 ---
@@ -389,8 +389,9 @@ every table, `final_*.csv` and trip matrix identical, memory unchanged; the
 shipped examples (MTC in one process and two, ARC, SEMCOG, MWCOG, MTC
 extended) identical and 4 to 17% faster; ActivitySim's CI suites pass. The
 description is on the branch `memmap-pr-testing`
-(`memmap_pr_testing/PULL_REQUEST_4.md`), with a check for the Windows
-laptop (`labels_windows_check.py`). Not changed: sharrow's lookups
+(`memmap_pr_testing/PULL_REQUEST_4.md`). On the Windows laptop
+(`labels_windows_check.py`): the skim tests passed, and MTC (one process
+and two), ARC and SEMCOG were identical to `main`. Not changed: sharrow's lookups
 (`skim_dataset.py`), which do the same once per table. What is left of the
 suggestion: trip destination still spends about 13 s turning origin and
 destination zones into positions again for each skim.
@@ -1400,9 +1401,11 @@ least as many pairs as zones and its distinct pairs fill at least half of
 246 s and 3.2 GB read with it, 249 s and 10.9 GB without, mapped once
 662 s and 200 GB; `compute_accessibility` 3.0 s against 8.7 s, no step
 slower; identical, as are ARC, SEMCOG and MTC in two processes. This
-machine's disk is fast, so the reads cost little here; SANDAG's `flipped`
-run on the laptop is to be repeated with it before pull request 2 is
-opened.
+machine's disk is fast, so the reads cost little here. On the laptop,
+SANDAG at full scale with `flipped` again: `compute_accessibility` 486 s
+instead of 3.8 h (mapped once: 366 s), the whole run 1.09 h against mapped
+once's 4.83 h and as shipped 7.03 h, 48 GB read from disk instead of 4.5
+to 5.2 TB; identical. Pull request 2 is ready, as two commits.
 
 The pull requests' descriptions and the laptop's reports are on the
 branch `memmap-pr-testing`. The prototype and the probes that measured
