@@ -324,6 +324,10 @@ of under about 10% may be day-to-day noise on this laptop.
 
 # SANDAG with pull request 2's third commit: skims read whole shared by the processes
 
+(Since split in two: the sharing is now pull request 5, `memmap_whole_skims: shared`, off by default;
+the skim files built before the worker processes start are pull request 2's third commit. See
+`../README.md`.)
+
 8 December 2026. `all-prs-combined` at 848fcaf4 (pull request 2 with its third and fourth commits:
 `memmap_whole_skims: shared`, the default, and the skim files built before the worker processes
 start), `flipped` skims, 10,000 households, `location_logsum_blocks`. Report:

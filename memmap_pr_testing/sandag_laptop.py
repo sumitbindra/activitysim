@@ -2,7 +2,7 @@
 """
 ActivitySim 1.x on SANDAG's full-scale model (ABM3: 4,947 TAZs, 24,333 MAZs,
 172 GB of skims) on this computer, from the pull requests' branch
-``memmap-flipped`` (both pull requests), with each of its skim settings:
+``memmap-flipped-v2`` (pull requests 1 and 2), with each of its skim settings:
 ``skim_dict_factory: MemMapSkimFactory`` and ``memmap_skim_access``
 ``flipped`` (pull request 2), ``map_once`` (pull request 1) and ``jit`` (1.x as
 it was). Your checkout isn't changed: the script fetches the branch from
@@ -74,9 +74,10 @@ one report.
 (``flipped_mp3_shared``), so the earlier runs are kept, and compares each
 with the earlier run of the same name without it; the report's tables show
 the two side by side. ``--whole-skims`` sets pull
-request 2's ``memmap_whole_skims`` for the ``flipped`` runs (``shared``, its
-default: skims read whole in files every process maps; ``private``: in each
-process's memory, as before).
+request 5's ``memmap_whole_skims`` for the ``flipped`` runs, on a branch that
+has it (``memmap-shared-whole-skims``, ``all-prs-combined``): ``private``, its
+default, keeps skims read whole in each process's memory; ``shared``, in
+files every process maps.
 
 A multiprocess run's results can't be exactly a one-process run's on SANDAG,
 whatever the skims: its ``adjust_auto_operating_cost`` step scales the
@@ -346,7 +347,7 @@ def overlay(folder: Path, cache: Path, access: str | None, explicit_chunk: int, 
             processes: int = 1, whole_skims: str | None = None) -> Path:
     """Settings on top of SANDAG's (configs/common, configs/resident): the run's own, with ``access``
     1.x's memory-mapped skims read that way (None: skims in memory, SANDAG's own), with ``processes`` > 1
-    1.x's multiprocessing, and with ``whole_skims`` pull request 2's ``memmap_whole_skims`` (None: the
+    1.x's multiprocessing, and with ``whole_skims`` pull request 5's ``memmap_whole_skims`` (None: the
     branch's default)."""
     if folder.exists():
         shutil.rmtree(folder)
@@ -530,7 +531,7 @@ def write_report(work: Path, state: dict, args, steps: list[str]) -> None:
             lines.append(f"- {SKIM_NAMES[kind]}: {s['secs'] / 60:.1f} min, {s.get('gb', 0):.0f} GB{files} "
                          f"(exit {s['rc']}); room for own memory, lowest, {s['lowest_room_gb']:.1f} GB{gone}")
         whole = work / "cache" / "flipped_taz" / "whole"
-        if whole.is_dir():  # pull request 2's memmap_whole_skims: shared, written during the runs
+        if whole.is_dir():  # pull request 5's memmap_whole_skims: shared, written during the runs
             files = list(whole.glob("*.npy"))
             lines.append(f"- skims read whole, in files of their own (`memmap_whole_skims: shared`): "
                          f"{len(files)} files, {sum(f.stat().st_size for f in files) / GB:.1f} GB, in the flipped "
@@ -580,7 +581,7 @@ def write_report(work: Path, state: dict, args, steps: list[str]) -> None:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--branch", default="memmap-flipped", help="the pull requests' branch, on origin")
+    p.add_argument("--branch", default="memmap-flipped-v2", help="the pull requests' branch, on origin")
     p.add_argument("--example-dir", default=default_example(),
                    help="clone of ActivitySim/sandag-abm3-example (configs/common, configs/resident, data, extensions)")
     p.add_argument("--data", default="C:/sandag_full/data-full", help="the full-scale data folder")
@@ -607,8 +608,8 @@ def main(argv=None) -> int:
     p.add_argument("--tag", default="",
                    help="added to the full-scale runs' names (flipped_mp3_shared), so earlier runs are kept; "
                         "each is also compared with the earlier run of the same name without it")
-    p.add_argument("--whole-skims", choices=["shared", "private", "none"], default=None,
-                   help="pull request 2's memmap_whole_skims for the flipped runs (default: the branch's own)")
+    p.add_argument("--whole-skims", choices=["private", "shared"], default=None,
+                   help="pull request 5's memmap_whole_skims for the flipped runs (default: the branch's own)")
     args = p.parse_args(argv)
     # flipped_mp4 with --processes 4, flipped_mp4_shared with --tag shared too
     args.runs = [run_label(label, n, args.tag) for n in args.processes for label in args.runs]

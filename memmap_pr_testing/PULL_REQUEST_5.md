@@ -1,0 +1,152 @@
+# Pull request 5
+
+**Title:** Flipped skims: skims read whole can be shared by the processes (`memmap_whole_skims: shared`)
+
+**Branch:** `sumitbindra:memmap-shared-whole-skims` into `ActivitySim:main`
+
+---
+
+This builds on #PR2 (`memmap_skim_access: flipped`), which builds on #PR1.
+Until those are merged, this branch holds their commits too; this pull
+request's own change is the last commit. It's separate so that it can be
+taken or left on its own: it changes no result, it's off by default, and
+on the machine we could test it on at full scale it made no difference
+(below).
+
+## Summary
+
+With `memmap_skim_access: flipped` (#PR2), a lookup of a skim for every
+zone pair of a block of origins (accessibility; sampling from every
+destination) reads the skim whole, from the OMX files, and each process
+keeps its own copy, up to `memmap_whole_skims_mb` (2 GB by default). A
+multiprocess run holds those skims once in each process, and reads each
+from the OMX files once in each process.
+
+This pull request adds a setting to keep them once for all the processes:
+
+```yaml
+skim_dict_factory: MemMapSkimFactory
+memmap_skim_access: flipped
+memmap_whole_skims: shared
+```
+
+- **`private`** (the default): in each process's own memory, as before.
+- **`shared`**: a skim read whole is written, the first time, to a file of
+  its own in the flipped files' `whole` folder, and every process maps it.
+  The operating system keeps one copy for all the processes, and later runs
+  use the files as they are. A file is written only while 10 GB of the
+  drive stays free; past that, skims are kept as `private` keeps them.
+
+Results are the same either way.
+
+## Why
+
+A skim is zones × zones × 4 bytes: 98 MB at SANDAG's 4,947 zones. SANDAG's
+whole model at full scale read 14 skims whole, 1.3 GB. Kept in each
+process, that is 1.3 GB per process that reads them: SANDAG's
+`settings_mp.yaml` asks for 10 accessibility processes, up to 13 GB of
+copies, where `shared` keeps 1.3 GB. (That's arithmetic from the sizes,
+not a measurement: we haven't had a machine that runs SANDAG in 10
+processes.)
+
+**What we measured.** SANDAG at full scale (4,947 zones, 160 GB of
+flipped files), 10,000 households, on a Windows 11 laptop with 30 GB of
+memory, with `flipped` skims and all the pull requests combined:
+
+| Run | Whole run | Steps' time | Own memory, highest | Disk read |
+|---|---|---|---|---|
+| 3 processes, `shared` | 0.82 h | 2,863 s | 7.3 GB (write_trip_matrices) | 76 GB |
+| 3 processes, `private` | 0.82 h | 2,848 s | 7.3 GB (write_trip_matrices) | 74 GB |
+| 1 process, `shared` | 0.98 h | 3,512 s | 14.2 GB (compute_disaggregate_accessibility) | 49 GB |
+| 1 process, `private` | 0.98 h | 3,511 s | 14.3 GB (compute_disaggregate_accessibility) | 47 GB |
+
+Identical results, and every step within the laptop's run-to-run noise.
+There was little to share here: the 14 skims are most likely
+`compute_accessibility`'s, whose workers run after disaggregate
+accessibility's, not beside them; and what limits the laptop to 3 processes is disaggregate accessibility's
+own tables (14 GB in one process), not skims. With 4 processes, the run
+stopped for memory at the start of disaggregate accessibility, with
+`shared` as with `private`.
+
+So this is for runs in many processes, at many zones, on machines where
+memory is tight. If that isn't a case worth a setting, this pull request
+can be closed without affecting #PR2.
+
+## What it costs
+
+- **Disk**, with `shared`: a file for each skim read whole, zones × zones
+  × 4 bytes (8.7 MB at full MTC's 1,475 zones, 98 MB at SANDAG's 4,947).
+  At SANDAG's full scale, 14 files, 1.3 GB. They're kept in the cache
+  directory with the flipped files, and, like them, have to be deleted
+  when the skims change.
+- **Memory reported**: the files' pages a process has read stay mapped, so
+  memory logs and tools that show resident memory or the working set count
+  them in each process that maps them, though the operating system holds
+  them once.
+- **Code**: 190 lines added and 53 removed in `flipped_skims.py`: the
+  shared files' writing and mapping, and a `MappedFile` class the flipped
+  files now share with them.
+
+## Changes
+
+- `activitysim/core/flipped_skims.py`: with `shared`, a skim read whole
+  is written to a `.npy` file of its own (under a temporary name, then
+  moved into place) and mapped; a file another process has written
+  meanwhile is kept and used. The flipped files and these files share a
+  `MappedFile` class for the mapping and the read-ahead.
+- `activitysim/core/skim_dict_factory.py`: passes `memmap_whole_skims` to
+  the flipped skims.
+- `activitysim/core/configuration/network.py`: `memmap_whole_skims`
+  (`private` or `shared`, `private` by default), with its description.
+- `activitysim/core/test/test_flipped_skims.py`: skims read whole into
+  files of their own, mapped, and used as they are by a second reader;
+  kept in memory when the drive has no room for their files; a file
+  another process has written meanwhile kept; a value other than
+  `private` or `shared` refused.
+- `activitysim/core/test/test_los.py`: `test_one_zone_memmap_skims` also
+  with `shared`, from OMX and from parquet skims, against
+  `NumpyArraySkimFactory`'s values; it checks that the skims it looks up
+  for every zone pair are read whole into files of their own.
+- `docs/dev-guide/changes.md`: an entry under Upcoming Changes.
+
+## Testing
+
+- ActivitySim's CI checks, in the environment its workflow makes
+  (`uv sync --locked`, Python 3.12): `black --check`, and pytest of
+  `activitysim.core`, `activitysim.abm.models`, `activitysim.abm.test`,
+  `activitysim.cli` and the tests under `test/`: all passed.
+- `test_los.py`, `test_skim.py` and `test_flipped_skims.py`: 36 passed.
+- Whole models with `flipped`, with `shared` and with the default, each
+  compared table by table and column by column with the same model run
+  with `NumpyArraySkimFactory`. All identical:
+
+  | Example | Households | Files of skims read whole (`shared`) |
+  |---|---|---|
+  | `prototype_arc` | 2,000 | 711 |
+  | `production_semcog` (two zones) | 2,000 | 1,207 |
+  | `prototype_mtc` in two processes (`configs_mp`) | all | 751, each process mapping the files the other had written |
+
+- SANDAG's example data (two zones, 2,000 households) with `shared`, in one
+  process (identical to skims in memory) and in two (identical to the same
+  run with `private`): 236 files of skims read whole.
+- SANDAG at full scale on the Windows 11 laptop, as above: the skim tests
+  passed, and the runs with `shared` were identical to those with
+  `private`.
+
+## For reviewers
+
+- **The files** are plain `.npy` files, named by the skim's OMX key and a
+  fingerprint of its key, type and zones, so a model with other skims
+  writes files of its own. Each holds the skim as `private` would keep it:
+  read from where the flipped files are built from, cast the same way.
+- **A process keeps every file it has used mapped** (mapping costs address
+  space, not memory) and asks for the file's pages once for each batch of
+  zone pairs, as #PR2 does for the flipped files.
+- **Two processes writing the same file at once** each write it under
+  their own temporary name, and one is kept. On Windows, a file another
+  process has mapped can't be replaced: the second one is dropped, and
+  that process maps the first.
+- **The 10 GB floor** is checked before each file is written
+  (`shutil.disk_usage`). Below it, the skim is kept in the process's
+  memory, as `private` keeps it, so a full drive slows nothing and fails
+  nothing.
