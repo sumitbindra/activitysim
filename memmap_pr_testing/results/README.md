@@ -182,3 +182,140 @@ noise on this laptop. Percentages are given for steps of 5 s or more.
 | write_trip_matrices | 75.0 | 74.6 | -0.4 (-1%) |
 | write_tables | 3.7 | 3.7 | +0.0 |
 | **all steps** | **3,879** | **3,511** | **-368 (-9%)** |
+
+# SANDAG with 1.x's multiprocessing
+
+7 December 2026. `all-prs-combined` at 4e7736dd, `flipped` skims, 10,000 households, with
+`location_logsum_blocks`, and 1.x's own multiprocessing. Report: `sandag_laptop_report_mp.md`
+(its tables list the 3-process run).
+
+```
+uv run python memmap_pr_testing/sandag_laptop.py --work S:/asim1_pr --branch all-prs-combined --processes 4 --stages runs compare --runs flipped
+```
+
+The flipped files were reused, not rebuilt.
+
+- **4 processes (`full_flipped_mp4`): stopped for memory** after 0.02 h, with "stopped: room for own
+  memory 1.4 GB".
+  - All four `mp_disaggregate_accessibility` workers had started, with 15,000 proto-persons each.
+  - The log's last line was `Running workplace_location.accessibilities.sample.mngt_busi_scic_arts.presample
+    with 15000 persons`, in compute_disaggregate_accessibility. The report says "in
+    initialize_proto_population", the last step with a profile.
+- **3 processes (`full_flipped_mp3`), the same command with `--processes 3`: finished.**
+  - It ran 52 steps, from 21:56 to 22:47.
+  - Whole run: 0.82 h, against 0.98 h in one process (16% less). Steps' time: 2,848 s, against
+    3,511 s (19% less).
+  - Highest own memory of any one process: 7.3 GB (write_trip_matrices). Highest working set: 14.2 GB.
+  - Lowest room: 3.0 GB. Disk read: 74 GB, against 47 GB in one process.
+- Worker and patch lines in `S:/asim1_pr/full_flipped_mp3.log`:
+  - `run_asim1: worker process <name>, patches: ['location_logsum_blocks']` for every worker:
+    mp_setup_skims, mp_init_proto_pop, mp_disaggregate_accessibility_apportion,
+    mp_disaggregate_accessibility_0 to _2, and the later household workers.
+  - `location_logsum_blocks: 1845397 rows, 20000 choosers, 8 blocks (mp_disaggregate_accessibility_0)`,
+    and the same for _1 (1,846,254 rows) and _2 (1,844,969 rows). There are more of these lines for
+    the later location models (for example `1295565 rows, 20000 choosers, 6 blocks`).
+  - In the 4-process try, the worker lines were there for _0 to _3, but no `location_logsum_blocks:`
+    lines: it stopped in sampling, before the logsums.
+
+Comparison line:
+
+```
+flipped_mp3 against map_once: DIFFERENT in 10 tables: accessibility (auOpRetail, auOpTotal, auPkRetail and 3 more); disaggregate_accessibility (othdiscr_accessibility_2); households (auOpRetail, auOpTotal, auPkRetail and 4 more); non_mandatory_tour_destination_accessibility (logsums); persons (school_location_logsum, school_modechoice_logsum, workplace_location_logsum and 1 more); proto_disaggregate_accessibility (othdiscr_accessibility, othdiscr_accessibility_0, othdiscr_accessibility_2 and 6 more); tours (destination_logsum, mode_choice_logsum, selected_vehicle and 2 more); trips (DRIVEALONE_NOTR_PM_LOW, WALK_PM, auto_op_cost and 58 more); vehicles (auto_operating_cost); workplace_location_accessibility (logsums)
+```
+
+## What differs
+
+**As expected**, from adjust_auto_operating_cost's average taken in each process:
+- vehicles' `auto_operating_cost`: all 17,843 rows, at most 0.08 (0.2%);
+- what depends on it after that step:
+  - tours' `mode_choice_logsum` and `destination_logsum`;
+  - 2 tour modes and 2 selected vehicles;
+  - trips' costs (`auto_op_cost`, `costOperatingDrive`, `cost_total`);
+  - 10 trips' origins and destinations, and with them their distance, time, parking and
+    microtransit columns;
+  - 1 trip mode;
+- tours' `tour_id_temp`;
+- last-digit differences in the disaggregate accessibility logsums (about 1e-15):
+  - households' `othdiscr_accessibility`;
+  - `disaggregate_accessibility`;
+  - `proto_disaggregate_accessibility`;
+  - `workplace_location_accessibility`;
+  - `non_mandatory_tour_destination_accessibility` (3 rows).
+
+**Not on the expected list: values computed before adjust_auto_operating_cost.** No choice
+before it differs: persons' school and work zones are the same for every person.
+1. **`accessibility`** (compute_accessibility, split across the processes): `auOpRetail`,
+   `auOpTotal`, `auPkRetail`, `auPkTotal`, `nmRetail` and `nmTotal`.
+   - They differ in 20,898 to 24,300 of 24,333 zones, but only at float32's last digits: at most
+     1.7e-7, relative 1e-7.
+   - The same values copied to `households` differ likewise.
+2. **persons' `workplace_location_logsum`**: 263 rows, at most 1.3e-7, the same size. Two
+   `*_modechoice_logsum` columns differ at 1e-15 in 3 and 8 rows.
+3. **persons' `school_location_logsum`**: 2,000 rows.
+   - 1,999 of them differ at 1e-7, like the above. They are all grade-school students
+     (school_segment 2).
+   - **One differs by 0.023**: person 628997 (school_segment 1, school zone 3215), 5.8265
+     against 5.8497. Its school zone is the same.
+   - This one difference is bigger than float32 rounding and is worth looking into.
+
+## Steps' time
+
+One process (`sandag_laptop_report_all_prs.md`) against 3 processes. For 3 processes each
+step's time is its slowest process's. Percentages are for steps of 5 s or more. Differences
+of under about 10% may be day-to-day noise on this laptop.
+
+| step | one process | 3 processes | difference |
+|---|---|---|---|
+| initialize_proto_population | 7.6 | 7.1 | -0.5 (-7%) |
+| compute_disaggregate_accessibility | 2,166.5 | 1,913.4 | -253.1 (-12%) |
+| initialize_landuse | 0.7 | 6.4 | +5.7 |
+| initialize_households | 5.5 | 4.8 | -0.7 (-13%) |
+| compute_accessibility | 485.9 | 203.2 | -282.7 (-58%) |
+| av_ownership | 1.3 | 7.6 | +6.3 |
+| auto_ownership_simulate | 1.0 | 0.3 | -0.7 |
+| work_from_home | 0.8 | 0.1 | -0.7 |
+| external_worker_identification | 2.7 | 1.0 | -1.7 |
+| external_workplace_location | 1.4 | 13.1 | +11.7 |
+| school_location | 24.5 | 23.1 | -1.4 (-6%) |
+| workplace_location | 57.3 | 49.4 | -7.9 (-14%) |
+| transit_pass_subsidy | 0.9 | 0.4 | -0.5 |
+| transit_pass_ownership | 1.0 | 0.4 | -0.6 |
+| vehicle_type_choice | 12.5 | 5.1 | -7.4 (-59%) |
+| adjust_auto_operating_cost | 0.7 | 0.3 | -0.4 |
+| transponder_ownership | 0.8 | 0.3 | -0.5 |
+| free_parking | 0.9 | 0.4 | -0.5 |
+| telecommute_frequency | 0.9 | 0.4 | -0.5 |
+| telecommute_status | 0.9 | 0.3 | -0.6 |
+| cdap_simulate | 9.8 | 9.9 | +0.1 (+1%) |
+| mandatory_tour_frequency | 1.1 | 0.4 | -0.7 |
+| mandatory_tour_scheduling | 25.9 | 13.3 | -12.6 (-49%) |
+| school_escorting | 7.5 | 3.5 | -4.0 (-53%) |
+| joint_tour_frequency_composition | 1.6 | 0.8 | -0.8 |
+| external_joint_tour_identification | 1.4 | 0.5 | -0.9 |
+| joint_tour_participation | 1.2 | 0.5 | -0.7 |
+| joint_tour_destination | 10.4 | 8.6 | -1.8 (-17%) |
+| external_joint_tour_destination | 3.8 | 3.3 | -0.5 |
+| joint_tour_scheduling | 3.0 | 1.3 | -1.7 |
+| non_mandatory_tour_frequency | 4.4 | 2.3 | -2.1 |
+| external_non_mandatory_identification | 3.0 | 1.2 | -1.8 |
+| non_mandatory_tour_destination | 69.8 | 58.3 | -11.5 (-16%) |
+| external_non_mandatory_destination | 4.4 | 4.1 | -0.3 |
+| non_mandatory_tour_scheduling | 60.3 | 43.2 | -17.1 (-28%) |
+| vehicle_allocation | 2.5 | 1.4 | -1.1 |
+| tour_mode_choice_simulate | 8.2 | 7.0 | -1.2 (-15%) |
+| atwork_subtour_frequency | 1.0 | 0.5 | -0.5 |
+| atwork_subtour_destination | 10.7 | 9.0 | -1.7 (-16%) |
+| atwork_subtour_scheduling | 1.8 | 0.8 | -1.0 |
+| atwork_subtour_mode_choice | 1.6 | 1.1 | -0.5 |
+| stop_frequency | 2.9 | 1.3 | -1.6 |
+| trip_purpose | 1.1 | 0.6 | -0.5 |
+| trip_destination | 399.8 | 340.9 | -58.9 (-15%) |
+| trip_purpose_and_destination | 1.0 | 0.7 | -0.3 |
+| trip_scheduling | 1.5 | 1.0 | -0.5 |
+| trip_mode_choice | 13.8 | 11.2 | -2.6 (-19%) |
+| parking_location | 2.5 | 1.4 | -1.1 |
+| write_data_dictionary | 2.1 | 3.2 | +1.1 |
+| track_skim_usage | 0.9 | 4.9 | +4.0 |
+| write_trip_matrices | 74.6 | 72.0 | -2.6 (-3%) |
+| write_tables | 3.7 | 2.6 | -1.1 |
+| **all steps** | **3,511** | **2,848** | **-663 (-19%)** |
