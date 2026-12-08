@@ -1,5 +1,7 @@
 **Title:** Tour scheduling: one mode choice logsum for all durations when the logsums don't read duration
 
+**Branch:** `sumitbindra:pr-logsum-dedupe` into `ActivitySim:main`
+
 ---
 
 ## Summary

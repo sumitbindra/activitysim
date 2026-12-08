@@ -2,7 +2,7 @@
 
 **Title:** Skim lookups: map time periods to skims without a Python call per row
 
-**Branch:** `sumitbindra:skim-label-lookups` into `ActivitySim:main`
+**Branch:** `sumitbindra:pr-skim-label-lookups` into `ActivitySim:main`
 
 ---
 
