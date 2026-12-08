@@ -50,8 +50,14 @@ origin and destination, so the many skims a step looks up for a zone pair are
 read from disk together. Results are the same. The files are in the cache
 directory's `flipped_<skim tag>` folder and take as much disk as the skim
 cache file, which isn't made. Lookups of a skim for every destination of a
-set of origins, as accessibility makes, read that skim whole instead and keep
-it in memory, up to `memmap_whole_skims_mb` (2048 MB by default).
+set of origins, as accessibility makes, read that skim whole instead. By
+default (`memmap_whole_skims: shared`) it's written, the first time, to a file
+of its own that every process maps, so a multiprocess run's processes share
+one copy (while 10 GB of the drive stays free); `private` keeps it in each
+process's memory instead, up to `memmap_whole_skims_mb` (2048 MB by default). A multiprocess run builds the
+`MemMapSkimFactory`'s files (the skim cache file, or the flipped files) in
+the main process before the worker processes start, so they don't each build
+them.
 
 ### Memory-Mapped Skims Mapped Once
 

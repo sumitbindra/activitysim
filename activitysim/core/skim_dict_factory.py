@@ -359,6 +359,13 @@ class AbstractSkimFactory(ABC):
         """
         assert False, "Not supported"
 
+    def build_skim_files(self, skim_tag, skim_info):
+        """
+        Build any files the skims are read from that aren't built yet. A multiprocess run
+        calls this in the main process before the worker processes start, so that they
+        don't each build them. Nothing to build here.
+        """
+
     def _skim_data_from_buffer(self, skim_info, skim_buffer):
         assert False, "Not supported"
 
@@ -716,6 +723,45 @@ class MemMapSkimFactory(AbstractSkimFactory):
     def __init__(self, network_los):
         super().__init__(network_los)
 
+    def _flipped_folder(self, skim_tag):
+        return os.path.join(
+            self.network_los.state.filesystem.get_cache_dir(), f"flipped_{skim_tag}"
+        )
+
+    def _flipped_source(self, skim_tag, skim_info):
+        """
+        Where the flipped files not built yet (and skims read whole) are read from: the OMX
+        files; skims in parquet files go through the skim cache file.
+        """
+        skim_cache_path = self._memmap_skim_data_path(skim_tag)
+
+        def open_source():
+            if not any(map(is_parquet_file, skim_info.omx_file_paths)):
+                return flipped_skims.OmxRows(skim_info)
+            if not os.path.isfile(skim_cache_path):
+                self.copy_omx_to_mmap_file(skim_info)
+            cache = self._open_existing_readonly_memmap_skim_cache(skim_info)
+            if cache is None:
+                raise RuntimeError(f"cannot read skim cache {skim_cache_path}")
+            return flipped_skims.CacheRows(cache)
+
+        return open_source
+
+    def build_skim_files(self, skim_tag, skim_info):
+        """
+        Build the files the skims are read from, if they aren't built yet: the skim cache
+        file, or with ``memmap_skim_access: flipped`` the flipped files.
+        """
+        if self.network_los.setting("memmap_skim_access", "map_once") == "flipped":
+            built = flipped_skims.build_flipped_files(
+                skim_info,
+                self._flipped_folder(skim_tag),
+                self._flipped_source(skim_tag, skim_info),
+            )
+            logger.info(f"build_skim_files {skim_tag}: {built} flipped files built")
+        elif not os.path.isfile(self._memmap_skim_data_path(skim_tag)):
+            self.copy_omx_to_mmap_file(skim_info)
+
     def get_skim_data(self, skim_tag, skim_info):
         """
         Read skim data from backing store and return it as a 3D ndarray quack-alike SkimData object
@@ -742,26 +788,15 @@ class MemMapSkimFactory(AbstractSkimFactory):
         if access == "flipped":
             if not skim_dictionary.ROW_MAJOR_LAYOUT:
                 raise RuntimeError("memmap_skim_access: flipped needs ROW_MAJOR_LAYOUT")
-
-            # the flipped files not built yet are built from the OMX files; skims in
-            # parquet files go through the skim cache file
-            def open_source():
-                if not any(map(is_parquet_file, skim_info.omx_file_paths)):
-                    return flipped_skims.OmxRows(skim_info)
-                if not os.path.isfile(skim_cache_path):
-                    self.copy_omx_to_mmap_file(skim_info)
-                cache = self._open_existing_readonly_memmap_skim_cache(skim_info)
-                if cache is None:
-                    raise RuntimeError(f"cannot read skim cache {skim_cache_path}")
-                return flipped_skims.CacheRows(cache)
-
-            folder = os.path.join(
-                self.network_los.state.filesystem.get_cache_dir(), f"flipped_{skim_tag}"
-            )
+            whole = self.network_los.setting("memmap_whole_skims", "shared")
             whole_mb = self.network_los.setting("memmap_whole_skims_mb", 2048)
             return SkimData(
                 flipped_skims.FlippedSkims(
-                    skim_info, folder, open_source, int(whole_mb * 2**20)
+                    skim_info,
+                    self._flipped_folder(skim_tag),
+                    self._flipped_source(skim_tag, skim_info),
+                    whole,
+                    int(whole_mb * 2**20),
                 )
             )
 
