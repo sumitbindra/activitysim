@@ -383,8 +383,9 @@ def _source_paths(skim_info, names) -> list[str]:
 
 def _remove_earlier_versions(path: Path) -> None:
     """
-    Delete the flipped files that hold the same skims from the same files as
-    ``path``, built from earlier versions of those files. One that can't be
+    Delete the files (flipped files, or skims read whole) that hold the same
+    skims from the same files as ``path``, built from earlier versions of
+    those files. One that can't be
     deleted (on Windows, while another process has it mapped) is left for a
     later run.
     """
@@ -527,6 +528,7 @@ class FlippedSkims:
 
         self._folder = folder
         self._names = skim_names(skim_info)
+        self._skim_info = skim_info
         self._open_source = open_source
         self._dtype = np.dtype(skim_info.dtype_name)
         self._skim_bytes = self.zones * self.zones * self._dtype.itemsize
@@ -596,15 +598,23 @@ class FlippedSkims:
         return np.asarray(file.data[rows, j])
 
     def whole_path(self, offset: int) -> Path:
-        """The file of the skim at this block offset, read whole (``shared``)."""
+        """
+        The file of the skim at this block offset, read whole (``shared``):
+        ``<skim>-<what it holds>-<version>.npy``, as the flipped files are
+        named, so that a skim rewritten in its file gets a new one.
+        """
         name = self._names[offset]
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
-        digest = _digest(self._dtype.str, self.zones, name)
-        return self._folder / "whole" / f"{safe}-{digest}.npy"
+        sources = _source_paths(self._skim_info, [name])
+        digest = _digest(self._dtype.str, self.zones, name, *sources)
+        version = files_version(sources)
+        return self._folder / "whole" / f"{safe}-{digest}-{version}.npy"
 
     def _map_whole(self, offset: int) -> WholeSkimFile | None:
         """The skim's file, mapped (written first if need be), or None if the drive has no room for it."""
         path = self.whole_path(offset)
+        if path.parent.exists():
+            _remove_earlier_versions(path)
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             if (

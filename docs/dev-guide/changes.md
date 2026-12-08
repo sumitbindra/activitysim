@@ -21,7 +21,9 @@ process maps instead of in each process's memory: `memmap_whole_skims:
 shared` in `network_los.yaml` (the default, `private`, keeps them as before).
 Each is written, the first time, to a file of its own in the flipped files'
 `whole` folder, while 10 GB of the drive stays free; a multiprocess run's
-processes then share one copy. Results are the same.
+processes then share one copy. Like the flipped files, a skim's file is
+written again when its OMX (or parquet) file has been rewritten, and the
+earlier one deleted. Results are the same.
 
 ### Memory-Mapped Skims by Time Period and Zone Pair
 

@@ -337,7 +337,8 @@ class NetworkSettings(PydanticReadable, extra="forbid"):
       flipped files' ``whole`` folder, which every process maps: the
       operating system keeps one copy for all the processes of a
       multiprocess run, given back when memory is needed, and later runs use
-      the files as they are. For runs in many processes, which would each
+      the files as they are, until the skims' OMX (or parquet) files are
+      rewritten: then new ones are written, and the earlier ones deleted. For runs in many processes, which would each
       keep their own copies otherwise. A skim takes zones x zones x 4 bytes
       of disk (98 MB at 4,947 zones). A file is written only if 10 GB of the
       drive stays free; past that, skims are kept as ``private`` keeps them.

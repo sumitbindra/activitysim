@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import gc
 import logging
+import os
 from types import SimpleNamespace
 
 import numpy as np
@@ -221,6 +223,69 @@ def test_shared_whole_skims_no_room(tmp_path, monkeypatch):
     assert not (tmp_path / "flipped" / "whole").exists() or not any(
         (tmp_path / "flipped" / "whole").iterdir()
     )
+
+
+def test_shared_whole_skims_when_skims_change(tmp_path, monkeypatch):
+    # skims in two OMX files, read whole into shared files; one OMX file
+    # rewritten (as a feedback loop's assignment rewrites them) gives new
+    # flipped files and files of skims read whole for its skims, deletes the
+    # earlier ones, and keeps the other file's
+    monkeypatch.setattr(flipped_skims, "WHOLE_SKIMS_MIN_FREE", 0)
+    names = ["SOV__AM", "DIST", "SOV__PM", "BUS__AM", "BUS__PM"]
+    zones = 7
+    values = np.random.default_rng(6).random((len(names), zones, zones)) * 100
+    files = [tmp_path / "a.omx", tmp_path / "b.omx"]  # b: DIST and BUS__AM
+    for i, n in enumerate(names):
+        with omx.open_file(str(files[i % 2]), "a") as f:
+            f.create_matrix(n, obj=values[i])
+    skim_info = SimpleNamespace(
+        skim_data_shape=values.shape,
+        dtype_name="float32",
+        omx_keys={n: n for n in names},
+        omx_manifest={n: str(files[i % 2]) for i, n in enumerate(names)},
+        block_offsets={n: i for i, n in enumerate(names)},
+    )
+    folder = tmp_path / "flipped"
+    o, d = np.repeat([2, 5], zones), np.tile(np.arange(zones), 2)
+
+    def run():  # every skim read whole, and one looked up from the flipped files
+        flipped = flipped_skims.FlippedSkims(
+            skim_info, folder, lambda: flipped_skims.OmxRows(skim_info), "shared"
+        )
+        got = np.stack([flipped[b, o, d] for b in range(len(names))])
+        orig = np.arange(zones)
+        got_flipped = flipped[[0, 1, 2, 3, 4, 0, 1], orig, orig]
+        whole = {b: flipped.whole_path(b).name for b in range(len(names))}
+        del flipped
+        gc.collect()  # unmapped, as at the end of a run (Windows deletes no mapped file)
+        return got, got_flipped, whole, sorted(p.name for p in folder.glob("*.npy"))
+
+    got, got_flipped, whole, flipped_names = run()
+    npt.assert_array_equal(got, values.astype(np.float32)[:, o, d])
+    assert run()[2:] == (whole, flipped_names)  # unchanged: the same files
+
+    with omx.open_file(str(files[1]), "a") as f:
+        for n in ("DIST", "BUS__AM"):
+            f[n][:] = f[n][:] * 2
+    st = os.stat(files[1])  # a later modification time, whatever the clock's resolution
+    os.utime(files[1], ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    values[[1, 3]] *= 2
+
+    got, got_flipped, whole2, flipped_names2 = run()
+    npt.assert_array_equal(got, values.astype(np.float32)[:, o, d])
+    orig = np.arange(zones)
+    npt.assert_array_equal(
+        got_flipped, values.astype(np.float32)[[0, 1, 2, 3, 4, 0, 1], orig, orig]
+    )
+    # new files for b.omx's skims (DIST, BUS__AM; the AM and no-period flipped
+    # files), the same for the others; none left from b.omx's earlier version
+    assert [b for b in whole if whole2[b] != whole[b]] == [1, 3]
+    assert sorted(p.name for p in (folder / "whole").iterdir()) == sorted(
+        whole2.values()
+    )
+    changed = sorted(set(flipped_names2) - set(flipped_names))
+    assert [n.split("-")[0] for n in changed] == ["AM", "_no_period"]
+    assert len(flipped_names2) == len(flipped_names) == 3
 
 
 def test_publish_when_another_process_wrote_it(tmp_path, monkeypatch):
