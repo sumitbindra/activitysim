@@ -18,6 +18,10 @@ All five start from this fork's `main` at `e945c4c`, ActivitySim's `main` as of
 4 December 2026. The commits are yours (your GitHub no-reply address), with
 the commit messages the pull requests need.
 
+Pull request 2's description has a section on sharrow: on full-scale MTC,
+sharrow against `flipped`, and sharrow reading pull request 2's layout (a
+test). The test patches are in `sharrow/`.
+
 `memmap-flipped` is pull request 2's earlier branch, where skims read whole
 were shared by default and the change was in pull request 2. It was split
 in two on 8 December, on new branches since the old one had been pushed:

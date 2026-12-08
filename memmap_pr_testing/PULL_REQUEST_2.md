@@ -65,6 +65,10 @@ with 30 GB of memory, the whole model took 1.09 h, against 4.83 h with
 `map_once` and 7.03 h with `jit`, reading 48 GB from disk instead of 4.5 to
 5.2 TB.
 
+Sharrow loads its skims into shared memory and doesn't use this setting.
+We also tried sharrow reading this layout, as a test: it kept sharrow's
+speed with a fifth of the memory (see "Sharrow" below).
+
 ## Why
 
 Full-scale MTC (1,475 zones, 826 skims, a 7.2 GB skim cache file), 10,000
@@ -170,6 +174,79 @@ whole run read 48 GB from disk instead of 4,600 GB. On full MTC limited to
 - **Memory reported**: as with `map_once`, the pages read stay mapped, so
   memory logs and tools that show resident memory or the working set count
   them.
+
+## Sharrow
+
+With `sharrow` on, 1.x loads its skims its own way, into shared memory, and
+this setting isn't used. We compared the two on the machine above:
+full-scale MTC, 10,000 households, one thread per process, the same day,
+one run at a time. "Memory held" is the processes' own memory (pages that
+forked worker processes share counted once) plus shared memory; the pages of
+memory-mapped skim files aren't counted, since the operating system can drop
+them. "Limited to 4 GB" is the cgroup limit above. The machine was faster
+that day than on the days of the tables above (`flipped`, with memory to
+spare: 209 s, against 255 s).
+
+| One process | Whole run | Memory held | Limited to 4 GB |
+|---|---|---|---|
+| `NumpyArraySkimFactory` (the default) | 215 s | 8.4 GB | can't: its skims are 7.2 GB |
+| `flipped` | 209 s | 1.5 GB | 217 s |
+| `flipped`, with #PR4 | 183 s | 1.5 GB | 202 s |
+| sharrow | 129 s | 7.8 GB | stopped after 9 s, out of memory |
+| sharrow, reading this layout (a test) | 134 s | 1.6 GB | 158 s |
+
+| Two processes (`configs_mp`) | Whole run | Memory held | Limited to 4 GB |
+|---|---|---|---|
+| `NumpyArraySkimFactory` | 200 s | 9.1 GB | can't |
+| `flipped`, with #PR4 | 171 s | 2.0 GB | 160 s |
+| sharrow | 141 s | 8.3 GB | can't: its skims alone are 6.4 GB |
+| sharrow, reading this layout | 140 s | 2.3 GB | 202 s |
+
+"With #PR4" is the branch with all the pull requests (#PR3 doesn't apply to
+MTC, and #PR5's default is this pull request's behaviour). Every `flipped`
+run gave results identical to `NumpyArraySkimFactory`'s. Sharrow's results
+differ a little from 1.x's without it, as they do today (a few choices out of
+tens of thousands; logsums by about 1e-7 in most rows); sharrow reading this
+layout gave results identical to sharrow's.
+
+**Sharrow reading this layout** is a test, not part of this pull request: a
+patch of about 100 lines in our test harness (we can share it), wrapping
+`skim_dataset._finalize_skim_dataset`. It writes sharrow's skims once to one
+file of (origin, destination, time period, skim), so that a zone pair's
+skims for every period sit side by side, and the 10 skims read for every
+zone pair (the ones this pull request reads whole) to files of their own.
+Sharrow then gets read-only numpy views of those files instead of copies in
+shared memory. Sharrow and the model's expressions are unchanged; numba
+compiled the flows once more, for the views' layout. It kept sharrow's speed
+at this pull request's memory, and ran limited to 4 GB, which sharrow can't.
+
+What a version of it in 1.x would take, from the test:
+
+- a setting, instead of the patch;
+- the file built a block of origins at a time, as the flipped files are (the
+  test wrote it a skim at a time: 19 minutes);
+- land-use zones in another order than the skims'. MTC's are the skims'
+  first 1,454 of 1,475, so a slice of the views kept them views; sharrow's
+  own realignment (a reindex) copies every skim into memory;
+- the skims read whole chosen as this pull request chooses them (the test
+  was given them);
+- reading ahead. Limited to 4 GB in two processes, sharrow read 64 GB from
+  disk where `flipped` read 3.1 GB: its compiled code touches the pages one
+  at a time, and the kernel reads 128 KB around each, where this pull
+  request asks for a batch's pages at once (`MADV_WILLNEED`). With
+  `MADV_RANDOM` on the file, sharrow in one process read 3.4 GB instead of
+  19.5 GB, but took 171 s instead of 158 s. Asking for a batch's pages
+  before sharrow runs its compiled code would need a hook in sharrow.
+
+Sharrow's first run, compiling its flows, needs more memory than this: up
+to 9.7 GB here, for the compiler.
+
+1.x also has a memory-mapped option for sharrow's skims
+(`taz_skims.backend`), but the settings model drops it (`TAZ_Settings` has
+no `backend` field). Patched in, sharrow ran limited to 4 GB but read 765 GB
+from disk in 26 minutes, and was stopped at the 10th of 34 steps: those
+arrays hold one skim after another, the order this pull request moves away
+from.
 
 ## Changes
 
