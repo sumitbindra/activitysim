@@ -24,7 +24,10 @@ read from disk together. Results are the same. The files are in the cache
 directory's `flipped_<skim tag>` folder and take as much disk as the skim
 cache file, which isn't made. Lookups of a skim for every destination of a
 set of origins, as accessibility makes, read that skim whole instead and keep
-it in memory, up to `memmap_whole_skims_mb` (2048 MB by default).
+it in memory, up to `memmap_whole_skims_mb` (2048 MB by default). A
+multiprocess run builds the `MemMapSkimFactory`'s files (the skim cache file,
+or the flipped files) in the main process before the worker processes start,
+so they don't each build them.
 
 ### Memory-Mapped Skims Mapped Once
 
