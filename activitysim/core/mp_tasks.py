@@ -1682,6 +1682,12 @@ def run_multiprocess(state: workflow.State, injectables):
         t0 = tracing.print_elapsed_time("allocate shared skim buffer", t0)
         state.trace_memory_info("allocate_shared_skim_buffer.completed")
 
+        # skim files (the MemMapSkimFactory's) built once here, not by each worker process
+        network_los = state.get_injectable("network_los_preload", None)
+        if network_los is not None:
+            network_los.build_skim_files()
+            t0 = tracing.print_elapsed_time("build skim files", t0)
+
     # combine shared_skim_buffer and shared_shadow_pricing_buffer in shared_data_buffer
     t0 = tracing.print_elapsed_time()
     shared_data_buffers.update(allocate_shared_shadow_pricing_buffers(state))

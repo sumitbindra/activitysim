@@ -11,7 +11,7 @@ import openmatrix as omx
 from activitysim.core import flipped_skims
 
 
-def _skims(tmp_path, whole_skims=0):
+def _skims(tmp_path, whole_skims="none", whole_mb_skims=0):
     # five skims of 7 zones: two time periods of two skims each, and one without a period
     names = ["SOV__AM", "DIST", "SOV__PM", "BUS__AM", "BUS__PM"]
     zones = 7
@@ -30,7 +30,11 @@ def _skims(tmp_path, whole_skims=0):
         return flipped_skims.CacheRows(cache)
 
     flipped = flipped_skims.FlippedSkims(
-        skim_info, tmp_path / "flipped", open_source, whole_skims * zones * zones * 4
+        skim_info,
+        tmp_path / "flipped",
+        open_source,
+        whole_skims,
+        whole_mb_skims * zones * zones * 4,
     )
     return cache, skim_info, flipped, calls
 
@@ -136,7 +140,9 @@ def test_full_block():
 
 def test_whole_skims(tmp_path):
     # lookups of full blocks of zone pairs read their skims whole, two at most
-    cache, skim_info, flipped, calls = _skims(tmp_path, whole_skims=2)
+    cache, skim_info, flipped, calls = _skims(
+        tmp_path, whole_skims="private", whole_mb_skims=2
+    )
     zones = 7
     o, d = np.repeat([2, 5], zones), np.tile(np.arange(zones), 2)
     for b in (0, 3, 0):  # SOV__AM and BUS__AM, every destination of two origins
@@ -161,7 +167,94 @@ def test_whole_skims(tmp_path):
     assert list(flipped._whole) == [2, 1]
     assert len(calls) == 5
 
-    # none read whole without memory for them
-    cache, skim_info, flipped, calls = _skims(tmp_path / "none", whole_skims=0)
-    npt.assert_array_equal(flipped[0, o, d], cache[0, o, d])
-    assert not flipped._whole and calls == [1]
+    # none read whole without memory for them, or with whole_skims "none"
+    for name, whole, mb in (("no_room", "private", 0), ("none", "none", 2)):
+        cache, skim_info, flipped, calls = _skims(tmp_path / name, whole, mb)
+        npt.assert_array_equal(flipped[0, o, d], cache[0, o, d])
+        assert not flipped._whole and calls == [1]
+    with pytest.raises(ValueError):
+        _skims(tmp_path / "bad", "everywhere")
+
+
+def test_shared_whole_skims(tmp_path, monkeypatch):
+    # lookups of full blocks of zone pairs read their skims whole into files of
+    # their own, which every process maps, all kept mapped (written however
+    # full the test machine's drive is)
+    monkeypatch.setattr(flipped_skims, "WHOLE_SKIMS_MIN_FREE", 0)
+    cache, skim_info, flipped, calls = _skims(tmp_path, whole_skims="shared")
+    zones = 7
+    o, d = np.repeat([2, 5], zones), np.tile(np.arange(zones), 2)
+    for b in (0, 3, 2, 1, 4, 0):  # every skim, the first one twice
+        npt.assert_array_equal(flipped[b, o, d], cache[b, o, d])
+        npt.assert_array_equal(flipped[b, d, o], cache[b, d, o])
+    assert len(calls) == 6  # opened to build the files, and once for each skim's file
+    assert list(flipped._mapped) == [0, 3, 2, 1, 4] and not flipped._whole
+    whole = tmp_path / "flipped" / "whole"
+    assert sorted(whole.iterdir()) == sorted(flipped.whole_path(b) for b in range(5))
+    for b in range(5):
+        file = flipped._mapped[b]
+        assert isinstance(file.data, np.memmap)  # mapped, not this process's copy
+        npt.assert_array_equal(np.load(flipped.whole_path(b)), cache[b])
+    # scattered pairs from the flipped files
+    rng = np.random.default_rng(5)
+    orig, dest = rng.integers(0, zones, 30), rng.integers(0, zones, 30)
+    npt.assert_array_equal(flipped[3, orig, dest], cache[3, orig, dest])
+
+    # another process (or a later run) maps the files as they are
+    again = flipped_skims.FlippedSkims(
+        skim_info, tmp_path / "flipped", lambda: None, "shared"
+    )
+    for b in range(5):
+        npt.assert_array_equal(again[b, o, d], cache[b, o, d])
+    assert sorted(whole.iterdir()) == sorted(flipped.whole_path(b) for b in range(5))
+
+
+def test_shared_whole_skims_no_room(tmp_path, monkeypatch):
+    # past the room the drive has for skims' files, they're kept in memory, as private
+    monkeypatch.setattr(flipped_skims, "WHOLE_SKIMS_MIN_FREE", 1 << 62)
+    cache, skim_info, flipped, calls = _skims(tmp_path, "shared", whole_mb_skims=1)
+    zones = 7
+    o, d = np.repeat([2, 5], zones), np.tile(np.arange(zones), 2)
+    for b in (0, 3):
+        npt.assert_array_equal(flipped[b, o, d], cache[b, o, d])
+    assert not flipped._mapped and list(flipped._whole) == [0]  # room for one
+    assert not (tmp_path / "flipped" / "whole").exists() or not any(
+        (tmp_path / "flipped" / "whole").iterdir()
+    )
+
+
+def test_publish_when_another_process_wrote_it(tmp_path, monkeypatch):
+    # two processes writing the same file: the second finds it there
+    path = tmp_path / "x.npy"
+    np.save(path, np.arange(3))
+    tmp = tmp_path / ".x-1.building.npy"
+    np.save(tmp, np.arange(3))
+
+    def refused(src, dst):  # as Windows refuses to replace a file mapped elsewhere
+        raise PermissionError(dst)
+
+    monkeypatch.setattr(flipped_skims.os, "replace", refused)
+    flipped_skims._publish(tmp, path)
+    assert not tmp.exists() and path.exists()
+    path.unlink()
+    np.save(tmp, np.arange(3))
+    with pytest.raises(PermissionError):
+        flipped_skims._publish(tmp, path)
+
+
+def test_build_flipped_files(tmp_path):
+    cache, skim_info, flipped, calls = _skims(tmp_path)
+    folder = tmp_path / "flipped"
+    files = [path for path, _ in flipped_skims.flipped_files(skim_info, folder)]
+    assert sorted(folder.glob("*.npy")) == sorted(files)
+    # built already: the source isn't opened
+    assert flipped_skims.build_flipped_files(skim_info, folder, lambda: None) == 0
+    files[0].unlink()
+    opened = []
+
+    def open_source():
+        opened.append(1)
+        return flipped_skims.CacheRows(cache)
+
+    assert flipped_skims.build_flipped_files(skim_info, folder, open_source) == 1
+    assert opened == [1] and files[0].exists()
