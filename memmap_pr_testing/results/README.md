@@ -100,3 +100,83 @@ were reused, and the full-scale run had the `location_logsum_blocks` patch.
 97420d0 against `main` at e945c4c), 18:43 to 18:54, exit 0:
 `labels_windows_report.md`. Skim tests 35 passed. MTC, MTC in 2 processes, ARC and SEMCOG
 were each IDENTICAL to `main`, and 2%, 6%, 16% and -1% faster.
+
+# SANDAG, all four pull requests combined
+
+7 December 2026. `all-prs-combined` at 4e7736dd (pull request 1, pull request 2 with
+e5320996, pull request 3 and pull request 4). Report: `sandag_laptop_report_all_prs.md`.
+
+```
+uv run python memmap_pr_testing/sandag_laptop.py --work S:/asim1_pr --branch all-prs-combined --again --stages code runs compare --runs flipped
+```
+
+- **The run.** It ran from 19:23 to 20:23 and exited 0.
+  - Skim tests: 44 passed. The 15 more than before are pull request 4's tests.
+  - The flipped files on S: were reused, not rebuilt.
+  - The full-scale run (`flipped`, 10,000 households, `location_logsum_blocks`) finished all 52 steps in 0.98 h (steps 3,511 s).
+  - Highest own memory was 14.3 GB, in compute_disaggregate_accessibility; disk read was 47 GB.
+- **flipped against map_once: IDENTICAL.** map_once ran pull request 1's code, so this
+  checks pull requests 3 and 4 at full scale as well.
+- **Against the pull-request-2-only run: IDENTICAL**
+  (`compare_asim1_runs.py S:/asim1_pr/full_flipped_pr2 S:/asim1_pr/full_flipped`).
+  That run is kept in `S:/asim1_pr/full_flipped_pr2`, with `report_pr2.md` and `state_pr2.json`.
+
+Steps' time, seconds: pull request 2 only (`sandag_laptop_report_whole_skims.md`, e5320996)
+against all four combined (4e7736dd). Differences of under about 10% may be day-to-day
+noise on this laptop. Percentages are given for steps of 5 s or more.
+
+| step | PR 2 only | all four | difference |
+|---|---|---|---|
+| initialize_proto_population | 7.5 | 7.6 | +0.1 (+1%) |
+| compute_disaggregate_accessibility | 2,473.2 | 2,166.5 | -306.7 (-12%) |
+| initialize_landuse | 0.7 | 0.7 | +0.0 |
+| initialize_households | 5.4 | 5.5 | +0.1 (+2%) |
+| compute_accessibility | 486.2 | 485.9 | -0.3 (-0%) |
+| av_ownership | 1.2 | 1.3 | +0.1 |
+| auto_ownership_simulate | 0.9 | 1.0 | +0.1 |
+| work_from_home | 0.8 | 0.8 | +0.0 |
+| external_worker_identification | 2.6 | 2.7 | +0.1 |
+| external_workplace_location | 1.4 | 1.4 | +0.0 |
+| school_location | 27.2 | 24.5 | -2.7 (-10%) |
+| workplace_location | 63.2 | 57.3 | -5.9 (-9%) |
+| transit_pass_subsidy | 0.9 | 0.9 | +0.0 |
+| transit_pass_ownership | 0.9 | 1.0 | +0.1 |
+| vehicle_type_choice | 11.7 | 12.5 | +0.8 (+7%) |
+| adjust_auto_operating_cost | 0.7 | 0.7 | +0.0 |
+| transponder_ownership | 0.8 | 0.8 | +0.0 |
+| free_parking | 0.9 | 0.9 | +0.0 |
+| telecommute_frequency | 0.9 | 0.9 | +0.0 |
+| telecommute_status | 0.9 | 0.9 | +0.0 |
+| cdap_simulate | 9.8 | 9.8 | +0.0 (+0%) |
+| mandatory_tour_frequency | 1.0 | 1.1 | +0.1 |
+| mandatory_tour_scheduling | 29.9 | 25.9 | -4.0 (-13%) |
+| school_escorting | 7.5 | 7.5 | +0.0 (+0%) |
+| joint_tour_frequency_composition | 1.6 | 1.6 | +0.0 |
+| external_joint_tour_identification | 1.4 | 1.4 | +0.0 |
+| joint_tour_participation | 1.1 | 1.2 | +0.1 |
+| joint_tour_destination | 11.2 | 10.4 | -0.8 (-7%) |
+| external_joint_tour_destination | 3.7 | 3.8 | +0.1 |
+| joint_tour_scheduling | 2.9 | 3.0 | +0.1 |
+| non_mandatory_tour_frequency | 4.3 | 4.4 | +0.1 |
+| external_non_mandatory_identification | 3.0 | 3.0 | +0.0 |
+| non_mandatory_tour_destination | 78.2 | 69.8 | -8.4 (-11%) |
+| external_non_mandatory_destination | 4.3 | 4.4 | +0.1 |
+| non_mandatory_tour_scheduling | 64.5 | 60.3 | -4.2 (-7%) |
+| vehicle_allocation | 2.5 | 2.5 | +0.0 |
+| tour_mode_choice_simulate | 8.9 | 8.2 | -0.7 (-8%) |
+| atwork_subtour_frequency | 1.0 | 1.0 | +0.0 |
+| atwork_subtour_destination | 11.8 | 10.7 | -1.1 (-9%) |
+| atwork_subtour_scheduling | 1.7 | 1.8 | +0.1 |
+| atwork_subtour_mode_choice | 1.7 | 1.6 | -0.1 |
+| stop_frequency | 2.7 | 2.9 | +0.2 |
+| trip_purpose | 1.1 | 1.1 | +0.0 |
+| trip_destination | 431.9 | 399.8 | -32.1 (-7%) |
+| trip_purpose_and_destination | 1.0 | 1.0 | +0.0 |
+| trip_scheduling | 1.5 | 1.5 | +0.0 |
+| trip_mode_choice | 16.4 | 13.8 | -2.6 (-16%) |
+| parking_location | 2.5 | 2.5 | +0.0 |
+| write_data_dictionary | 2.2 | 2.1 | -0.1 |
+| track_skim_usage | 1.0 | 0.9 | -0.1 |
+| write_trip_matrices | 75.0 | 74.6 | -0.4 (-1%) |
+| write_tables | 3.7 | 3.7 | +0.0 |
+| **all steps** | **3,879** | **3,511** | **-368 (-9%)** |
