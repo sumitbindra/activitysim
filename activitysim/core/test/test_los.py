@@ -11,7 +11,7 @@ import pandas.testing as pdt
 import pytest
 
 import activitysim.abm.tables  # noqa  -- load table defs
-from activitysim.core import exceptions, los, workflow
+from activitysim.core import exceptions, flipped_skims, los, workflow
 
 
 def add_canonical_dirs(configs_dir_name):
@@ -173,22 +173,30 @@ def memmap_state(tmp_path, configs, **settings):
 
 
 @pytest.mark.parametrize(
-    "memmap_skim_access, configs",
+    "memmap_skim_access, configs, whole_skims",
     [
-        ("map_once", "configs_1z"),
-        ("jit", "configs_1z"),
-        ("flipped", "configs_1z"),
-        ("flipped", "configs_1z_parquet"),
+        ("map_once", "configs_1z", None),
+        ("jit", "configs_1z", None),
+        ("flipped", "configs_1z", "shared"),
+        ("flipped", "configs_1z", "private"),
+        ("flipped", "configs_1z_parquet", "shared"),
     ],
 )
-def test_one_zone_memmap_skims(tmp_path, memmap_skim_access, configs):
+def test_one_zone_memmap_skims(
+    tmp_path, monkeypatch, memmap_skim_access, configs, whole_skims
+):
     # the MemMapSkimFactory reads the same values from its cache file as the
     # NumpyArraySkimFactory holds in memory, for lookups of one skim (2-D) and
     # of a skim by each row's time period (3-D)
     in_memory = los.Network_LOS(add_canonical_dirs(configs).load_settings())
     in_memory.load_data()
+    # skims read whole written to files however full the test machine's drive is
+    monkeypatch.setattr(flipped_skims, "WHOLE_SKIMS_MIN_FREE", 0)
 
-    state = memmap_state(tmp_path, configs, memmap_skim_access=memmap_skim_access)
+    settings = {"memmap_skim_access": memmap_skim_access}
+    if whole_skims:
+        settings["memmap_whole_skims"] = whole_skims
+    state = memmap_state(tmp_path, configs, **settings)
     memmapped = los.Network_LOS(state)
     memmapped.load_data()
 
@@ -234,9 +242,18 @@ def test_one_zone_memmap_skims(tmp_path, memmap_skim_access, configs):
         )
     if memmap_skim_access == "flipped":
         # every zone pair at once: each skim read whole (and kept, there's room)
-        assert sorted(skim_data._whole) == sorted(
-            expected.skim_info.block_offsets.values()
-        )
+        offsets = sorted(expected.skim_info.block_offsets.values())
+        whole_files = sorted((tmp_path / "cache" / "flipped_taz" / "whole").glob("*"))
+        if whole_skims == "shared":  # each in a file of its own, mapped
+            assert sorted(skim_data._mapped) == offsets and not skim_data._whole
+            assert whole_files == sorted(skim_data.whole_path(b) for b in offsets)
+            assert all(
+                isinstance(skim_data._mapped[b].data, np.memmap) for b in offsets
+            )
+        else:  # in this process's memory
+            assert sorted(skim_data._whole) == offsets and not skim_data._mapped
+            assert not whole_files
+            assert not any(isinstance(s, np.memmap) for s in skim_data._whole.values())
 
 
 @pytest.mark.parametrize("memmap_skim_access", ["map_once", "flipped"])
