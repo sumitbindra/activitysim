@@ -31,7 +31,7 @@ skims in memory. Its SANDAG full-scale run is in `results/README.md`.
 | `PULL_REQUEST_1.md` to `PULL_REQUEST_4.md` | each pull request's title and description, to paste on GitHub |
 | `logsum_dedupe_bits.py` | pull request 3: every scheduling logsum computed both ways and compared bit for bit (ARC) |
 | `windows_check.py` | pull request 1 on this computer: 1.x's skim tests, and the MTC and SEMCOG examples against skims in memory (20 to 40 minutes) |
-| `sandag_laptop.py` | both pull requests on SANDAG's full-scale model (a day or more) |
+| `sandag_laptop.py` | both pull requests on SANDAG's full-scale model (a day or more); `--processes N` runs it with 1.x's own multiprocessing |
 | `labels_windows_check.py` | pull request 4 on this computer: 1.x's skim tests, and the MTC, ARC and SEMCOG examples on `main` and the branch, compared and timed (30 to 60 minutes) |
 
 ## How they were checked
