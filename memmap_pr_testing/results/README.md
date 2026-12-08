@@ -321,3 +321,43 @@ of under about 10% may be day-to-day noise on this laptop.
 | write_trip_matrices | 74.6 | 72.0 | -2.6 (-3%) |
 | write_tables | 3.7 | 2.6 | -1.1 |
 | **all steps** | **3,511** | **2,848** | **-663 (-19%)** |
+
+# SANDAG with pull request 2's third commit: skims read whole shared by the processes
+
+8 December 2026. `all-prs-combined` at 848fcaf4 (pull request 2 with its third and fourth commits:
+`memmap_whole_skims: shared`, the default, and the skim files built before the worker processes
+start), `flipped` skims, 10,000 households, `location_logsum_blocks`. Report:
+`sandag_laptop_report_shared.md`.
+
+```
+uv run python memmap_pr_testing/sandag_laptop.py --work S:/asim1_pr --branch all-prs-combined --again --stages code runs compare --runs flipped --processes 3 4 1 --tag shared
+```
+
+- Skim tests: 51 passed (with the fourth commit's Windows fix; at 31e3bc8d one test failed on
+  Windows, see the README). The flipped files on S: were reused.
+- **Identical**: `flipped_mp3_shared` against `flipped_mp3`, and `flipped_shared` against `flipped`
+  and against `map_once`.
+- **No faster, no smaller.**
+
+  | run | whole run | steps' time | own memory, highest MB | room, lowest GB | disk read GB |
+  |---|---|---|---|---|---|
+  | 3 processes, shared | 0.82 h | 2,863 s | 7,291 (write_trip_matrices) | 2.6 | 76 |
+  | 3 processes, before | 0.82 h | 2,848 s | 7,288 (write_trip_matrices) | 3.0 | 74 |
+  | 1 process, shared | 0.98 h | 3,512 s | 14,171 (compute_disaggregate_accessibility) | 7.6 | 49 |
+  | 1 process, before | 0.98 h | 3,511 s | 14,265 (compute_disaggregate_accessibility) | 7.0 | 47 |
+
+  Every step within the laptop's run-to-run noise (compute_accessibility in 3 processes 221 s
+  against 203 s; in one, 491 against 486).
+- **4 processes stopped for memory again**, as before: at 0.02 h, room 1.4 GB, at the start of
+  compute_disaggregate_accessibility (the report names initialize_proto_population, the last step
+  with a profile).
+- **Only 14 skims were read whole** (1.3 GB of files). At full scale those are compute_accessibility's;
+  destination sampling and the location logsums look up too few of 4,947 × 4,947 zone pairs for a
+  batch to count as a full block. So each process's own copies were at most 1.3 GB, and only in
+  the accessibility workers, which don't run alongside disaggregate accessibility's.
+
+**What this says.** Sharing the skims read whole works and changes no result, but on this laptop
+there was little to share: the memory that limits SANDAG to 3 processes is disaggregate
+accessibility's own tables (14 GB in one process), not skims. It would matter with many
+processes (SANDAG's `settings_mp.yaml` asks for 10 accessibility processes: up to 13 GB of copies),
+which this laptop can't run.
