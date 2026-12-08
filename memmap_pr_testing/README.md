@@ -2,15 +2,14 @@
 
 Two changes to ActivitySim 1.x's `MemMapSkimFactory`, one to its tour
 scheduling and one to its skim lookups, ready to open as pull requests from
-this fork, and the checks still to run on the 32 GB Windows laptop (for
-pull requests 1, 2 and 4). This branch
-is only for those: delete it once the pull requests are open and the
-laptop's results are in them.
+this fork, and the checks run for them on the 32 GB Windows laptop (for
+pull requests 1, 2 and 4; all done, their results in the descriptions).
+This branch is only for those: delete it once the pull requests are open.
 
 | Branch | Pull request | Its commits on `main` |
 |---|---|---|
 | `memmap-map-once` | 1: map the skim cache file once (`memmap_skim_access: map_once`, the new default, or `jit`, the old behavior) | one |
-| `memmap-flipped` | 2: files by time period and zone pair (`memmap_skim_access: flipped`), for skims bigger than memory. At SANDAG's full scale its other steps took 1 h against `map_once`'s 4.7 h, but `compute_accessibility` took 3.8 h against 6 min (`results/flipped_accessibility_note.md`). Fixed since: lookups of a skim for every zone pair read that skim whole (`memmap_whole_skims_mb`). **Not to be opened** until the laptop's `flipped` run with the fix is in its description | pull request 1's, then two of its own (the second, the fix) |
+| `memmap-flipped` | 2: files by time period and zone pair (`memmap_skim_access: flipped`), for skims bigger than memory. At SANDAG's full scale, with its second commit (a skim looked up for every zone pair read whole, `memmap_whole_skims_mb`; without it `compute_accessibility` took 3.8 h): 1.09 h against `map_once`'s 4.83 h, identical. Ready | pull request 1's, then two of its own (the second, the fix) |
 | `logsum-dedupe` | 3: tour scheduling computes one mode choice logsum for all durations when the logsums don't read duration (`SHARE_LOGSUMS_ACROSS_DURATIONS`); see its section below | one |
 | `skim-label-lookups` | 4: time-of-day skim lookups map each row's time period to its skim without a Python call per row; see the section at the end | one |
 
@@ -91,6 +90,12 @@ the commit messages the pull requests need.
   households, limited to 4 GB, the same day: 246 s and 3.2 GB read, against
   249 s and 10.9 GB without the fix (`map_once`: 662 s, 200 GB); no step
   slower; identical, as are ARC, SEMCOG and MTC in two processes.
+- **SANDAG at full scale again, on the laptop, with the fix** (`flipped`
+  only; report `results/sandag_laptop_report_whole_skims.md`):
+  `compute_accessibility` 486 s instead of 3.8 h (`map_once`: 366 s), the
+  whole run 1.09 h instead of 4.77 h, 48 GB read from disk instead of
+  4,600 GB; identical to `map_once`, and the example data identical to
+  skims in memory.
 
 ## To open the pull requests
 
@@ -106,9 +111,8 @@ the commit messages the pull requests need.
    request 1's number. Until pull request 1 is merged, GitHub shows both
    commits in it; its description says so.
 
-Pull request 1's description has its Windows and SANDAG results. Pull
-request 2's has them too, from before the fix for `compute_accessibility`:
-open it once the laptop's `flipped` run with the fix is in.
+Pull request 1's description has its Windows and SANDAG results, and pull
+request 2's too, with its second commit.
 
 ## On the laptop
 
@@ -119,20 +123,10 @@ ActivitySim 1.x's requirements:
 git fetch origin memmap-pr-testing && git checkout memmap-pr-testing
 ```
 
-Still to run, first for pull request 2 (`flipped` again, with the fix):
-
-```bash
-python memmap_pr_testing/sandag_laptop.py --work S:/asim1_pr --again --stages code small runs compare --runs flipped
-```
-
-Then for pull request 4:
-
-```bash
-python memmap_pr_testing/labels_windows_check.py
-```
-
-Done, their reports in `results/`: `windows_check.py` (pull request 1) and
-`sandag_laptop.py` (pull requests 1 and 2).
+Nothing left to run. Done, their reports in `results/`: `windows_check.py`
+(pull request 1), `sandag_laptop.py` (pull requests 1 and 2; again for
+pull request 2's second commit) and `labels_windows_check.py` (pull
+request 4).
 
 Each fetches its pull request's branch from `origin` and runs it exactly as
 committed, in a work folder; your checkout isn't changed.
@@ -235,13 +229,15 @@ How it was checked, on Linux (4 CPUs, 15 GB):
 - The shipped examples (MTC in one process and two, ARC, SEMCOG, MWCOG, MTC
   extended): all identical, 4 to 17% faster (they have 25 to 53 zones;
   the gain grows with zones and rows).
-- `labels_windows_check.py`, against the branch as pushed: the skim tests
-  passed (35), and MTC (one process and two), ARC and SEMCOG were identical
-  to `main` (ARC 22% faster; the others within a few seconds).
+- `labels_windows_check.py`, against the branch as pushed, here (Linux):
+  the skim tests passed (35), and MTC (one process and two), ARC and SEMCOG
+  were identical to `main` (ARC 22% faster; the others within a few
+  seconds). On the Windows laptop (`results/labels_windows_report.md`): 35
+  passed, all four identical to `main`, 2%, 6%, 16% and -1% faster.
 
 What it doesn't change: sharrow's lookups (`skim_dataset.py`), which do the
 same once per table rather than once per skim.
 
 To open it: <https://github.com/ActivitySim/activitysim/compare/main...sumitbindra:activitysim:skim-label-lookups>,
 with the title and description from `PULL_REQUEST_4.md`. It doesn't depend
-on pull requests 1 to 3. Its Windows line waits on `labels_windows_check.py`.
+on pull requests 1 to 3.

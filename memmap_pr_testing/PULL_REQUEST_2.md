@@ -51,7 +51,10 @@ memmap_skim_access: flipped
   this off).
 
 Results are identical. The default is unchanged: `flipped` is used only when
-set.
+set. At SANDAG's full scale (160 GB of skims), 10,000 households on a laptop
+with 30 GB of memory, the whole model took 1.09 h, against 4.83 h with
+`map_once` and 7.03 h with `jit`, reading 48 GB from disk instead of 4.5 to
+5.2 TB.
 
 ## Why
 
@@ -105,35 +108,38 @@ don't fit.
 
 SANDAG at full scale (4,947 zones, 1,755 skims, 172 GB as the skim cache
 file), 10,000 households, one process, on a Windows 11 laptop with 30 GB
-of memory. All three runs identical. (For 1.x to fit in memory at all,
+of memory. All runs identical. (For 1.x to fit in memory at all,
 they computed disaggregate accessibility's location logsums a block of
 choosers at a time, a patch in our test harness, not part of this PR.)
 
-| Skims | Whole run | `compute_accessibility` | The other 51 steps |
-|---|---|---|---|
-| `jit` | 7.03 h | 409 s | 6.9 h |
-| `map_once` | 4.83 h | 366 s | 4.7 h |
-| `flipped` | 4.77 h | **13,724 s (3.8 h)** | **0.95 h** |
+| Skims | Whole run | `compute_accessibility` | The other 51 steps | Read from disk |
+|---|---|---|---|---|
+| `jit` | 7.03 h | 409 s | 6.9 h | 5,188 GB |
+| `map_once` | 4.83 h | 366 s | 4.7 h | 4,459 GB |
+| `flipped` | **1.09 h** | 486 s | **0.94 h** | **48 GB** |
+| `flipped`, first commit only | 4.77 h | 13,724 s (3.8 h) | 0.95 h | 4,600 GB |
 
 | Step | `map_once` | `flipped` |
 |---|---|---|
-| trip_destination | 8,929 s | 434 s |
-| non_mandatory_tour_scheduling | 1,272 s | 64 s |
+| trip_destination | 8,929 s | 432 s |
+| compute_disaggregate_accessibility | 3,749 s | 2,473 s |
+| non_mandatory_tour_scheduling | 1,272 s | 65 s |
 | trip_mode_choice | 832 s | 16 s |
 | mandatory_tour_scheduling | 669 s | 30 s |
-| compute_disaggregate_accessibility | 3,749 s | 2,475 s |
-| compute_accessibility | 366 s | 13,724 s |
+| compute_accessibility | 366 s | 486 s |
 
-**`compute_accessibility`** was slow in these runs, made before the last
-change here (skims read whole). It reads a few skims for every pair of
-zones, the order the skim cache file suits and the flipped files suit
-worst: each value brought in its zone pair's whole row of that period's
-skims, and with about 20 GB of the 160 GB in memory, each chunk of origins
-read them again. It now reads those skims whole. On full MTC limited to
-2 GB, `compute_accessibility` alone then read 363 MB from disk instead of
-5.2 GB (`map_once`: 834 MB); in the whole model limited to 4 GB (above),
-it took 3.0 s instead of 8.7 s, with no step slower. SANDAG's `flipped` run is
-being repeated with it.
+The `flipped` run with both commits was made the next day, from the same
+flipped files; the others are from the run before.
+
+**`compute_accessibility`** was the one step the first commit made slow:
+it reads a few skims for every pair of zones, the order the skim cache file
+suits and the flipped files suit worst. Each value brought in its zone
+pair's whole row of that period's skims, and with about 20 GB of the
+160 GB in memory, each chunk of origins read them again: 3.8 h. The second
+commit reads those skims whole: 486 s, near `map_once`'s 366 s, and the
+whole run read 48 GB from disk instead of 4,600 GB. On full MTC limited to
+2 GB, `compute_accessibility` alone read 363 MB instead of 5.2 GB
+(`map_once`: 834 MB).
 
 ## What it costs
 
@@ -208,7 +214,9 @@ being repeated with it.
   `flipped` identical to skims in memory; SANDAG's full-scale flipped files
   built from the OMX files (24 minutes), and its whole model at full scale
   with `flipped`, `map_once` and `jit`, identical (above). With the second
-  commit: to be run.
+  commit: the three test files, 29 passed; SANDAG's example data identical
+  to skims in memory; SANDAG's whole model at full scale with `flipped`,
+  1.09 h, identical to `map_once`.
 
 ## For reviewers
 
