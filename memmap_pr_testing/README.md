@@ -9,7 +9,7 @@ This branch is only for those: delete it once the pull requests are open.
 | Branch | Pull request | Its commits on `main` |
 |---|---|---|
 | `memmap-map-once` | 1: map the skim cache file once (`memmap_skim_access: map_once`, the new default, or `jit`, the old behavior) | one |
-| `memmap-flipped` | 2: files by time period and zone pair (`memmap_skim_access: flipped`), for skims bigger than memory. At SANDAG's full scale, with its second commit (a skim looked up for every zone pair read whole, `memmap_whole_skims_mb`; without it `compute_accessibility` took 3.8 h): 1.09 h against `map_once`'s 4.83 h, identical. Its third commit is for several processes: skims read whole kept in files every process maps (`memmap_whole_skims: shared`), and the skim files built before the worker processes start; its SANDAG run in several processes is the one left (below) | pull request 1's, then three of its own (the second, the fix; the third, for several processes) |
+| `memmap-flipped` | 2: files by time period and zone pair (`memmap_skim_access: flipped`), for skims bigger than memory. At SANDAG's full scale, with its second commit (a skim looked up for every zone pair read whole, `memmap_whole_skims_mb`; without it `compute_accessibility` took 3.8 h): 1.09 h against `map_once`'s 4.83 h, identical. Its third commit is for several processes: skims read whole kept in files every process maps (`memmap_whole_skims: shared`), and the skim files built before the worker processes start; its SANDAG run in several processes is the one left (below) | pull request 1's, then four of its own (the second, the fix; the third, for several processes; the fourth, its test fixed for Windows) |
 | `logsum-dedupe` | 3: tour scheduling computes one mode choice logsum for all durations when the logsums don't read duration (`SHARE_LOGSUMS_ACROSS_DURATIONS`); see its section below | one |
 | `skim-label-lookups` | 4: time-of-day skim lookups map each row's time period to its skim without a Python call per row; see the section at the end | one |
 
@@ -17,7 +17,7 @@ All four start from this fork's `main` at `e945c4c`, ActivitySim's `main` as of
 4 December 2026. The commits are yours (your GitHub no-reply address), with
 the commit messages the pull requests need.
 
-`all-prs-combined` (`ca8f83c9`) is only for testing, not a pull request:
+`all-prs-combined` (`848fcaf4`) is only for testing, not a pull request:
 `memmap-flipped` (pull requests 1 and 2) with `logsum-dedupe` and
 `skim-label-lookups` merged in, to measure all four together, and
 `memmap-flipped`'s third commit merged in after. On it at `4e7736dd`
@@ -26,8 +26,9 @@ the commit messages the pull requests need.
 `activitysim.abm.models` (105), `activitysim.abm.test` (78),
 `activitysim.cli` (25) and the four tests under `test/` (8) all passed;
 ARC, SEMCOG and MTC (two processes) with `flipped` were identical to `main`
-with skims in memory. At `ca8f83c9`: `black --check` and
-`activitysim.core` (307 passed, 9 expected failures). Its SANDAG
+with skims in memory. At `848fcaf4`: `black --check` and
+`activitysim.core` (307 passed, 9 expected failures), also with deleting
+or replacing a file the process has mapped made to fail, as on Windows. Its SANDAG
 full-scale runs are in `results/README.md`.
 
 | File | What it is |
@@ -125,6 +126,15 @@ full-scale runs are in `results/README.md`.
   the flipped files built, and `flipped_mp2_shared` was identical to
   `flipped_mp2` (the same run before the change), the report showing the
   two side by side.
+- **On the laptop, the third commit's `test_build_flipped_files` failed**
+  (`PermissionError: [WinError 32]`): it deleted a flipped file the test's
+  own `FlippedSkims` had mapped, which Windows refuses (Linux allows it).
+  The code doesn't delete files it has mapped; the test was wrong. The
+  fourth commit builds the files in a folder of its own. Here, with a pytest
+  plugin that makes deleting or replacing a file the process has mapped
+  fail, as Windows does: the old test failed the same way, and nothing
+  else; with the fix, the laptop script's 51 skim tests and
+  `activitysim.core` (307) passed.
 
 ## To open the pull requests
 
