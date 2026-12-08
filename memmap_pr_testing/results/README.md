@@ -64,3 +64,32 @@ at a time. The script ran from 21:19 on 6 December to 14:22 on 7 December and ex
     and `trip_destination` (10,745 s). It holds fewer skim pages in memory (working
     set 13.6 GB), so it reads more from disk.
 - No fix to `sandag_laptop.py` was needed in this run.
+
+# SANDAG flipped again, with whole skims for every-pair lookups, 7 December 2026
+
+`memmap-flipped` at e532099 (pull request 2's second commit: a skim looked up for
+every zone pair is read whole). The report is `sandag_laptop_report_whole_skims.md`.
+
+```
+uv run python memmap_pr_testing/sandag_laptop.py --work S:/asim1_pr --again --stages code small runs compare --runs flipped
+```
+
+It ran from 16:52 to 18:21 and exited 0. The flipped files on S: from the run before
+were reused, and the full-scale run had the `location_logsum_blocks` patch.
+
+- Skim tests: 29 passed.
+- Small (SANDAG's example data): in memory 649 s, flipped 677 s, **IDENTICAL**.
+- Full scale, 10,000 households, finished, 52 steps:
+
+  | flipped | before (d16f727) | now (e532099) |
+  |---|---|---|
+  | compute_accessibility | 13,724 s (3.8 h) | 486 s (8.1 min) |
+  | whole run | 4.77 h | 1.09 h (steps 3,879 s) |
+  | disk read | 4,600 GB | 48 GB |
+  | own memory, highest | 14.2 GB | 14.3 GB |
+
+  For comparison, map_once took 366 s in compute_accessibility.
+  compute_disaggregate_accessibility took 2,473 s, as before.
+- Compared with the map_once run from before: **flipped IDENTICAL, and jit IDENTICAL**.
+- The report's run table lists only `flipped`, the run redone; map_once's and jit's
+  are in `sandag_laptop_report.md`.
