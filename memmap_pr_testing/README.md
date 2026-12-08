@@ -9,7 +9,7 @@ This branch is only for those: delete it once the pull requests are open.
 | Branch | Pull request | Its commits on `main` |
 |---|---|---|
 | `memmap-map-once` | 1: map the skim cache file once (`memmap_skim_access: map_once`, the new default, or `jit`, the old behavior) | one |
-| `memmap-flipped` | 2: files by time period and zone pair (`memmap_skim_access: flipped`), for skims bigger than memory. At SANDAG's full scale, with its second commit (a skim looked up for every zone pair read whole, `memmap_whole_skims_mb`; without it `compute_accessibility` took 3.8 h): 1.09 h against `map_once`'s 4.83 h, identical. Ready | pull request 1's, then two of its own (the second, the fix) |
+| `memmap-flipped` | 2: files by time period and zone pair (`memmap_skim_access: flipped`), for skims bigger than memory. At SANDAG's full scale, with its second commit (a skim looked up for every zone pair read whole, `memmap_whole_skims_mb`; without it `compute_accessibility` took 3.8 h): 1.09 h against `map_once`'s 4.83 h, identical. Its third commit is for several processes: skims read whole kept in files every process maps (`memmap_whole_skims: shared`), and the skim files built before the worker processes start; its SANDAG run in several processes is the one left (below) | pull request 1's, then three of its own (the second, the fix; the third, for several processes) |
 | `logsum-dedupe` | 3: tour scheduling computes one mode choice logsum for all durations when the logsums don't read duration (`SHARE_LOGSUMS_ACROSS_DURATIONS`); see its section below | one |
 | `skim-label-lookups` | 4: time-of-day skim lookups map each row's time period to its skim without a Python call per row; see the section at the end | one |
 
@@ -17,14 +17,18 @@ All four start from this fork's `main` at `e945c4c`, ActivitySim's `main` as of
 4 December 2026. The commits are yours (your GitHub no-reply address), with
 the commit messages the pull requests need.
 
-`all-prs-combined` (`4e7736dd`) is only for testing, not a pull request:
+`all-prs-combined` (`ca8f83c9`) is only for testing, not a pull request:
 `memmap-flipped` (pull requests 1 and 2) with `logsum-dedupe` and
-`skim-label-lookups` merged in, to measure all four together. On it, as for
-each branch: `black --check`, and `activitysim.core` (300 passed, 9 expected
-failures), `activitysim.abm.models` (105), `activitysim.abm.test` (78),
-`activitysim.cli` (25) and the four tests under `test/` (8) all passed; ARC,
-SEMCOG and MTC (two processes) with `flipped` were identical to `main` with
-skims in memory. Its SANDAG full-scale run is in `results/README.md`.
+`skim-label-lookups` merged in, to measure all four together, and
+`memmap-flipped`'s third commit merged in after. On it at `4e7736dd`
+(before the third commit), as for each branch: `black --check`, and
+`activitysim.core` (300 passed, 9 expected failures),
+`activitysim.abm.models` (105), `activitysim.abm.test` (78),
+`activitysim.cli` (25) and the four tests under `test/` (8) all passed;
+ARC, SEMCOG and MTC (two processes) with `flipped` were identical to `main`
+with skims in memory. At `ca8f83c9`: `black --check` and
+`activitysim.core` (307 passed, 9 expected failures). Its SANDAG
+full-scale runs are in `results/README.md`.
 
 | File | What it is |
 |---|---|
@@ -105,6 +109,22 @@ skims in memory. Its SANDAG full-scale run is in `results/README.md`.
   whole run 1.09 h instead of 4.77 h, 48 GB read from disk instead of
   4,600 GB; identical to `map_once`, and the example data identical to
   skims in memory.
+- **Pull request 2's third commit, for several processes**
+  (`memmap_whole_skims: shared`, and the skim files built before the
+  worker processes start): `black --check` and the CI suites passed
+  (`activitysim.core` 292, `activitysim.abm.models` 96,
+  `activitysim.abm.test` 78, `activitysim.cli` 25, `test/` 8); the three
+  skim test files 36. ARC, SEMCOG and MTC in two processes identical to
+  skims in memory, the skims read whole in files of their own (711, 1,207
+  and 751 of them). SANDAG's example data (2,000 households): in one
+  process identical to skims in memory; in two, the main process built the
+  six flipped files (24 s) before the workers started, and every table was
+  identical to the same run before the change. `sandag_laptop.py` on the
+  pushed `all-prs-combined` (SANDAG's example data, two processes,
+  `--tag shared`): its skim tests passed (51), the main process found
+  the flipped files built, and `flipped_mp2_shared` was identical to
+  `flipped_mp2` (the same run before the change), the report showing the
+  two side by side.
 
 ## To open the pull requests
 
@@ -132,10 +152,35 @@ ActivitySim 1.x's requirements:
 git fetch origin memmap-pr-testing && git checkout memmap-pr-testing
 ```
 
-Nothing left to run. Done, their reports in `results/`: `windows_check.py`
-(pull request 1), `sandag_laptop.py` (pull requests 1 and 2; again for
-pull request 2's second commit) and `labels_windows_check.py` (pull
-request 4).
+One run left: SANDAG at full scale in several processes, with pull request
+2's third commit (skims read whole kept in files every process maps, and
+the skim files built before the worker processes start), on
+`all-prs-combined`:
+
+```bash
+uv run python memmap_pr_testing/sandag_laptop.py --work S:/asim1_pr --branch all-prs-combined --again --stages code runs compare --runs flipped --processes 3 4 1 --tag shared
+```
+
+It uses the flipped files already in `S:/asim1_pr` (the third commit
+doesn't change them), runs 1.x's skim tests on the new code, then the
+whole model with `flipped` in 3, 4 and 1 processes, one after another
+(`full_flipped_mp3_shared`, `full_flipped_mp4_shared`,
+`full_flipped_shared`), about 3 hours in all. Each run that finishes is
+compared with `map_once`, and with the same run made before the third
+commit (`full_flipped_mp3` and `full_flipped`; `full_flipped_mp4` stopped
+for memory, so the 4-process run has only `map_once`); the earlier runs are
+kept, and the report's tables show each new run beside its earlier one. A
+run is stopped, as before, if memory runs short, and the next one starts.
+The skims read whole go in files of their own, in the flipped files' folder
+under `whole/`: about 98 MB each, perhaps 5 to 20 GB in all. None is written once the drive
+would have less than 10 GB free; the processes then keep them in their own
+memory, as before. When it's done, copy `S:/asim1_pr/report.md` to
+`memmap_pr_testing/results/sandag_laptop_report_shared.md` and push it.
+
+Done before, their reports in `results/`: `windows_check.py` (pull
+request 1), `sandag_laptop.py` (pull requests 1 and 2; again for pull
+request 2's second commit; all four combined; in several processes) and
+`labels_windows_check.py` (pull request 4).
 
 Each fetches its pull request's branch from `origin` and runs it exactly as
 committed, in a work folder; your checkout isn't changed.
