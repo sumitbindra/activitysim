@@ -4,10 +4,12 @@
 
 This builds on #PR1, which adds the `memmap_skim_access` setting. Until that is
 merged, this branch holds its commit too; this pull request's own changes
-are the last three commits: the flipped files; skims read whole for lookups
-of every zone pair (which made `compute_accessibility` fast again); and, for
+are the last four commits: the flipped files; skims read whole for lookups
+of every zone pair (which made `compute_accessibility` fast again); for
 multiprocess runs, those skims kept in files every process shares, and the
-files built before the worker processes start.
+files built before the worker processes start; and a fix to one of the
+third commit's tests, which deleted a file it had mapped (Windows refuses
+that).
 
 ## Summary
 
