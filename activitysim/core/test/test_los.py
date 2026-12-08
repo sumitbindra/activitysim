@@ -11,7 +11,7 @@ import pandas.testing as pdt
 import pytest
 
 import activitysim.abm.tables  # noqa  -- load table defs
-from activitysim.core import exceptions, los, workflow
+from activitysim.core import exceptions, flipped_skims, los, workflow
 
 
 def add_canonical_dirs(configs_dir_name):
@@ -147,30 +147,17 @@ def test_one_zone_parquet_multi_file():
     )
 
 
-@pytest.mark.parametrize(
-    "memmap_skim_access, configs",
-    [
-        ("map_once", "configs_1z"),
-        ("jit", "configs_1z"),
-        ("flipped", "configs_1z"),
-        ("flipped", "configs_1z_parquet"),
-    ],
-)
-def test_one_zone_memmap_skims(tmp_path, memmap_skim_access, configs):
-    # the MemMapSkimFactory reads the same values from its cache file as the
-    # NumpyArraySkimFactory holds in memory, for lookups of one skim (2-D) and
-    # of a skim by each row's time period (3-D)
-    in_memory = los.Network_LOS(add_canonical_dirs(configs).load_settings())
-    in_memory.load_data()
-
+def memmap_state(tmp_path, configs, **settings):
+    """A state reading the skims of ``configs`` with the MemMapSkimFactory and these settings."""
     configs_dir = tmp_path / "configs"
     configs_dir.mkdir()
-    settings = open(
+    text = open(
         os.path.join(os.path.dirname(__file__), f"los/{configs}/network_los.yaml")
     ).read()
-    settings += "\nskim_dict_factory: MemMapSkimFactory\n"
-    settings += f"memmap_skim_access: {memmap_skim_access}\n"
-    (configs_dir / "network_los.yaml").write_text(settings)
+    text += "\nskim_dict_factory: MemMapSkimFactory\n"
+    for name, value in settings.items():
+        text += f"{name}: {value}\n"
+    (configs_dir / "network_los.yaml").write_text(text)
     state = workflow.State()
     state.initialize_filesystem(
         working_dir=os.path.dirname(__file__),
@@ -182,7 +169,35 @@ def test_one_zone_memmap_skims(tmp_path, memmap_skim_access, configs):
         cache_dir=tmp_path / "cache",
         data_dir=(os.path.join(os.path.dirname(__file__), "los/data"),),
     )
-    memmapped = los.Network_LOS(state.load_settings())
+    return state.load_settings()
+
+
+@pytest.mark.parametrize(
+    "memmap_skim_access, configs, whole_skims",
+    [
+        ("map_once", "configs_1z", None),
+        ("jit", "configs_1z", None),
+        ("flipped", "configs_1z", "shared"),
+        ("flipped", "configs_1z", "private"),
+        ("flipped", "configs_1z_parquet", "shared"),
+    ],
+)
+def test_one_zone_memmap_skims(
+    tmp_path, monkeypatch, memmap_skim_access, configs, whole_skims
+):
+    # the MemMapSkimFactory reads the same values from its cache file as the
+    # NumpyArraySkimFactory holds in memory, for lookups of one skim (2-D) and
+    # of a skim by each row's time period (3-D)
+    in_memory = los.Network_LOS(add_canonical_dirs(configs).load_settings())
+    in_memory.load_data()
+    # skims read whole written to files however full the test machine's drive is
+    monkeypatch.setattr(flipped_skims, "WHOLE_SKIMS_MIN_FREE", 0)
+
+    settings = {"memmap_skim_access": memmap_skim_access}
+    if whole_skims:
+        settings["memmap_whole_skims"] = whole_skims
+    state = memmap_state(tmp_path, configs, **settings)
+    memmapped = los.Network_LOS(state)
     memmapped.load_data()
 
     if memmap_skim_access == "flipped":
@@ -195,7 +210,7 @@ def test_one_zone_memmap_skims(tmp_path, memmap_skim_access, configs):
         # once they're built, they're used as they are
         if cache_file.exists():
             os.remove(cache_file)
-        memmapped = los.Network_LOS(state.load_settings())
+        memmapped = los.Network_LOS(state)
         memmapped.load_data()
         assert sorted((tmp_path / "cache" / "flipped_taz").iterdir()) == flipped_files
         assert not cache_file.exists()
@@ -227,9 +242,46 @@ def test_one_zone_memmap_skims(tmp_path, memmap_skim_access, configs):
         )
     if memmap_skim_access == "flipped":
         # every zone pair at once: each skim read whole (and kept, there's room)
-        assert sorted(skim_data._whole) == sorted(
-            expected.skim_info.block_offsets.values()
-        )
+        offsets = sorted(expected.skim_info.block_offsets.values())
+        whole_files = sorted((tmp_path / "cache" / "flipped_taz" / "whole").glob("*"))
+        if whole_skims == "shared":  # each in a file of its own, mapped
+            assert sorted(skim_data._mapped) == offsets and not skim_data._whole
+            assert whole_files == sorted(skim_data.whole_path(b) for b in offsets)
+            assert all(
+                isinstance(skim_data._mapped[b].data, np.memmap) for b in offsets
+            )
+        else:  # in this process's memory
+            assert sorted(skim_data._whole) == offsets and not skim_data._mapped
+            assert not whole_files
+            assert not any(isinstance(s, np.memmap) for s in skim_data._whole.values())
+
+
+@pytest.mark.parametrize("memmap_skim_access", ["map_once", "flipped"])
+def test_memmap_build_skim_files(tmp_path, memmap_skim_access):
+    # a multiprocess run's main process builds the skim files before the
+    # worker processes start; the workers then use them as they are
+    state = memmap_state(tmp_path, "configs_1z", memmap_skim_access=memmap_skim_access)
+    cache = tmp_path / "cache"
+
+    def skim_files():  # each with when it was written
+        return {
+            p: p.stat().st_mtime_ns
+            for p in cache.rglob("*")
+            if p.is_file() and p.name != ".gitignore"
+        }
+
+    network_los = los.Network_LOS(state)
+    network_los.build_skim_files()
+    built = skim_files()
+    if memmap_skim_access == "flipped":
+        assert len(built) == len(list((cache / "flipped_taz").glob("*.npy"))) > 0
+    else:
+        assert list(built) == [cache / "cached_taz.mmap"]
+
+    network_los.build_skim_files()  # nothing more to build
+    worker = los.Network_LOS(state)
+    worker.load_data()
+    assert skim_files() == built
 
 
 def test_two_zone():
