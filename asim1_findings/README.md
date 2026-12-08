@@ -52,7 +52,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 29 | Trips chosen again in `trip_purpose_and_destination` keep the destination logsum of their first destination (or none); school escort trips are not set apart there | Bug | Measured (MTC 100 and SANDAG 5,000 households with `testing_fail_trip_destination`: 217 and 65 trips) | Not reported |
 | 30 | SANDAG's `adjust_auto_operating_cost` scales vehicle operating costs to the target mean over each process's vehicles, so in a multiprocess run every trip's operating cost depends on the number of processes; `tour_id_temp` (a per-process counter) goes to the output | Reproducibility; model extension | Measured (SANDAG example, 5,000 households, 1 and 2 processes: every vehicle's cost ±0.18%, 12,335 trips' costs, 8,636 tour logsums, 2 trip modes) | Not reported |
 | 31 | Memory-mapped skims (`MemMapSkimFactory`): the default order takes a sixth of the memory for 30% more time; the other order (`ROW_MAJOR_LAYOUT = False`) makes the run three times slower, uses as much memory as skims in memory, and its cache file takes over 30 minutes to build | Speed and memory | Measured (MTC full zones, 10,000 households, whole model; results identical) | Not reported |
-| 32 | Memory-mapped skims: mapping the cache file once (1.x's own unused `JIT = False` branch) runs as fast as skims in memory with a seventh of the memory; with memory short, files by time period and zone pair keep that speed, where 1.x's order reads the file 30 times over and takes 2.2 times as long | Speed and memory | Measured (MTC full zones, 10,000 households, whole model, prototype; results identical, also on the shipped examples, two-zone and in two processes; SANDAG full scale on a 30 GB laptop: mapped once 4.8 h against 7.0 h, flipped files 1.09 h, identical, once skims looked up for every zone pair were read whole (before, accessibility alone took 3.8 h)); pull requests drafted, both ready | Not reported |
+| 32 | Memory-mapped skims: mapping the cache file once (1.x's own unused `JIT = False` branch) runs as fast as skims in memory with a seventh of the memory; with memory short, files by time period and zone pair keep that speed, where 1.x's order reads the file 30 times over and takes 2.2 times as long | Speed and memory | Measured (MTC full zones, 10,000 households, whole model, prototype; results identical, also on the shipped examples, two-zone and in two processes; SANDAG full scale on a 30 GB laptop: mapped once 4.8 h against 7.0 h, flipped files 1.09 h, identical, once skims looked up for every zone pair were read whole (before, accessibility alone took 3.8 h)); pull requests drafted, both ready; a third commit shares the skims read whole among a multiprocess run's processes and builds the files before they start (laptop run next) | Not reported |
 | 33 | Location choice logsums: the join with the persons table and the logsum preprocessor run on every sampled (chooser, destination) row at once; `explicit_chunk` reaches only the utilities after them | Memory | From reading the code; seen at SANDAG's full scale (disaggregate accessibility: 5.5 million rows at once; on a 30 GB laptop, three runs ran out of memory there); patch tested (SANDAG example: results identical, that step's memory 6.0 to 2.2 GB; with it, SANDAG's full scale runs on the laptop) | Not reported |
 
 ---
@@ -1411,6 +1411,25 @@ SANDAG at full scale with `flipped` again: `compute_accessibility` 486 s
 instead of 3.8 h (mapped once: 366 s), the whole run 1.09 h against mapped
 once's 4.83 h and as shipped 7.03 h, 48 GB read from disk instead of 4.5
 to 5.2 TB; identical. Pull request 2 is ready, as two commits.
+
+**In several processes** (a third commit on pull request 2's branch). On
+the laptop, with all four pull requests and 1.x's own multiprocessing,
+SANDAG at full scale took 0.82 h in 3 processes against 0.98 h in one;
+in 4 it stopped for memory, in disaggregate accessibility's sampling. Each
+process kept its own copies of the skims read whole (up to 2 GB), read
+from the OMX files once per process, and the first steps that read skims
+would each have built the flipped files had they been missing. Now, by
+default (`memmap_whole_skims: shared`), a skim read whole is written once
+to a file of its own beside the flipped files and every process maps it,
+so the operating system keeps one copy for all of them (none is written
+once the drive would have less than 10 GB free; they're kept as before);
+`private` is the old behavior. And a multiprocess run's main process
+builds the skim files before the worker processes start. Here: SANDAG's
+example data in two processes identical to the run before the change, the
+main process building the six flipped files in 24 s; in one process, and
+ARC, SEMCOG and MTC in two processes, identical to skims in memory; the
+CI suites pass. The laptop's runs in 3, 4 and 1 processes with it are
+next.
 
 The pull requests' descriptions and the laptop's reports are on the
 branch `memmap-pr-testing`. The prototype and the probes that measured
