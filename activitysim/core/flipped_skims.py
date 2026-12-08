@@ -34,9 +34,18 @@ from every destination. In the flipped files that touches each of those zone
 pairs' rows, holding all of the period's skims, to use one value from each;
 for the reversed pairs the rows are spread over the whole file. Such a skim
 is read whole instead, from where the files are built from (the OMX files,
-or the skim cache file), and kept in memory for later lookups, up to
-``memmap_whole_skims_mb`` (setting it to 0 turns this off). Its values are
-the ones the flipped files hold.
+or the skim cache file). Its values are the ones the flipped files hold.
+``memmap_whole_skims`` says where it's kept:
+
+* ``shared`` (the default): written, the first time, to a file of its own in
+  the flipped files' ``whole`` folder, which every process maps. The
+  operating system keeps one copy of its pages for all the processes of a
+  multiprocess run, and later runs use the file as it is. A file is written
+  only if the drive keeps ``WHOLE_SKIMS_MIN_FREE`` free; past that, a skim
+  is kept as ``private`` keeps it.
+* ``private``: read into each process's own memory, up to
+  ``memmap_whole_skims_mb``, the most recently used kept.
+* ``none``: not read whole; such lookups read the flipped files.
 """
 
 from __future__ import annotations
@@ -45,6 +54,8 @@ import hashlib
 import logging
 import mmap
 import os
+import re
+import shutil
 import sys
 import time
 import uuid
@@ -64,6 +75,10 @@ PREFETCH_CHUNK = 1 << 14  # page ranges per PrefetchVirtualMemory call
 # (its origins x its destinations), and are at least one zone's worth
 FULL_BLOCK = 0.5
 MADV_WILLNEED = getattr(mmap, "MADV_WILLNEED", None)
+WHOLE_SKIMS = ("shared", "private", "none")  # memmap_whole_skims
+WHOLE_SKIMS_MIN_FREE = (
+    10 << 30
+)  # shared: disk left free on the drive after writing a skim's file
 
 
 def time_period(omx_key: str) -> str:
@@ -149,57 +164,81 @@ def _windows_prefetcher():
 _WINDOWS_PREFETCH = _windows_prefetcher()
 
 
-class FlippedFile:
+class MappedFile:
+    """
+    An ``.npy`` file mapped once, whose pages can be asked of the operating
+    system before they're read, once for each batch of zone pairs.
+    """
+
+    def __init__(self, path: Path, shape: tuple):
+        raw = np.load(path, mmap_mode="r")
+        if raw.shape != shape:
+            raise RuntimeError(f"{path} has shape {raw.shape}, not {shape}")
+        self._mmap = getattr(raw, "_mmap", None)
+        # numpy maps the file from an allocation-aligned offset: where the values start in that mapping
+        self._values_at = raw.offset % mmap.ALLOCATIONGRANULARITY
+        self._raw = raw
+        self._batches = OrderedDict()
+
+    def _first_time(self, key: tuple) -> bool:
+        """
+        Whether this is the batch's first lookup here. A batch is known by a
+        short fingerprint of its rows (``key``). A mistaken match only leaves
+        the pages to be read as they are touched.
+        """
+        if key in self._batches:
+            self._batches.move_to_end(key)
+            return False
+        self._batches[key] = None
+        if len(self._batches) > BATCHES_REMEMBERED:
+            self._batches.popitem(last=False)
+        return True
+
+    def _prefetch(self, offsets: np.ndarray, nbytes: int) -> None:
+        """Ask for the pages of the stretches of ``nbytes`` at these (sorted) byte offsets."""
+        page = mmap.PAGESIZE
+        if _WINDOWS_PREFETCH is not None:  # virtual addresses
+            first, count = page_runs(offsets + self._raw.ctypes.data, nbytes, page)
+            _WINDOWS_PREFETCH(first * page, count * page)
+        elif MADV_WILLNEED is not None and hasattr(self._mmap, "madvise"):
+            # positions in the mapping
+            first, count = page_runs(offsets + self._values_at, nbytes, page)
+            try:
+                for start, n in zip((first * page).tolist(), (count * page).tolist()):
+                    self._mmap.madvise(MADV_WILLNEED, start, n)
+            except (OSError, ValueError):  # a hint only
+                pass
+
+
+class FlippedFile(MappedFile):
     """
     One flipped file, mapped once: a row for each zone pair
     (origin position * zones + destination position), a column for each skim.
     """
 
     def __init__(self, path: Path, num_skims: int, zones: int):
-        raw = np.load(path, mmap_mode="r")
-        if raw.shape != (zones, zones, num_skims):
-            raise RuntimeError(
-                f"{path} has shape {raw.shape}, not {(zones, zones, num_skims)}"
-            )
-        self._mmap = getattr(raw, "_mmap", None)
-        # numpy maps the file from an allocation-aligned offset: where the rows start in that mapping
-        self._rows_at = raw.offset % mmap.ALLOCATIONGRANULARITY
-        self.data = raw.reshape(zones * zones, num_skims)
+        super().__init__(path, (zones, zones, num_skims))
+        self.data = self._raw.reshape(zones * zones, num_skims)
         self.row_bytes = num_skims * self.data.dtype.itemsize
-        self._batches = OrderedDict()
 
     def prefetch_once(self, rows: np.ndarray, key: tuple) -> None:
-        """
-        Ask for these rows' pages, unless this batch's were asked for already.
-        A batch is known by a short fingerprint of its rows (``key``). A
-        mistaken match only leaves the pages to be read as they are touched.
-        """
-        if not len(rows):
-            return
-        if key in self._batches:
-            self._batches.move_to_end(key)
-            return
-        self._batches[key] = None
-        if len(self._batches) > BATCHES_REMEMBERED:
-            self._batches.popitem(last=False)
-        self._prefetch(np.sort(rows))
+        """Ask for these rows' pages, unless this batch's were asked for already."""
+        if len(rows) and self._first_time(key):
+            offsets = np.sort(rows).astype(np.int64) * self.row_bytes
+            self._prefetch(offsets, self.row_bytes)
 
-    def _prefetch(self, rows: np.ndarray) -> None:
-        page = mmap.PAGESIZE
-        offsets = rows.astype(np.int64) * self.row_bytes
-        if _WINDOWS_PREFETCH is not None:  # virtual addresses
-            first, count = page_runs(
-                offsets + self.data.ctypes.data, self.row_bytes, page
-            )
-            _WINDOWS_PREFETCH(first * page, count * page)
-        elif MADV_WILLNEED is not None and hasattr(self._mmap, "madvise"):
-            # positions in the mapping
-            first, count = page_runs(offsets + self._rows_at, self.row_bytes, page)
-            try:
-                for start, n in zip((first * page).tolist(), (count * page).tolist()):
-                    self._mmap.madvise(MADV_WILLNEED, start, n)
-            except (OSError, ValueError):  # a hint only
-                pass
+
+class WholeSkimFile(MappedFile):
+    """One skim read whole, in a file of its own mapped once: a value for each zone pair."""
+
+    def __init__(self, path: Path, zones: int):
+        super().__init__(path, (zones, zones))
+        self.data = self._raw.reshape(-1)
+
+    def prefetch_once(self, key: tuple) -> None:
+        """Ask for the whole file's pages, unless this batch has already."""
+        if self._first_time(key):
+            self._prefetch(np.zeros(1, dtype=np.int64), self.data.nbytes)
 
 
 class OmxRows:
@@ -257,6 +296,16 @@ class CacheRows:
         self._cache = None
 
 
+def _publish(tmp: Path, path: Path) -> None:
+    """Give a file written under a temporary name its own name, unless another process has meanwhile."""
+    try:
+        os.replace(tmp, path)
+    except OSError:
+        if not path.exists():
+            raise
+        tmp.unlink()  # another process wrote it meanwhile (and has it mapped)
+
+
 def _build(source, offsets: list[int], zones: int, dtype, path: Path) -> None:
     """Write the skims at these block offsets as one flipped file, reading them from ``source``."""
     k = len(offsets)
@@ -278,17 +327,94 @@ def _build(source, offsets: list[int], zones: int, dtype, path: Path) -> None:
             out[o0:o1] = buf[: o1 - o0]
         out.flush()
         del out
-        try:
-            os.replace(tmp, path)
-        except OSError:
-            if not path.exists():
-                raise
-            tmp.unlink()  # another process built it meanwhile (and has it mapped)
+        _publish(tmp, path)
     except BaseException:
         if tmp.exists():
             tmp.unlink()
         raise
     logger.info(f"built {path} ({k} skims) in {time.time() - t0:.1f} s")
+
+
+def _write_whole(source, offset: int, zones: int, dtype, path: Path) -> None:
+    """Write the skim at this block offset, read whole from ``source``, as a file of its own."""
+    t0 = time.time()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.stem}-{uuid.uuid4().hex[:8]}.building.npy")
+    try:
+        # cast as the flipped files' values were
+        skim = np.array(source.rows(offset, 0, zones), dtype=dtype)
+        with open(tmp, "wb") as f:
+            np.save(f, skim)
+        del skim
+        _publish(tmp, path)
+    except BaseException:
+        if tmp.exists():
+            tmp.unlink()
+        raise
+    logger.info(f"wrote {path} in {time.time() - t0:.1f} s")
+
+
+def _digest(*what) -> str:
+    return hashlib.sha1("\n".join(map(str, what)).encode()).hexdigest()[:12]
+
+
+def flipped_files(skim_info, folder) -> list[tuple[Path, list[int]]]:
+    """
+    The flipped files that hold these skims, one for each time period (and
+    one for skims without a period): each file's path, and the block offsets
+    of its skims, in its columns' order.
+    """
+    num_skims, zones, zones2 = (int(n) for n in skim_info.skim_data_shape)
+    if zones != zones2:
+        raise RuntimeError(f"flipped skims need square skims, not {zones} x {zones2}")
+    names = skim_names(skim_info)
+    if sorted(names) != list(range(num_skims)):
+        raise RuntimeError("the skims' block offsets don't cover the skim cache")
+    by_period: dict[str, list[int]] = {}
+    for offset in range(
+        num_skims
+    ):  # in the cache's order, so the same skims give the same files
+        by_period.setdefault(time_period(names[offset]), []).append(offset)
+    dtype = np.dtype(skim_info.dtype_name)
+    files = []
+    for period, offsets in sorted(by_period.items()):
+        # a fingerprint of what the file holds, so other skims get other files
+        digest = _digest(dtype.str, zones, *[names[b] for b in offsets])
+        files.append((Path(folder) / f"{period or '_no_period'}-{digest}.npy", offsets))
+    return files
+
+
+def skim_names(skim_info) -> dict[int, str]:
+    """The skims' OMX keys by block offset."""
+    return {
+        offset: skim_info.omx_keys[key]
+        for key, offset in skim_info.block_offsets.items()
+    }
+
+
+def build_flipped_files(skim_info, folder, open_source) -> int:
+    """
+    Build the flipped files not built yet, reading the skims from
+    ``open_source()``; returns how many were built. A multiprocess run builds
+    them in the main process before the worker processes start, so that they
+    don't each build them.
+    """
+    Path(folder).mkdir(parents=True, exist_ok=True)
+    zones = int(skim_info.skim_data_shape[1])
+    dtype = np.dtype(skim_info.dtype_name)
+    source = None
+    built = 0
+    try:
+        for path, offsets in flipped_files(skim_info, folder):
+            if not path.exists():
+                if source is None:
+                    source = open_source()
+                _build(source, offsets, zones, dtype, path)
+                built += 1
+    finally:
+        if source is not None:
+            source.close()
+    return built
 
 
 class FlippedSkims:
@@ -300,7 +426,14 @@ class FlippedSkims:
     zero counts from the end; one past the last is an IndexError).
     """
 
-    def __init__(self, skim_info, folder, open_source, whole_skims_bytes: int = 0):
+    def __init__(
+        self,
+        skim_info,
+        folder,
+        open_source,
+        whole_skims: str = "none",
+        whole_skims_bytes: int = 0,
+    ):
         """
         Parameters
         ----------
@@ -310,71 +443,58 @@ class FlippedSkims:
         open_source : callable
             returns where to read the skims from to build a file (an
             ``OmxRows`` or ``CacheRows``); called if a flipped file has to be
-            built, and each time a skim is read whole, and closed after
+            built, and each time a skim is read whole (and not found in its
+            own file), and closed after
+        whole_skims : str
+            lookups of full blocks of zone pairs read their skims whole, kept
+            in files of their own that every process maps (``shared``), or in
+            this process's memory (``private``), or don't (``none``: they
+            read the flipped files too)
         whole_skims_bytes : int
-            memory for skims read whole, for lookups of full blocks of zone
-            pairs (0: none, read those from the flipped files too)
+            with ``private`` (and ``shared``, for skims the drive has no room
+            for), memory for skims read whole
         """
+        if whole_skims not in WHOLE_SKIMS:
+            raise ValueError(f"whole_skims {whole_skims!r} is not one of {WHOLE_SKIMS}")
         self._shape = tuple(int(n) for n in skim_info.skim_data_shape)
-        num_skims, zones, zones2 = self._shape
-        if zones != zones2:
-            raise RuntimeError(
-                f"flipped skims need square skims, not {zones} x {zones2}"
-            )
-        self.zones = zones
-        names = {
-            offset: skim_info.omx_keys[key]
-            for key, offset in skim_info.block_offsets.items()
-        }
-        if sorted(names) != list(range(num_skims)):
-            raise RuntimeError("the skims' block offsets don't cover the skim cache")
-        by_period: dict[str, list[int]] = {}
-        for offset in range(
-            num_skims
-        ):  # in the cache's order, so the same skims give the same files
-            by_period.setdefault(time_period(names[offset]), []).append(offset)
-
+        self.zones = self._shape[1]
         folder = Path(folder)
-        folder.mkdir(parents=True, exist_ok=True)
-        dtype = np.dtype(skim_info.dtype_name)
-        source = None
+        build_flipped_files(skim_info, folder, open_source)
         self.files: list[FlippedFile] = []
         self.where = np.empty(
-            (num_skims, 2), dtype=np.int64
+            (self._shape[0], 2), dtype=np.int64
         )  # block offset -> (file, column)
-        for f, (period, offsets) in enumerate(sorted(by_period.items())):
-            # a fingerprint of what the file holds, so other skims get other files
-            what = [dtype.str, str(zones)] + [names[b] for b in offsets]
-            digest = hashlib.sha1("\n".join(what).encode()).hexdigest()[:12]
-            path = folder / f"{period or '_no_period'}-{digest}.npy"
-            if not path.exists():
-                if source is None:
-                    source = open_source()
-                try:
-                    _build(source, offsets, zones, dtype, path)
-                except BaseException:
-                    source.close()
-                    raise
-            self.files.append(FlippedFile(path, len(offsets), zones))
+        for f, (path, offsets) in enumerate(flipped_files(skim_info, folder)):
+            self.files.append(FlippedFile(path, len(offsets), self.zones))
             self.where[offsets, 0] = f
             self.where[offsets, 1] = np.arange(len(offsets))
-        if source is not None:
-            source.close()
         logger.info(f"flipped skims: {len(self.files)} files in {folder}")
 
+        self._folder = folder
+        self._names = skim_names(skim_info)
         self._open_source = open_source
-        self._dtype = dtype
-        self._skim_bytes = zones * zones * dtype.itemsize
-        self._whole_bytes = int(whole_skims_bytes)
-        # block offset -> the skim read whole (flat), least recently used first
+        self._dtype = np.dtype(skim_info.dtype_name)
+        self._skim_bytes = self.zones * self.zones * self._dtype.itemsize
+        self._shared = whole_skims == "shared"
+        self._whole_bytes = int(whole_skims_bytes) if whole_skims != "none" else 0
+        self._reads_whole = self._shared or self._whole_bytes >= self._skim_bytes
+        # shared: block offset -> the skim's WholeSkimFile, all kept mapped
+        self._mapped = {}
+        self._no_room = False  # shared: the drive had no room for a skim's file
+        # private: block offset -> the skim read whole (flat), least recently used first
         self._whole = OrderedDict()
         # batch fingerprint -> block offsets read whole for it, or None
         self._blocks = OrderedDict()
-        if self._whole_bytes >= self._skim_bytes:
+        if self._shared:
+            logger.info(
+                "flipped skims: lookups of full blocks of zone pairs read their skims "
+                f"whole, from files of their own in {folder / 'whole'}"
+            )
+        elif self._reads_whole:
             logger.info(
                 "flipped skims: lookups of full blocks of zone pairs read their skims "
                 f"whole, up to {self._whole_bytes // self._skim_bytes} skims "
-                f"({self._whole_bytes / 2**20:.0f} MB)"
+                f"({self._whole_bytes / 2**20:.0f} MB) in this process's memory"
             )
 
     @property
@@ -411,21 +531,54 @@ class FlippedSkims:
 
     def _read(self, offset: int, rows: np.ndarray) -> np.ndarray:
         key = fingerprint(rows)
-        if self._whole_bytes >= self._skim_bytes:
+        if self._reads_whole:
             skim = self._whole_skim(offset, rows, key)
             if skim is not None:
-                return skim[rows]
+                return np.asarray(skim[rows])
         f, j = self.where[offset]
         file = self.files[f]
         file.prefetch_once(rows, key)
         return np.asarray(file.data[rows, j])
 
+    def whole_path(self, offset: int) -> Path:
+        """The file of the skim at this block offset, read whole (``shared``)."""
+        name = self._names[offset]
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+        digest = _digest(self._dtype.str, self.zones, name)
+        return self._folder / "whole" / f"{safe}-{digest}.npy"
+
+    def _map_whole(self, offset: int) -> WholeSkimFile | None:
+        """The skim's file, mapped (written first if need be), or None if the drive has no room for it."""
+        path = self.whole_path(offset)
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if (
+                shutil.disk_usage(path.parent).free
+                < self._skim_bytes + WHOLE_SKIMS_MIN_FREE
+            ):
+                if not self._no_room:
+                    self._no_room = True
+                    logger.warning(
+                        f"flipped skims: no room on the drive for more skims read whole in "
+                        f"{path.parent} (less than {WHOLE_SKIMS_MIN_FREE / 2**30:.0f} GB would be "
+                        f"left); the others are kept in this process's memory, up to "
+                        f"{self._whole_bytes / 2**20:.0f} MB"
+                    )
+                return None
+            source = self._open_source()  # rarely: closed after
+            try:
+                _write_whole(source, offset, self.zones, self._dtype, path)
+            finally:
+                source.close()
+        file = self._mapped[offset] = WholeSkimFile(path, self.zones)
+        return file
+
     def _whole_skim(self, offset: int, rows: np.ndarray, key: tuple):
         """
         The skim read whole (flat), if these rows (fingerprint ``key``) are a
-        full block of zone pairs and it fits; else None. A batch doesn't push
-        out a skim it has read whole itself: past what fits, it reads the
-        flipped files.
+        full block of zone pairs (and, ``private``, it fits); else None.
+        ``private``: a batch doesn't push out a skim it has read whole
+        itself: past what fits, it reads the flipped files.
         """
         if key in self._blocks:
             self._blocks.move_to_end(key)
@@ -437,6 +590,12 @@ class FlippedSkims:
                 self._blocks.popitem(last=False)
         if used is None:
             return None
+        if self._shared:
+            file = self._mapped.get(offset) or self._map_whole(offset)
+            if file is not None:
+                file.prefetch_once(key)
+                return file.data
+            # no room on the drive for its file: kept in this process's memory, as private
         if offset in self._whole:
             self._whole.move_to_end(offset)
             used.add(offset)
