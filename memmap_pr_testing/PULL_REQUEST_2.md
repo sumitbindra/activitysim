@@ -4,12 +4,11 @@
 
 This builds on #PR1, which adds the `memmap_skim_access` setting. Until that is
 merged, this branch holds its commit too; this pull request's own changes
-are the last four commits: the flipped files; skims read whole for lookups
-of every zone pair (which made `compute_accessibility` fast again); for
-multiprocess runs, those skims kept in files every process shares, and the
-files built before the worker processes start; and a fix to one of the
-third commit's tests, which deleted a file it had mapped (Windows refuses
-that).
+are the last three commits: the flipped files; skims read whole for lookups
+of every zone pair (which made `compute_accessibility` fast again); and, for
+multiprocess runs, the skim files built before the worker processes start.
+(#PR5, on top of this one, lets the processes of a multiprocess run share
+the skims read whole.)
 
 ## Summary
 
@@ -50,15 +49,10 @@ memmap_skim_access: flipped
   reversed pairs), and destination sampling for every destination of its
   choosers' zones. From the flipped files, each of those values would bring
   in its zone pair's row of all the period's skims. So such a lookup reads
-  the skim whole instead, from the OMX files, and keeps it for the next
-  lookups (`memmap_whole_skims`, below).
-- **Several processes share them.** By default (`memmap_whole_skims:
-  shared`) a skim read whole is written, the first time, to a file of its
-  own beside the flipped files, and every process maps it: the operating
-  system keeps one copy for all the processes of a multiprocess run, and
-  later runs use the files as they are. `private` keeps it in each
-  process's own memory instead, up to `memmap_whole_skims_mb` (2048 MB by
-  default), and `none` reads such lookups from the flipped files.
+  the skim whole instead, from the OMX files, and keeps it in the process's
+  memory for the next lookups, up to `memmap_whole_skims_mb` (2048 MB by
+  default), the most recently used kept. `0` reads such lookups from the
+  flipped files.
 - **Built before the workers start.** A multiprocess run builds the
   `MemMapSkimFactory`'s files (the flipped files, or the skim cache file
   with `map_once` and `jit`) in the main process before the worker
@@ -166,13 +160,13 @@ whole run read 48 GB from disk instead of 4,600 GB. On full MTC limited to
 - **Building them.** Once, the first time: 105 s for full MTC's 826 skims
   (7.2 GB) from its 734 MB OMX file, where the skim cache file takes about
   60 s. SANDAG's 1,755 skims (160 GB) on a laptop's SSD: 25 minutes, where
-  the skim cache file took 34. Memory while building: about 2 GB.
-- **Disk for skims read whole** (`shared`, the default): a file for each
-  skim read whole, zones × zones × 4 bytes: 8.7 MB at full MTC's 1,475
-  zones, 98 MB at SANDAG's 4,947. A file is written only while 10 GB of the
-  drive stays free; past that, skims are kept in each process's memory, as
-  `private` keeps them. With `private`: up to `memmap_whole_skims_mb`, 2 GB
-  by default, of each process's memory.
+  the skim cache file took 34. Memory while building: about 2 GB. In a
+  multiprocess run, the main process builds them before the worker
+  processes start.
+- **Memory for skims read whole**: up to `memmap_whole_skims_mb`, 2 GB by
+  default, of each process's memory. A skim is zones × zones × 4 bytes:
+  8.7 MB at full MTC's 1,475 zones, 98 MB at SANDAG's 4,947. SANDAG's whole
+  model read 14 skims whole, 1.3 GB.
 - **Memory reported**: as with `map_once`, the pages read stay mapped, so
   memory logs and tools that show resident memory or the working set count
   them.
@@ -194,8 +188,7 @@ whole run read 48 GB from disk instead of 4,600 GB. On full MTC limited to
   `Network_LOS.build_skim_files`, called by a multiprocess run's main
   process before the worker processes start.
 - `activitysim/core/configuration/network.py`: `flipped` added to
-  `memmap_skim_access`, with its description; `memmap_whole_skims` and
-  `memmap_whole_skims_mb`.
+  `memmap_skim_access`, with its description; `memmap_whole_skims_mb`.
 - `activitysim/core/test/test_flipped_skims.py` (new): lookups of one skim,
   of a skim for each row, with positions below zero and past the end,
   against numpy's indexing of the same array; the files reused when built;
@@ -203,18 +196,14 @@ whole run read 48 GB from disk instead of 4,600 GB. On full MTC limited to
   blocks with a part block at the end) against the values the skim cache
   file would hold; which batches of zone pairs count as full blocks; skims
   read whole, kept up to the memory given, the least recently used pushed
-  out, but never one the same batch read whole (`private`); in files of
-  their own, mapped, and used as they are by a second reader (`shared`);
-  kept in memory when the drive has no room for their files; a file another
-  process has written meanwhile kept; flipped files built only when
-  missing.
+  out, but never one the same batch read whole; flipped files built only
+  when missing, the same files `FlippedSkims` builds.
 - `activitysim/core/test/test_los.py`: `test_one_zone_memmap_skims` also
   for `flipped`, from OMX and from parquet skims, against
   `NumpyArraySkimFactory`'s values; it checks the skim cache file is made
   only for the parquet skims, that the flipped files are used as they are
   once built, and that the skims it looks up for every zone pair are read
-  whole, into files of their own (`shared`) or this process's memory
-  (`private`). `test_memmap_build_skim_files`: the main process's
+  whole, into this process's memory. `test_memmap_build_skim_files`: the main process's
   `build_skim_files` builds the flipped files (or the skim cache file), and
   a worker's `load_data` then uses them as they are.
 - `docs/dev-guide/changes.md`: an entry under Upcoming Changes.
@@ -226,7 +215,7 @@ whole run read 48 GB from disk instead of 4,600 GB. On full MTC limited to
   `activitysim.core`, `activitysim.abm.models`, `activitysim.abm.test`,
   `activitysim.cli` and the tests under `test/`: all passed, after each
   commit.
-- `test_los.py`, `test_skim.py` and `test_flipped_skims.py`: 36 passed. The
+- `test_los.py`, `test_skim.py` and `test_flipped_skims.py`: 32 passed. The
   new tests fail if a lookup through the flipped files returns a wrong value.
 - Whole models with `flipped`, each compared table by table and column by
   column with the same model run with `NumpyArraySkimFactory`, with each
@@ -240,16 +229,14 @@ whole run read 48 GB from disk instead of 4,600 GB. On full MTC limited to
   | `prototype_mtc` in two processes (`configs_mp`) | all | |
   | SANDAG's example data (two zones) | 2,000 | |
 
-  With the third commit (`memmap_whole_skims: shared`, the default) the
-  skims read whole went to files of their own: ARC 711, SEMCOG 1,207, MTC in
-  two processes 751 (each process mapping the files the other had
-  written), SANDAG 236.
+  With the third commit, MTC in two processes built its flipped files in
+  the main process, before the worker processes started.
 - SANDAG's example data in two processes (`settings_mp.yaml`'s steps), with
-  the third commit: the main process built the six flipped files (24 s)
-  before the worker processes started, and the workers used them as they
-  were; every table identical to the same run before it, when each worker
-  kept its own copies of the skims read whole. (SANDAG's results in several
-  processes aren't exactly its results in one: its
+  the third commit and no files built yet: the main process built the six
+  flipped files (18 s) before the worker processes started, and the
+  workers used them as they were; every table identical to the same run
+  before the third commit. (SANDAG's
+  results in several processes aren't exactly its results in one: its
   `adjust_auto_operating_cost` scales the operating costs by an average
   each process takes over its own households.)
 - Windows 11 (Python 3.13), with the first commit: the three test files,
@@ -259,7 +246,11 @@ whole run read 48 GB from disk instead of 4,600 GB. On full MTC limited to
   with `flipped`, `map_once` and `jit`, identical (above). With the second
   commit: the three test files, 29 passed; SANDAG's example data identical
   to skims in memory; SANDAG's whole model at full scale with `flipped`,
-  1.09 h, identical to `map_once`.
+  1.09 h, identical to `map_once`. With the third commit (tested together
+  with #PR5's change, in a branch with all the pull requests): the skim
+  tests passed; SANDAG's whole model at full scale with `flipped`, in one
+  process and with 1.x's multiprocessing in three (0.98 h and 0.82 h, the
+  flipped files built already), identical to the runs before it.
 
 ## For reviewers
 
@@ -286,12 +277,10 @@ whole run read 48 GB from disk instead of 4,600 GB. On full MTC limited to
   skim cache file has to be today: neither is checked against the OMX
   files. Each file's name holds a fingerprint of the skims it
   holds, so a model with other skims builds files of its own.
-- **Several processes.** Each maps the files. If two processes build the same
-  file at once, each writes it under its own temporary name and one is kept
-  (on Windows, a file another process has mapped can't be replaced: the
-  second one is dropped). The same goes for the files of skims read whole.
-- **Skims read whole, shared.** Each is a plain `.npy` file named by the
-  skim's OMX key and a fingerprint of its key, type and zones. A process
-  keeps every one it has used mapped (mapping costs address space, not
-  memory), and asks for the file's pages once for each batch of zone pairs,
-  as for the flipped files.
+- **Several processes.** Each maps the files. A multiprocess run's main
+  process builds them first (`Network_LOS.build_skim_files`, from
+  `run_multiprocess`, beside the shared buffers it allocates for the other
+  skim factories). If two processes build the same file at once all the
+  same (two runs with one cache directory), each writes it under its own
+  temporary name and one is kept (on Windows, a file another process has
+  mapped can't be replaced: the second one is dropped).
