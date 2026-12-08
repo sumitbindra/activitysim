@@ -391,7 +391,12 @@ extended) identical and 4 to 17% faster; ActivitySim's CI suites pass. The
 description is on the branch `memmap-pr-testing`
 (`memmap_pr_testing/PULL_REQUEST_4.md`). On the Windows laptop
 (`labels_windows_check.py`): the skim tests passed, and MTC (one process
-and two), ARC and SEMCOG were identical to `main`. Not changed: sharrow's lookups
+and two), ARC and SEMCOG were identical to `main`. SANDAG at full scale on the
+laptop (10,000 households, flipped skims), merged with pull requests 1 to 3:
+identical, and the steps took 3,511 s against 3,879 s with pull request 2
+alone (9%; trip destination 400 s against 432 s, disaggregate accessibility
+2,167 s against 2,473 s), while steps without time-of-day lookups took the
+same time. Not changed: sharrow's lookups
 (`skim_dataset.py`), which do the same once per table. What is left of the
 suggestion: trip destination still spends about 13 s turning origin and
 destination zones into positions again for each skim.
