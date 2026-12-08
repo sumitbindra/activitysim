@@ -20,6 +20,39 @@ NOT_IN_SKIM_NAN = np.nan
 ROW_MAJOR_LAYOUT = True
 
 
+def map_with_dict(values, mapping: dict) -> np.ndarray:
+    """
+    Look up each of `values` in `mapping`: ``np.vectorize(mapping.get)(values)``
+    without a Python call for every element.
+
+    Each distinct value is looked up once and the results are spread back by
+    position (``pd.factorize``; a pandas categorical is factorized through its
+    codes, without being turned into Python objects first). The result is the
+    same array, with the same dtype, as ``np.vectorize`` gives: the dtype of the
+    first element's result. Empty input, missing values, values `mapping`
+    doesn't have, and input that isn't one-dimensional all go to
+    ``np.vectorize`` itself, so they behave exactly as before.
+
+    Parameters
+    ----------
+    values : array-like
+        e.g. a column of time period labels, one per row
+    mapping : dict
+        e.g. time period label to skim block offset
+
+    Returns
+    -------
+    numpy.ndarray
+    """
+    if np.ndim(values) == 1 and len(values) > 0:
+        codes, uniques = pd.factorize(values)
+        results = [mapping.get(u) for u in uniques]
+        if (codes >= 0).all() and all(r is not None for r in results):
+            dtype = np.asarray(results[codes[0]]).dtype
+            return np.asarray(results, dtype=dtype)[codes]
+    return np.vectorize(mapping.get)(values)
+
+
 class OffsetMapper(object):
     """
     Utility to map skim zone ids to ordinal offsets (e.g. numpy array indices)
@@ -411,11 +444,8 @@ class SkimDict:
         # map dim3 to block_offsets
         skim_keys_to_indexes = self.skim_dim3[key]
 
-        # skim_indexes = dim3.map(skim_keys_to_indexes).astype('int')
         try:
-            block_offsets = np.vectorize(skim_keys_to_indexes.get)(
-                dim3
-            )  # this should be faster than map
+            block_offsets = map_with_dict(dim3, skim_keys_to_indexes)
             result = self._lookup(orig, dest, block_offsets)
         except Exception as err:
             logger.error(
@@ -937,9 +967,7 @@ class DataFrameMatrix(object):
         series with one row per row_id, with the value from the column specified in col_ids
 
         """
-        # col_indexes = segments.map(self.cols_to_indexes).astype('int')
-        # this should be faster than map
-        col_indexes = np.vectorize(self.cols_to_indexes.get)(col_ids)
+        col_indexes = map_with_dict(col_ids, self.cols_to_indexes)
 
         row_indexes = self.offset_mapper.map(np.asanyarray(row_ids))
 
@@ -969,4 +997,4 @@ class DataFrameMatrix(object):
         return self.offset_mapper.map(np.asanyarray(row_ids))
 
     def get_cols(self, col_ids):
-        return np.vectorize(self.cols_to_indexes.get)(col_ids)
+        return map_with_dict(col_ids, self.cols_to_indexes)
