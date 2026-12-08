@@ -210,10 +210,12 @@ The flipped files were reused, not rebuilt.
 - Worker and patch lines in `S:/asim1_pr/full_flipped_mp3.log`:
   - `run_asim1: worker process <name>, patches: ['location_logsum_blocks']` for every worker:
     mp_setup_skims, mp_init_proto_pop, mp_disaggregate_accessibility_apportion,
-    mp_disaggregate_accessibility_0 to _2, and the later household workers.
+    mp_disaggregate_accessibility_0 to _2 and its coalesce, mp_initialize_hhs, mp_accessibility's apportion,
+    _0 to _2 and coalesce, mp_households' apportion, _0 to _2 and coalesce, and mp_summarize (19 in all).
   - `location_logsum_blocks: 1845397 rows, 20000 choosers, 8 blocks (mp_disaggregate_accessibility_0)`,
-    and the same for _1 (1,846,254 rows) and _2 (1,844,969 rows). There are more of these lines for
-    the later location models (for example `1295565 rows, 20000 choosers, 6 blocks`).
+    and the same for _1 (1,846,254 rows) and _2 (1,844,969 rows). Each of the three workers has three
+    of these lines, one for each of disaggregate accessibility's location models (for example
+    `1295565 rows, 20000 choosers, 6 blocks`).
   - In the 4-process try, the worker lines were there for _0 to _3, but no `location_logsum_blocks:`
     lines: it stopped in sampling, before the logsums.
 
