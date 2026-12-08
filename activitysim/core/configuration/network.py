@@ -306,7 +306,9 @@ class NetworkSettings(PydanticReadable, extra="forbid"):
       in parquet files still go through it). Lookups of a skim for every
       destination of a set of origins (or every origin of a set of
       destinations), as accessibility makes, read that skim whole instead
-      (``memmap_whole_skims_mb``).
+      (``memmap_whole_skims_mb``). When the OMX (or parquet) files are
+      rewritten, as a feedback loop rewrites them, the next run builds new
+      flipped files from them and deletes the earlier ones.
 
     Results are the same either way. Not used by the NumpyArraySkimFactory.
     """

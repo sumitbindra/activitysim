@@ -29,6 +29,12 @@ which isn't needed: it's built (and read) only for skims in parquet files.
 The values are copied as the skim cache file gets them, never changed, so the
 results are the same as with the skim cache file.
 
+A file's name holds a fingerprint of the skims it holds and of the files they
+come from (their paths, sizes and modification times). When those files are
+rewritten, as a feedback loop's assignment rewrites them, the next run builds
+new flipped files from them, and deletes the ones built from their earlier
+versions (on Windows, one another process has mapped is left for a later run).
+
 Some lookups read a skim for every destination of a set of origins, or every
 origin of a set of destinations: accessibility does, and so does sampling
 from every destination. In the flipped files that touches each of those zone
@@ -292,11 +298,52 @@ def _build(source, offsets: list[int], zones: int, dtype, path: Path) -> None:
     logger.info(f"built {path} ({k} skims) in {time.time() - t0:.1f} s")
 
 
+def files_version(paths) -> str:
+    """
+    A short fingerprint of these files' sizes and modification times: it
+    changes when one of them is rewritten.
+    """
+    stats = [os.stat(p) for p in paths]
+    what = [f"{p} {s.st_size} {s.st_mtime_ns}" for p, s in zip(paths, stats)]
+    return hashlib.sha1("\n".join(what).encode()).hexdigest()[:12]
+
+
+def _source_paths(skim_info, names) -> list[str]:
+    """The files (OMX or parquet) these skims are read from, sorted."""
+    manifest = getattr(skim_info, "omx_manifest", None) or {}
+    return sorted({str(Path(manifest[n]).resolve()) for n in names if n in manifest})
+
+
+def _remove_earlier_versions(path: Path) -> None:
+    """
+    Delete the flipped files that hold the same skims from the same files as
+    ``path``, built from earlier versions of those files. One that can't be
+    deleted (on Windows, while another process has it mapped) is left for a
+    later run.
+    """
+    held = path.stem.rsplit("-", 1)[0]  # "<period>-<what it holds>"
+    for old in path.parent.glob(f"{held}-*.npy"):
+        if old.name == path.name:
+            continue
+        try:
+            old.unlink()
+            logger.info(f"deleted {old}, built from earlier versions of the skim files")
+        except FileNotFoundError:
+            pass  # another process deleted it meanwhile
+        except OSError as e:
+            logger.warning(f"left {old}, built from earlier skim files: {e}")
+
+
 def flipped_files(skim_info, folder) -> list[tuple[Path, list[int]]]:
     """
     The flipped files that hold these skims, one for each time period (and
     one for skims without a period): each file's path, and the block offsets
     of its skims, in its columns' order.
+
+    A file's name is ``<period>-<what it holds>-<version>.npy``: a fingerprint
+    of its skims and the files they're read from, then one of those files'
+    sizes and modification times, so that skims rewritten in those files (a
+    feedback loop's) give a new file.
     """
     num_skims, zones, zones2 = (int(n) for n in skim_info.skim_data_shape)
     if zones != zones2:
@@ -315,10 +362,15 @@ def flipped_files(skim_info, folder) -> list[tuple[Path, list[int]]]:
     dtype = np.dtype(skim_info.dtype_name)
     files = []
     for period, offsets in sorted(by_period.items()):
-        # a fingerprint of what the file holds, so other skims get other files
-        what = [dtype.str, str(zones)] + [names[b] for b in offsets]
+        held = [names[b] for b in offsets]
+        sources = _source_paths(skim_info, held)
+        # a fingerprint of what the file holds and where from, so other skims get
+        # other files, and of those files' versions, so rewritten skims get new ones
+        what = [dtype.str, str(zones)] + held + sources
         digest = hashlib.sha1("\n".join(what).encode()).hexdigest()[:12]
-        files.append((Path(folder) / f"{period or '_no_period'}-{digest}.npy", offsets))
+        version = files_version(sources)
+        name = f"{period or '_no_period'}-{digest}-{version}.npy"
+        files.append((Path(folder) / name, offsets))
     return files
 
 
@@ -327,7 +379,8 @@ def build_flipped_files(skim_info, folder, open_source) -> int:
     Build the flipped files not built yet, reading the skims from
     ``open_source()``; returns how many were built. A multiprocess run builds
     them in the main process before the worker processes start, so that they
-    don't each build them.
+    don't each build them. Files built from earlier versions of the skim
+    files are deleted first, to make room.
     """
     Path(folder).mkdir(parents=True, exist_ok=True)
     zones = int(skim_info.skim_data_shape[1])
@@ -336,6 +389,7 @@ def build_flipped_files(skim_info, folder, open_source) -> int:
     built = 0
     try:
         for path, offsets in flipped_files(skim_info, folder):
+            _remove_earlier_versions(path)
             if not path.exists():
                 if source is None:
                     source = open_source()
