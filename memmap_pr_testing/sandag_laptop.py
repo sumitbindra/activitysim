@@ -67,6 +67,16 @@ memory-mapped skims through the operating system's file cache; 1.x's skims in
 memory would put all 160 GB in shared memory. The runs are named with the
 count (``flipped_mp4``), their step times and memory read from each worker's
 own profile, and compared with the one-process runs like the others.
+``--processes 3 4 1`` makes each run with each count, one after another, in
+one report.
+
+``--tag shared`` adds ``_shared`` to the full-scale runs' names
+(``flipped_mp3_shared``), so the earlier runs are kept, and compares each
+with the earlier run of the same name without it; the report's tables show
+the two side by side. ``--whole-skims`` sets pull
+request 2's ``memmap_whole_skims`` for the ``flipped`` runs (``shared``, its
+default: skims read whole in files every process maps; ``private``: in each
+process's memory, as before).
 
 A multiprocess run's results can't be exactly a one-process run's on SANDAG,
 whatever the skims: its ``adjust_auto_operating_cost`` step scales the
@@ -89,6 +99,7 @@ import fnmatch
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -332,10 +343,11 @@ MULTIPROCESS_STEPS = """multiprocess_steps:
 
 
 def overlay(folder: Path, cache: Path, access: str | None, explicit_chunk: int, accessibility_chunk: int,
-            processes: int = 1) -> Path:
+            processes: int = 1, whole_skims: str | None = None) -> Path:
     """Settings on top of SANDAG's (configs/common, configs/resident): the run's own, with ``access``
-    1.x's memory-mapped skims read that way (None: skims in memory, SANDAG's own), and with ``processes`` > 1
-    1.x's multiprocessing."""
+    1.x's memory-mapped skims read that way (None: skims in memory, SANDAG's own), with ``processes`` > 1
+    1.x's multiprocessing, and with ``whole_skims`` pull request 2's ``memmap_whole_skims`` (None: the
+    branch's default)."""
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
@@ -346,7 +358,8 @@ def overlay(folder: Path, cache: Path, access: str | None, explicit_chunk: int, 
         f"chunk_training_mode: explicit\ncache_dir: {cache.as_posix()}\n{multiprocess}", encoding="utf-8")
     if access:
         (folder / "network_los.yaml").write_text(
-            f"inherit_settings: True\nskim_dict_factory: MemMapSkimFactory\nmemmap_skim_access: {access}\n",
+            f"inherit_settings: True\nskim_dict_factory: MemMapSkimFactory\nmemmap_skim_access: {access}\n"
+            + (f"memmap_whole_skims: {whole_skims}\n" if whole_skims and access == "flipped" else ""),
             encoding="utf-8")
     (folder / "accessibility.yaml").write_text(
         f"inherit_settings: True\nexplicit_chunk: {accessibility_chunk}\n", encoding="utf-8")
@@ -411,12 +424,26 @@ def profile(out: Path) -> list[dict]:
 
 
 def base_run(label: str) -> str:
-    """``flipped_mp4`` -> ``flipped``: the skims a run reads."""
-    return label.split("_mp")[0]
+    """``flipped_mp4`` or ``flipped_mp4_shared`` -> ``flipped``: the skims a run reads."""
+    return next((b for b in FULL_RUNS + ["in_memory"] if label == b or label.startswith(b + "_")),
+                label.split("_mp")[0])
 
 
-def run_label(base: str, processes: int) -> str:
-    return base if processes <= 1 else f"{base}_mp{processes}"
+def processes_of(label: str) -> int:
+    """``flipped_mp4_shared`` -> 4; 1 for a run in one process."""
+    m = re.search(r"_mp(\d+)", label)
+    return int(m.group(1)) if m else 1
+
+
+def run_label(base: str, processes: int, tag: str = "") -> str:
+    """``flipped`` in 4 processes, tag ``shared`` -> ``flipped_mp4_shared``."""
+    label = base if processes <= 1 else f"{base}_mp{processes}"
+    return f"{label}_{tag}" if tag else label
+
+
+def untagged(label: str, tag: str) -> str | None:
+    """``flipped_mp4_shared`` -> ``flipped_mp4`` (the same run without the tag), or None."""
+    return label[: -len(tag) - 1] if tag and label.endswith("_" + tag) else None
 
 
 def num(r: dict, col: str) -> float | None:
@@ -471,7 +498,8 @@ def write_report(work: Path, state: dict, args, steps: list[str]) -> None:
                   f"- skims: {c['matrices']} matrices of {c['zones']:,} zones, {c['skims_gb']:.0f} GB as 1.x holds them",
                   f"- households {args.households:,}; explicit chunks: accessibility {args.accessibility_chunk} "
                   f"origins, location choices {args.explicit_chunk} choosers"
-                  + (f"; 1.x's multiprocessing, {args.processes} processes" if args.processes > 1 else ""), ""]
+                  + (f"; 1.x's multiprocessing, runs in {', '.join(map(str, args.processes))} processes"
+                     if max(args.processes) > 1 else ""), ""]
         if c.get("short"):
             lines += [f"**Not enough disk:** {c['short']}", ""]
     code = state.get("code")
@@ -501,6 +529,12 @@ def write_report(work: Path, state: dict, args, steps: list[str]) -> None:
             gone = "; deleted after its runs, for room" if s.get("deleted") else ""
             lines.append(f"- {SKIM_NAMES[kind]}: {s['secs'] / 60:.1f} min, {s.get('gb', 0):.0f} GB{files} "
                          f"(exit {s['rc']}); room for own memory, lowest, {s['lowest_room_gb']:.1f} GB{gone}")
+        whole = work / "cache" / "flipped_taz" / "whole"
+        if whole.is_dir():  # pull request 2's memmap_whole_skims: shared, written during the runs
+            files = list(whole.glob("*.npy"))
+            lines.append(f"- skims read whole, in files of their own (`memmap_whole_skims: shared`): "
+                         f"{len(files)} files, {sum(f.stat().st_size for f in files) / GB:.1f} GB, in the flipped "
+                         f"files' folder")
         lines += [""]
     runs = state.get("runs", {})
     if runs:
@@ -517,13 +551,17 @@ def write_report(work: Path, state: dict, args, steps: list[str]) -> None:
                   "| skims | result | whole run | steps done | steps' time | own memory, highest MB (step) "
                   "| working set, highest MB (step) | room, lowest GB | disk read GB |",
                   "|---|---|---|---|---|---|---|---|---|"]
+        shown = []  # this time's runs, each with its earlier twin (--tag) beside it
         for label in args.runs:
+            twin = untagged(label, args.tag)
+            shown += [label] + ([twin] if twin in runs and twin not in args.runs else [])
+        for label in shown:
             lines.append(run_row(label, runs.get(label), work / f"full_{label}", steps))
-        lines += ["", "Steps' time, seconds:", "", "| step | " + " | ".join(args.runs) + " |",
-                  "|---|" + "---|" * len(args.runs)]
-        by_run = {label: {r["step"]: num(r, "wall_s") for r in profile(work / f"full_{label}")} for label in args.runs}
+        lines += ["", "Steps' time, seconds:", "", "| step | " + " | ".join(shown) + " |",
+                  "|---|" + "---|" * len(shown)]
+        by_run = {label: {r["step"]: num(r, "wall_s") for r in profile(work / f"full_{label}")} for label in shown}
         for s in steps:
-            vals = [by_run[label].get(s) for label in args.runs]
+            vals = [by_run[label].get(s) for label in shown]
             if any(v is not None for v in vals):
                 lines.append(f"| {s} | " + " | ".join("" if v is None else f"{v:,.1f}" for v in vals) + " |")
         lines += [""]
@@ -550,8 +588,9 @@ def main(argv=None) -> int:
                    help="for 1.x's code, the skim files (about 185 GB) and the runs (default: next to --data, "
                         "asim1_pr); a local SSD")
     p.add_argument("--households", type=int, default=10000)
-    p.add_argument("--processes", type=int, default=1,
-                   help="1.x's multiprocessing with this many processes (1: one process, as before)")
+    p.add_argument("--processes", type=int, nargs="+", default=[1],
+                   help="1.x's multiprocessing with this many processes (1: one process, as before); several "
+                        "counts: each run with each")
     p.add_argument("--runs", nargs="+", default=FULL_RUNS, choices=FULL_RUNS + ["in_memory"],
                    help="the full-scale runs, in this order (in_memory needs memory for all the skims)")
     p.add_argument("--max-hours", type=float, default=8.0, help="a full-scale run is stopped after this long")
@@ -565,8 +604,14 @@ def main(argv=None) -> int:
     p.add_argument("--force", action="store_true", help="go on even if the disk check finds too little room")
     p.add_argument("--no-logsum-blocks", action="store_true",
                    help="full-scale runs without the harness's location_logsum_blocks patch (1.x as it is)")
+    p.add_argument("--tag", default="",
+                   help="added to the full-scale runs' names (flipped_mp3_shared), so earlier runs are kept; "
+                        "each is also compared with the earlier run of the same name without it")
+    p.add_argument("--whole-skims", choices=["shared", "private", "none"], default=None,
+                   help="pull request 2's memmap_whole_skims for the flipped runs (default: the branch's own)")
     args = p.parse_args(argv)
-    args.runs = [run_label(label, args.processes) for label in args.runs]  # flipped_mp4 with --processes 4
+    # flipped_mp4 with --processes 4, flipped_mp4_shared with --tag shared too
+    args.runs = [run_label(label, n, args.tag) for n in args.processes for label in args.runs]
 
     import psutil
 
@@ -668,7 +713,7 @@ def main(argv=None) -> int:
         return [HARNESS / "run_asim1.py", "--example-dir", example, "--configs", cfg, "configs/common",
                 "configs/resident", "--data", data_dir, "--ext", "extensions", "--households", households,
                 "--out", work / label, "--split-memory", *(["--patch", *patches] if patches else []),
-                *(["--spawn"] if args.processes > 1 else [])]
+                *(["--spawn"] if processes_of(label) > 1 else [])]
 
     def compare(a: Path, b: Path) -> str:
         c = subprocess.run([sys.executable, HARNESS / "compare_asim1_runs.py", a, b], cwd=REPO, env=env,
@@ -677,14 +722,14 @@ def main(argv=None) -> int:
 
     if wanted("small"):
         print("== small: SANDAG's example data, in memory and flipped", flush=True)
-        small_flipped = run_label("small_flipped", args.processes)
+        small_flipped = run_label("small_flipped", args.processes[0])
         small = {}
         small_cache = work / "small_cache"
         if small_cache.exists():
             shutil.rmtree(small_cache)
         for label, access in (("small_in_memory", None), (small_flipped, "flipped")):
             cfg = overlay(work / "overlays" / label, small_cache, access, args.explicit_chunk,
-                          args.accessibility_chunk, args.processes if access else 1)
+                          args.accessibility_chunk, processes_of(label))
             if (work / label).exists():
                 shutil.rmtree(work / label)
             small[label] = run_watched(model_cmd(label, cfg, example / "data", args.small_households),
@@ -759,7 +804,7 @@ def main(argv=None) -> int:
             print(f"== full_{label}: {args.households:,} households, up to {args.max_hours:g} h", flush=True)
             access = None if base_run(label) == "in_memory" else base_run(label)
             cfg = overlay(work / "overlays" / f"full_{label}", cache, access, args.explicit_chunk,
-                          args.accessibility_chunk, args.processes)
+                          args.accessibility_chunk, processes_of(label), args.whole_skims)
             if (work / f"full_{label}").exists():
                 shutil.rmtree(work / f"full_{label}")
             runs[label] = run_watched(model_cmd(f"full_{label}", cfg, data, args.households,
@@ -783,6 +828,11 @@ def main(argv=None) -> int:
         for label in finished[1:]:
             print(f"== compare {label} with {finished[0]}", flush=True)
             cmp[f"{label} against {finished[0]}"] = compare(work / f"full_{finished[0]}", work / f"full_{label}")
+        for label in finished:  # a tagged run against the same run without the tag
+            twin = untagged(label, args.tag)
+            if twin in finished:
+                print(f"== compare {label} with {twin}", flush=True)
+                cmp[f"{label} against {twin}"] = compare(work / f"full_{twin}", work / f"full_{label}")
         if len(finished) < 2:
             cmp["(nothing to compare)"] = f"finished: {', '.join(finished) or 'none'}"
         state["compare"] = cmp
