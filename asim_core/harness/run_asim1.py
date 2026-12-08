@@ -42,6 +42,45 @@ sys.path.insert(0, str(REPO / "asim_core" / "src"))
 
 from asim_core.profiler import Profiler  # noqa: E402
 
+# for 1.x's worker processes (multiprocess runs): the run's --patch, the folder for their profiles, --split-memory
+WORKER_PATCHES, WORKER_PROFILES, WORKER_SPLIT_MEMORY = "ASIM1_PATCHES", "ASIM1_PROFILE_DIR", "ASIM1_SPLIT_MEMORY"
+
+
+def _profile_steps(profiler: Profiler) -> None:
+    """Profile each step 1.x runs in this process (``Runner.by_name``)."""
+    from activitysim.core.workflow.runner import Runner
+
+    original_by_name = Runner.by_name
+    owner = os.getpid()
+
+    def profiled_by_name(self, model_name, **kwargs):
+        if os.getpid() != owner:  # a forked worker process: its steps aren't this process's
+            return original_by_name(self, model_name, **kwargs)
+        with profiler.step(model_name, mode="asim1"):
+            return original_by_name(self, model_name, **kwargs)
+
+    Runner.by_name = profiled_by_name
+
+
+if __name__ == "__mp_main__" and WORKER_PROFILES in os.environ:
+    # A worker process of 1.x's multiprocessing started fresh (spawn: always on Windows, --spawn elsewhere) runs this
+    # file again under this name, without main(): the run's patches, and a profile of the steps it runs
+    # (asim_core_profile.<process name>.csv), set up here.
+    import multiprocessing
+
+    from activitysim import abm  # noqa: F401  (registers the model steps)
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import asim1_patches
+
+    _patches = [name for name in os.environ.get(WORKER_PATCHES, "").split(",") if name]
+    asim1_patches.apply(_patches)
+    print(f"run_asim1: worker process {multiprocessing.current_process().name}, patches: {_patches or 'none'}",
+          file=sys.stderr, flush=True)
+    _profile_steps(Profiler(
+        live_csv=Path(os.environ[WORKER_PROFILES]) / f"asim_core_profile.{multiprocessing.current_process().name}.csv",
+        split_memory=os.environ.get(WORKER_SPLIT_MEMORY) == "1"))
+
 
 def _write_overlay(out: Path, overrides: dict) -> Path:
     """A settings overlay directory, placed first in the configs list."""
@@ -80,6 +119,9 @@ def main(argv=None) -> int:
                    help="the example's data model folder (input checks), inside the example (MTC extended: data_model)")
     p.add_argument("--split-memory", action="store_true",
                    help="also record each step's own memory and mapped-file pages apart (sampled)")
+    p.add_argument("--spawn", action="store_true",
+                   help="start 1.x's worker processes fresh, as Windows does (multiprocess runs; the default "
+                        "elsewhere forks them), so each records its own profile")
     p.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
                    help="settings.yaml values to override, e.g. use_shadow_pricing=False "
                         "cleanup_pipeline_after_run=False")
@@ -96,19 +138,20 @@ def main(argv=None) -> int:
 
     asim1_patches.apply(args.patch)
     from activitysim.cli.run import add_run_args, run
-    from activitysim.core.workflow.runner import Runner
 
     out_early = Path(args.out).resolve()
     out_early.mkdir(parents=True, exist_ok=True)
     # written step by step, so a run killed partway (e.g. out of memory) keeps its profile
     profiler = Profiler(live_csv=out_early / "asim_core_profile.csv", split_memory=args.split_memory)
-    original_by_name = Runner.by_name
+    _profile_steps(profiler)
+    # a multiprocess run's worker processes, when started fresh, set up the same (see __mp_main__ above)
+    os.environ[WORKER_PATCHES] = ",".join(args.patch)
+    os.environ[WORKER_PROFILES] = str(out_early)
+    os.environ[WORKER_SPLIT_MEMORY] = "1" if args.split_memory else ""
+    if args.spawn:
+        import multiprocessing
 
-    def profiled_by_name(self, model_name, **kwargs):
-        with profiler.step(model_name, mode="asim1"):
-            return original_by_name(self, model_name, **kwargs)
-
-    Runner.by_name = profiled_by_name
+        multiprocessing.set_start_method("spawn", force=True)
 
     example = Path(args.example_dir).resolve()
     out = Path(args.out).resolve()
@@ -166,6 +209,7 @@ def main(argv=None) -> int:
         "households_sample_size": args.households,
         "trace_hh_id": args.trace_hh_id,
         "patches": args.patch,
+        "spawn": args.spawn,
         "settings_overridden": args.set,
         "extensions": args.ext,
         "threads": _threads.describe(),

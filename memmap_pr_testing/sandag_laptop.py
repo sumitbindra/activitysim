@@ -58,6 +58,26 @@ requirements (numpy, pandas, numba, openmatrix, tables, psutil...)::
 If the branch gets a new commit after some stages ran, the script stops and
 asks for ``--again``, so every stage runs the same code.
 
+``--processes N`` runs the model with 1.x's own multiprocessing, as SANDAG's
+``settings_mp.yaml`` sets it up (its ``multiprocess_steps``: disaggregate
+accessibility split by proto households, accessibility by origin zones, the
+household steps by households), with N processes for each split step (SANDAG's
+file asks for 20, 10 and 40, for a server). The worker processes share the
+memory-mapped skims through the operating system's file cache; 1.x's skims in
+memory would put all 160 GB in shared memory. The runs are named with the
+count (``flipped_mp4``), their step times and memory read from each worker's
+own profile, and compared with the one-process runs like the others.
+
+A multiprocess run's results can't be exactly a one-process run's on SANDAG,
+whatever the skims: its ``adjust_auto_operating_cost`` step scales the
+vehicles' operating costs to a target average, which each process takes over
+its own households, so the costs differ a little (0.35% at most on the example
+data in two processes), and with them the tour mode choice logsums and a few
+choices; and a few disaggregate accessibility logsums differ in their last
+digit (1.8e-15), computed in other batches. The comparison names the tables
+and columns that differ; everything else is the same, the rows in another
+order.
+
 Plug the laptop in and keep it awake (no sleep while plugged in).
 """
 
@@ -281,15 +301,49 @@ def omx_size(example: Path, data: Path) -> tuple[float | None, int, int]:
     return n * zones * zones * 4 / GB, n, zones
 
 
-def overlay(folder: Path, cache: Path, access: str | None, explicit_chunk: int, accessibility_chunk: int) -> Path:
-    """Settings on top of SANDAG's (configs/common, configs/resident): the run's own, and with ``access``
-    1.x's memory-mapped skims read that way (None: skims in memory, SANDAG's own)."""
+# SANDAG's settings_mp.yaml's split of the model into multiprocess steps, each split step with --processes
+MULTIPROCESS_STEPS = """multiprocess_steps:
+  - name: mp_init_proto_pop
+    begin: initialize_proto_population
+  - name: mp_disaggregate_accessibility
+    begin: compute_disaggregate_accessibility
+    slice:
+      tables:
+        - proto_households
+        - proto_persons
+        - proto_tours
+  - name: mp_initialize_hhs
+    begin: initialize_landuse
+  - name: mp_accessibility
+    begin: compute_accessibility
+    slice:
+      tables:
+        - accessibility
+      exclude: True
+  - name: mp_households
+    begin: av_ownership
+    slice:
+      tables:
+        - households
+        - persons
+  - name: mp_summarize
+    begin: write_data_dictionary
+"""
+
+
+def overlay(folder: Path, cache: Path, access: str | None, explicit_chunk: int, accessibility_chunk: int,
+            processes: int = 1) -> Path:
+    """Settings on top of SANDAG's (configs/common, configs/resident): the run's own, with ``access``
+    1.x's memory-mapped skims read that way (None: skims in memory, SANDAG's own), and with ``processes`` > 1
+    1.x's multiprocessing."""
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
+    multiprocess = (f"multiprocess: True\nnum_processes: {processes}\nfail_fast: True\n{MULTIPROCESS_STEPS}"
+                    if processes > 1 else "")
     (folder / "settings.yaml").write_text(
         "inherit_settings: True\nuse_shadow_pricing: False\nmemory_profile: False\n"
-        f"chunk_training_mode: explicit\ncache_dir: {cache.as_posix()}\n", encoding="utf-8")
+        f"chunk_training_mode: explicit\ncache_dir: {cache.as_posix()}\n{multiprocess}", encoding="utf-8")
     if access:
         (folder / "network_los.yaml").write_text(
             f"inherit_settings: True\nskim_dict_factory: MemMapSkimFactory\nmemmap_skim_access: {access}\n",
@@ -327,12 +381,42 @@ print("PREPARED " + json.dumps({"secs": time.perf_counter() - t0}))
 # --- the report ---------------------------------------------------------------------------------
 
 
-def profile(out: Path) -> list[dict]:
-    f = out / "asim_core_profile.csv"
+def _read_csv(f: Path) -> list[dict]:
     if not f.exists():
         return []
     with open(f, encoding="utf-8") as fh:
         return list(csv.DictReader(fh))
+
+
+def profile(out: Path) -> list[dict]:
+    """A row for each step: its time and memory. A multiprocess run's steps ran in 1.x's worker processes, each
+    with its own profile (``asim_core_profile.<process>.csv``); a step's row then has its slowest process's time
+    and its largest process's memory."""
+    rows = _read_csv(out / "asim_core_profile.csv")
+    if rows:
+        return rows
+    by_step: dict[str, list[dict]] = {}
+    for f in sorted(out.glob("asim_core_profile.*.csv")):
+        for r in _read_csv(f):
+            by_step.setdefault(r["step"], []).append(r)
+    merged = []
+    for step, rs in by_step.items():
+        row = dict(rs[0])
+        for col in ("wall_s", "anon_peak_mb", "peak_mb"):
+            vals = [num(r, col) for r in rs if num(r, col) is not None]
+            row[col] = max(vals) if vals else ""
+        row["processes"] = len(rs)
+        merged.append(row)
+    return merged
+
+
+def base_run(label: str) -> str:
+    """``flipped_mp4`` -> ``flipped``: the skims a run reads."""
+    return label.split("_mp")[0]
+
+
+def run_label(base: str, processes: int) -> str:
+    return base if processes <= 1 else f"{base}_mp{processes}"
 
 
 def num(r: dict, col: str) -> float | None:
@@ -344,17 +428,19 @@ def steps_started(out: Path) -> list[str]:
     """The steps 1.x's log says it started, in order (a stopped run's profile may have none)."""
     log = out / "activitysim.log"
     started = []
-    if log.exists():
-        with open(log, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if "#run_model running step " in line:
-                    started.append(line.rsplit("running step ", 1)[1].strip())
+    # a multiprocess run's worker processes log to their own files (<process>-activitysim.log)
+    for path in [log] + sorted(out.glob("*-activitysim.log")):
+        if path.exists():
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if "#run_model running step " in line:
+                        started.append(line.rsplit("running step ", 1)[1].strip())
     return started
 
 
 def run_row(label: str, res: dict | None, out: Path, steps: list[str]) -> str:
     if res is None:
-        return f"| {label} | not run | | | | | | |"
+        return f"| {label} | not run | | | | | | | |"
     rows = profile(out)
     done = [r["step"] for r in rows]
     if res["rc"] == 0 and not res.get("stopped"):
@@ -370,7 +456,8 @@ def run_row(label: str, res: dict | None, out: Path, steps: list[str]) -> str:
         vals = [(num(r, col), r["step"]) for r in rows if num(r, col) is not None]
         return f"{max(vals)[0]:,.0f} ({max(vals)[1]})" if vals else ""
     read = f"{res['disk_read_gb']:,.0f}" if res.get("disk_read_gb") is not None else ""
-    return (f"| {label} | {result} | {len(done)} | {steps_s:,.0f} s ({steps_s / 3600:.1f} h) | {top('anon_peak_mb')} "
+    return (f"| {label} | {result} | {res['secs'] / 3600:.2f} h | {len(done)} | {steps_s:,.0f} s ({steps_s / 3600:.1f} h) "
+            f"| {top('anon_peak_mb')} "
             f"| {top('peak_mb')} | {res['lowest_room_gb']:.1f} | {read} |")
 
 
@@ -383,7 +470,8 @@ def write_report(work: Path, state: dict, args, steps: list[str]) -> None:
                   f"{c['needed_gb']:.0f} GB",
                   f"- skims: {c['matrices']} matrices of {c['zones']:,} zones, {c['skims_gb']:.0f} GB as 1.x holds them",
                   f"- households {args.households:,}; explicit chunks: accessibility {args.accessibility_chunk} "
-                  f"origins, location choices {args.explicit_chunk} choosers", ""]
+                  f"origins, location choices {args.explicit_chunk} choosers"
+                  + (f"; 1.x's multiprocessing, {args.processes} processes" if args.processes > 1 else ""), ""]
         if c.get("short"):
             lines += [f"**Not enough disk:** {c['short']}", ""]
     code = state.get("code")
@@ -396,14 +484,15 @@ def write_report(work: Path, state: dict, args, steps: list[str]) -> None:
     if small:
         lines += ["## Small: SANDAG's example data, 2,000 households", "",
                   "| run | exit | time | own memory, highest MB | working set, highest MB |", "|---|---|---|---|---|"]
-        for label in ("small_in_memory", "small_flipped"):
+        for label in [k for k in small if k.startswith("small_")]:
             r = small.get(label)
             if r:
                 rows = profile(work / label)
                 own = max((num(x, "anon_peak_mb") or 0 for x in rows), default=0)
                 ws = max((num(x, "peak_mb") or 0 for x in rows), default=0)
                 lines.append(f"| {label} | {r['rc']} | {r['secs']:.0f} s | {own:,.0f} | {ws:,.0f} |")
-        lines += ["", f"flipped against in memory: {small.get('compare', '(not compared)')}", ""]
+        flipped = next((k for k in small if k.startswith("small_flipped")), "small_flipped")
+        lines += ["", f"{flipped[6:]} against in memory: {small.get('compare', '(not compared)')}", ""]
     sk = {k: v for k, v in state.get("skims", {}).items() if k in SKIM_NAMES}
     if sk:
         lines += ["## Full-scale skims, built from the OMX files", ""]
@@ -419,12 +508,15 @@ def write_report(work: Path, state: dict, args, steps: list[str]) -> None:
         lines += ["## Whole model, full scale", "",
                   f"1.x's location logsums in blocks of choosers (harness patch `location_logsum_blocks`): {blocks}.",
                   "",
-                  "Own memory: the process's private bytes (Windows) or anonymous memory (Linux), the highest of any "
-                  "step. Working set: with the skim pages mapped. Room: for the processes' own memory, the lowest. "
-                  "Disk read: all drives, during the run.", "",
-                  "| skims | result | steps done | steps' time | own memory, highest MB (step) "
+                  "Whole run: from start to end, with 1.x's start-up (and, multiprocess, its worker processes' "
+                  "start-up and the tables split and joined again). Steps' time: the steps' own (multiprocess, "
+                  "each step's slowest process). Own memory: the process's private bytes (Windows) or anonymous "
+                  "memory (Linux), the highest of any step (multiprocess: of any one process). Working set: with "
+                  "the skim pages mapped. Room: for all the processes' own memory together, the lowest. Disk read: "
+                  "all drives, during the run.", "",
+                  "| skims | result | whole run | steps done | steps' time | own memory, highest MB (step) "
                   "| working set, highest MB (step) | room, lowest GB | disk read GB |",
-                  "|---|---|---|---|---|---|---|---|"]
+                  "|---|---|---|---|---|---|---|---|---|"]
         for label in args.runs:
             lines.append(run_row(label, runs.get(label), work / f"full_{label}", steps))
         lines += ["", "Steps' time, seconds:", "", "| step | " + " | ".join(args.runs) + " |",
@@ -458,6 +550,8 @@ def main(argv=None) -> int:
                    help="for 1.x's code, the skim files (about 185 GB) and the runs (default: next to --data, "
                         "asim1_pr); a local SSD")
     p.add_argument("--households", type=int, default=10000)
+    p.add_argument("--processes", type=int, default=1,
+                   help="1.x's multiprocessing with this many processes (1: one process, as before)")
     p.add_argument("--runs", nargs="+", default=FULL_RUNS, choices=FULL_RUNS + ["in_memory"],
                    help="the full-scale runs, in this order (in_memory needs memory for all the skims)")
     p.add_argument("--max-hours", type=float, default=8.0, help="a full-scale run is stopped after this long")
@@ -472,6 +566,7 @@ def main(argv=None) -> int:
     p.add_argument("--no-logsum-blocks", action="store_true",
                    help="full-scale runs without the harness's location_logsum_blocks patch (1.x as it is)")
     args = p.parse_args(argv)
+    args.runs = [run_label(label, args.processes) for label in args.runs]  # flipped_mp4 with --processes 4
 
     import psutil
 
@@ -572,7 +667,8 @@ def main(argv=None) -> int:
     def model_cmd(label, cfg, data_dir, households, patches=()):
         return [HARNESS / "run_asim1.py", "--example-dir", example, "--configs", cfg, "configs/common",
                 "configs/resident", "--data", data_dir, "--ext", "extensions", "--households", households,
-                "--out", work / label, "--split-memory", *(["--patch", *patches] if patches else [])]
+                "--out", work / label, "--split-memory", *(["--patch", *patches] if patches else []),
+                *(["--spawn"] if args.processes > 1 else [])]
 
     def compare(a: Path, b: Path) -> str:
         c = subprocess.run([sys.executable, HARNESS / "compare_asim1_runs.py", a, b], cwd=REPO, env=env,
@@ -581,13 +677,14 @@ def main(argv=None) -> int:
 
     if wanted("small"):
         print("== small: SANDAG's example data, in memory and flipped", flush=True)
+        small_flipped = run_label("small_flipped", args.processes)
         small = {}
         small_cache = work / "small_cache"
         if small_cache.exists():
             shutil.rmtree(small_cache)
-        for label, access in (("small_in_memory", None), ("small_flipped", "flipped")):
+        for label, access in (("small_in_memory", None), (small_flipped, "flipped")):
             cfg = overlay(work / "overlays" / label, small_cache, access, args.explicit_chunk,
-                          args.accessibility_chunk)
+                          args.accessibility_chunk, args.processes if access else 1)
             if (work / label).exists():
                 shutil.rmtree(work / label)
             small[label] = run_watched(model_cmd(label, cfg, example / "data", args.small_households),
@@ -595,9 +692,9 @@ def main(argv=None) -> int:
             print(f"   {label}: exit {small[label]['rc']}, {small[label]['secs']:.0f} s", flush=True)
             if interrupted([small[label]]):
                 return 130
-        small["ok"] = all(small[k]["rc"] == 0 for k in ("small_in_memory", "small_flipped"))
+        small["ok"] = all(small[k]["rc"] == 0 for k in ("small_in_memory", small_flipped))
         if small["ok"]:
-            small["compare"] = compare(work / "small_in_memory", work / "small_flipped")
+            small["compare"] = compare(work / "small_in_memory", work / small_flipped)
         else:
             small["compare"] = "not compared (a run failed)"
         state["small"] = small
@@ -642,25 +739,27 @@ def main(argv=None) -> int:
         runs = state.setdefault("runs", {})
         blocks = not args.no_logsum_blocks
         pending = []
-        for label in args.runs:
+        for label in args.runs:  # (named with the process count, from main's start)
             done = runs.get(label)
             if done and not args.again and not interrupted([done]) and done.get("logsum_blocks") == blocks:
                 print(f"== full_{label}: done before, kept", flush=True)
             else:
                 pending.append(label)
         # the runs whose skim files are on disk first, so they aren't built again
-        pending.sort(key=lambda label: label != "in_memory" and not skims_path(SKIM_FILES[label]).exists())
+        pending.sort(key=lambda label: base_run(label) != "in_memory"
+                     and not skims_path(SKIM_FILES[base_run(label)]).exists())
         for label in pending:
-            if label != "in_memory":
-                built = prepare(SKIM_FILES[label])
+            if base_run(label) != "in_memory":
+                built = prepare(SKIM_FILES[base_run(label)])
                 if interrupted([built]):
                     return 130
                 if not built["ok"]:
                     print(built["tail"])
                     return 5
             print(f"== full_{label}: {args.households:,} households, up to {args.max_hours:g} h", flush=True)
-            cfg = overlay(work / "overlays" / f"full_{label}", cache, None if label == "in_memory" else label,
-                          args.explicit_chunk, args.accessibility_chunk)
+            access = None if base_run(label) == "in_memory" else base_run(label)
+            cfg = overlay(work / "overlays" / f"full_{label}", cache, access, args.explicit_chunk,
+                          args.accessibility_chunk, args.processes)
             if (work / f"full_{label}").exists():
                 shutil.rmtree(work / f"full_{label}")
             runs[label] = run_watched(model_cmd(f"full_{label}", cfg, data, args.households,
@@ -675,7 +774,9 @@ def main(argv=None) -> int:
                 return 130
 
     if "compare" in args.stages:
-        finished = [label for label in ["in_memory", "map_once", "jit", "flipped"]
+        order = ["in_memory", "map_once", "jit", "flipped"]
+        order += sorted(label for label in state.get("runs", {}) if label not in order)
+        finished = [label for label in order
                     if state.get("runs", {}).get(label, {}).get("rc") == 0
                     and not state["runs"][label].get("stopped")]
         cmp = {}
