@@ -17,6 +17,15 @@ All four start from this fork's `main` at `e945c4c`, ActivitySim's `main` as of
 4 December 2026. The commits are yours (your GitHub no-reply address), with
 the commit messages the pull requests need.
 
+`all-prs-combined` (`4e7736dd`) is only for testing, not a pull request:
+`memmap-flipped` (pull requests 1 and 2) with `logsum-dedupe` and
+`skim-label-lookups` merged in, to measure all four together. On it, as for
+each branch: `black --check`, and `activitysim.core` (300 passed, 9 expected
+failures), `activitysim.abm.models` (105), `activitysim.abm.test` (78),
+`activitysim.cli` (25) and the four tests under `test/` (8) all passed; ARC,
+SEMCOG and MTC (two processes) with `flipped` were identical to `main` with
+skims in memory. Its SANDAG full-scale run is in `results/README.md`.
+
 | File | What it is |
 |---|---|
 | `PULL_REQUEST_1.md` to `PULL_REQUEST_4.md` | each pull request's title and description, to paste on GitHub |
