@@ -315,6 +315,48 @@ committed, in a work folder; your checkout isn't changed.
 
 Paste the reports back to Claude to fill in the pull requests' lines.
 
+## A model's own runs: `model_ab.py`
+
+For a model that runs today on a version of ActivitySim with the pull
+requests' base in its history (one zone system, one process or several): its
+own run with sharrow off, against the same run on all five pull requests, on
+the model's computer, in the model's own Python environment. The test build
+is `test-five-prs`: the version the model pins (`49c86c0`: ActivitySim's
+`main` and the memory-miser branch) with the five `pr-` branches merged,
+nothing else; only `docs/dev-guide/changes.md` needed a hand (both sides
+kept). On it, 9 December, with ActivitySim's CI environment: `black --check`
+and `activitysim.core` (373 passed, 9 expected failures),
+`activitysim.abm.models` (105), `activitysim.abm.test` (154),
+`activitysim.cli` (25) and the four tests under `test/` passed; the
+park-and-ride models' tests (20) passed with skims in memory and with each
+of `map_once`, `flipped` and `flipped` with `memmap_whole_skims: shared`;
+and `prototype_mtc` set up as such a model (one process, shadow pricing,
+1.x's explicit chunks, sharrow off) gave the same tables on the pinned
+version and on the test build, with skims in memory and with `flipped` and
+`shared`.
+
+```
+<model python> memmap_pr_testing/model_ab.py --model <the model's ActivitySim folder, prepared>
+    --configs <its configs folders, first wins> --ext extensions --work <folder on a local SSD>
+```
+
+Two runs, one after another, both with sharrow off: `in_memory` (the pinned
+version, skims in memory) and `flipped` (the test build, `MemMapSkimFactory`
+with `flipped` and `memmap_whole_skims: shared`). `--runs as_today in_memory
+flipped` adds the model's run as configured (sharrow as set) first, for
+reference, after compiling sharrow's code on 20,000 households. Before them
+a quick check on `--small-households` (5,000): does the model run with
+sharrow off, and do the two match. Each run's step times, the system's
+commit charge (growth at its highest), its processes' private bytes and
+working set, the lowest available memory, the page file and the disk read
+and written; the flipped files' build timed on its own (a feedback loop
+builds them once per iteration); the OMX files' modification time moved on
+and the files built again; `flipped` compared with `in_memory` (must match)
+and, if run, `as_today` with `in_memory`. The model's folders are copied
+into the work folder first and the versions written out there (`git
+archive`): the model, its environment and your checkout aren't changed. Its
+report: `report.md` in the work folder.
+
 ## Pull request 3: tour scheduling logsums shared across durations
 
 Branch `logsum-dedupe`, one commit on this fork's `main` at `e945c4c`, yours
