@@ -59,7 +59,9 @@ or the skim cache file). Its values are the ones the flipped files hold.
   keeps one copy of its pages for all the processes of a multiprocess run,
   and later runs use the file as it is. A file is written only if the drive
   keeps ``WHOLE_SKIMS_MIN_FREE`` free; past that, a skim is kept as
-  ``private`` keeps it.
+  ``private`` keeps it. Processes that need the same skim at the same time
+  may each write it; the first file put in place is the one they all map
+  (on Windows, never replaced, as the flipped files aren't).
 """
 
 from __future__ import annotations
@@ -409,8 +411,7 @@ def _write_whole(source, offset: int, zones: int, dtype, path: Path) -> None:
         del skim
         _publish(tmp, path)
     except BaseException:
-        if tmp.exists():
-            tmp.unlink()
+        _discard(tmp)
         raise
     logger.info(f"wrote {path} in {time.time() - t0:.1f} s")
 

@@ -211,6 +211,38 @@ def test_shared_whole_skims(tmp_path, monkeypatch):
     assert sorted(whole.iterdir()) == sorted(flipped.whole_path(b) for b in range(5))
 
 
+def test_shared_whole_skim_written_meanwhile(tmp_path, monkeypatch):
+    # worker processes that need the same skim at once each write its file. On
+    # Windows the one another process put in place first is kept and mapped,
+    # never replaced (a process opening it then would be refused)
+    def windows_rename(src, dst):  # Windows' os.rename never replaces
+        if os.path.exists(dst):
+            raise FileExistsError(dst)
+        os.replace(src, dst)
+
+    monkeypatch.setattr(flipped_skims, "WHOLE_SKIMS_MIN_FREE", 0)
+    monkeypatch.setattr(flipped_skims, "_WINDOWS", True)
+    monkeypatch.setattr(flipped_skims.os, "rename", windows_rename)
+    cache, skim_info, flipped, calls = _skims(tmp_path, whole_skims="shared")
+    publish, theirs = flipped_skims._publish, {}
+
+    def another_process_first(tmp, path):
+        # another process's file of the skim put in place just before this one's
+        other = path.with_name(f".{path.stem}-other.building.npy")
+        np.save(other, np.load(tmp))
+        publish(other, path)
+        theirs[path] = os.stat(path).st_ino
+        publish(tmp, path)
+
+    monkeypatch.setattr(flipped_skims, "_publish", another_process_first)
+    zones = 7
+    o, d = np.repeat([2, 5], zones), np.tile(np.arange(zones), 2)
+    npt.assert_array_equal(flipped[3, o, d], cache[3, o, d])
+    path = flipped.whole_path(3)
+    assert list(theirs) == [path] and os.stat(path).st_ino == theirs[path]
+    assert [p.name for p in path.parent.iterdir()] == [path.name]  # none left
+
+
 def test_shared_whole_skims_no_room(tmp_path, monkeypatch):
     # past the room the drive has for skims' files, they're kept in memory, as private
     monkeypatch.setattr(flipped_skims, "WHOLE_SKIMS_MIN_FREE", 1 << 62)
