@@ -1441,6 +1441,26 @@ accessibility's own tables (14 GB in one process), not skims. Sharing
 would matter with many processes (SANDAG's settings ask for 10
 accessibility processes), which the laptop can't run.
 
+Many processes is also where `shared` first failed. On TransLink's model
+(ORCA, 16 processes, Windows, sharrow off, all five pull requests), the
+run stopped after 20 minutes in `mandatory_tour_scheduling`: four workers
+raised `PermissionError: [Errno 13] Permission denied` opening a skim's
+file in the `whole` folder. The workers go through a step at about the
+same pace, so each skim's file was written by 6 or 7 of them at once, and
+each put its copy in place with `os.replace`. On Windows that succeeds
+while no process has the file mapped yet, and a process opening the file
+while it's being replaced is refused. Every worker that failed had just
+written the file itself. The SANDAG laptop runs, in 3 processes on
+accessibility's 14 skims, never hit it. Pull request 5's third commit puts
+a file in place on Windows only if none is there (`os.rename`), tries a
+refused open or rename again for up to 30 seconds (a new file can also be
+held by an antivirus scanner), and leaves a temporary file that can't be
+deleted instead of stopping. `windows_race_check.py` on `memmap-pr-testing`
+makes 16 processes race over 100 skims' files the same way, in about a
+minute: here (Linux, where opens aren't refused) 5 or 6 processes wrote
+each file, with no errors before or after the fix. MTC's example in two
+processes with `shared`: identical to skims in memory.
+
 The pull requests' descriptions and the laptop's reports are on the
 branch `memmap-pr-testing`. The prototype and the probes that measured
 it (`probes/skim_layout/asim1/`) were removed once the change had
