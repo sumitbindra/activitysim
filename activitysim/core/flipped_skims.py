@@ -52,7 +52,11 @@ or the skim cache file). Its values are the ones the flipped files hold.
   keeps one copy of its pages for all the processes of a multiprocess run,
   and later runs use the file as it is. A file is written only if the drive
   keeps ``WHOLE_SKIMS_MIN_FREE`` free; past that, a skim is kept as
-  ``private`` keeps it.
+  ``private`` keeps it. Processes that need the same skim at the same
+  time may each write it; the first file put in place is the one they all
+  map. On Windows a file in place is never replaced, and opening one is tried
+  again for a while if it's refused (another process can hold a file for a
+  moment as it's renamed, and so can an antivirus scanner reading a new file).
 """
 
 from __future__ import annotations
@@ -86,6 +90,9 @@ WHOLE_SKIMS = ("private", "shared")  # memmap_whole_skims
 WHOLE_SKIMS_MIN_FREE = (
     10 << 30
 )  # shared: disk left free on the drive after writing a skim's file
+_WINDOWS = sys.platform == "win32"
+# Windows: how long a refused open or rename of a skim file is tried again
+RETRY_SECONDS = 30
 
 
 def time_period(omx_key: str) -> str:
@@ -171,6 +178,42 @@ def _windows_prefetcher():
 _WINDOWS_PREFETCH = _windows_prefetcher()
 
 
+def _retried(action, *args, **kwargs):
+    """
+    ``action(*args, **kwargs)``. On Windows, tried again while it's refused
+    (PermissionError), for up to ``RETRY_SECONDS``: another process can hold
+    a file for a moment (one renaming a file into place, or an antivirus
+    scanner reading a new file), and opening or renaming it is refused then.
+    """
+    waited, pause, tries = 0.0, 0.05, 1
+    while True:
+        try:
+            result = action(*args, **kwargs)
+        except PermissionError:
+            if not _WINDOWS or waited >= RETRY_SECONDS:
+                raise
+            time.sleep(pause)
+            waited += pause
+            pause = min(2 * pause, 1.0)
+            tries += 1
+            continue
+        if tries > 1:
+            logger.info(
+                f"{getattr(action, '__name__', action)} {args[0]}: done at try {tries}"
+            )
+        return result
+
+
+def _discard(tmp: Path) -> None:
+    """Delete a temporary file, if it's there; one that can't be deleted is left, with a warning."""
+    try:
+        tmp.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        logger.warning(f"left {tmp}: {e}")
+
+
 class MappedFile:
     """
     An ``.npy`` file mapped once, whose pages can be asked of the operating
@@ -178,7 +221,7 @@ class MappedFile:
     """
 
     def __init__(self, path: Path, shape: tuple):
-        raw = np.load(path, mmap_mode="r")
+        raw = _retried(np.load, path, mmap_mode="r")
         if raw.shape != shape:
             raise RuntimeError(f"{path} has shape {raw.shape}, not {shape}")
         self._mmap = getattr(raw, "_mmap", None)
@@ -304,13 +347,23 @@ class CacheRows:
 
 
 def _publish(tmp: Path, path: Path) -> None:
-    """Give a file written under a temporary name its own name, unless another process has meanwhile."""
+    """
+    Give a file written under a temporary name its own name, unless another
+    process has meanwhile (worker processes that need the same skim at once
+    each write it). On Windows a file in place is never replaced: replacing it
+    holds it for a moment, and another process opening it then is refused.
+    """
     try:
-        os.replace(tmp, path)
+        if _WINDOWS:
+            _retried(os.rename, tmp, path)  # FileExistsError if path is there
+        else:
+            os.replace(
+                tmp, path
+            )  # processes that have the file open keep the one they opened
     except OSError:
         if not path.exists():
             raise
-        tmp.unlink()  # another process wrote it meanwhile (and has it mapped)
+        _discard(tmp)  # another process wrote it meanwhile
 
 
 def _build(source, offsets: list[int], zones: int, dtype, path: Path) -> None:
@@ -336,8 +389,7 @@ def _build(source, offsets: list[int], zones: int, dtype, path: Path) -> None:
         del out
         _publish(tmp, path)
     except BaseException:
-        if tmp.exists():
-            tmp.unlink()
+        _discard(tmp)
         raise
     logger.info(f"built {path} ({k} skims) in {time.time() - t0:.1f} s")
 
@@ -355,8 +407,7 @@ def _write_whole(source, offset: int, zones: int, dtype, path: Path) -> None:
         del skim
         _publish(tmp, path)
     except BaseException:
-        if tmp.exists():
-            tmp.unlink()
+        _discard(tmp)
         raise
     logger.info(f"wrote {path} in {time.time() - t0:.1f} s")
 
