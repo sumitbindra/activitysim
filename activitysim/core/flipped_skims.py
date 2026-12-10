@@ -35,6 +35,13 @@ rewritten, as a feedback loop's assignment rewrites them, the next run builds
 new flipped files from them, and deletes the ones built from their earlier
 versions (on Windows, one another process has mapped is left for a later run).
 
+A file is written under a temporary name, then given its name; if another
+process has built the same file meanwhile (another run using the same cache
+folder), that one is kept. On Windows a file in place is never replaced, and
+opening one is tried again for a while if it's refused: another process can
+hold a file for a moment as it's renamed, and so can an antivirus scanner
+reading a new file.
+
 Some lookups read a skim for every destination of a set of origins, or every
 origin of a set of destinations: accessibility does, and so does sampling
 from every destination. In the flipped files that touches each of those zone
@@ -71,6 +78,9 @@ PREFETCH_CHUNK = 1 << 14  # page ranges per PrefetchVirtualMemory call
 # (its origins x its destinations), and are at least one zone's worth
 FULL_BLOCK = 0.5
 MADV_WILLNEED = getattr(mmap, "MADV_WILLNEED", None)
+_WINDOWS = sys.platform == "win32"
+# Windows: how long a refused open or rename of a skim file is tried again
+RETRY_SECONDS = 30
 
 
 def time_period(omx_key: str) -> str:
@@ -156,6 +166,42 @@ def _windows_prefetcher():
 _WINDOWS_PREFETCH = _windows_prefetcher()
 
 
+def _retried(action, *args, **kwargs):
+    """
+    ``action(*args, **kwargs)``. On Windows, tried again while it's refused
+    (PermissionError), for up to ``RETRY_SECONDS``: another process can hold
+    a file for a moment (one renaming a file into place, or an antivirus
+    scanner reading a new file), and opening or renaming it is refused then.
+    """
+    waited, pause, tries = 0.0, 0.05, 1
+    while True:
+        try:
+            result = action(*args, **kwargs)
+        except PermissionError:
+            if not _WINDOWS or waited >= RETRY_SECONDS:
+                raise
+            time.sleep(pause)
+            waited += pause
+            pause = min(2 * pause, 1.0)
+            tries += 1
+            continue
+        if tries > 1:
+            logger.info(
+                f"{getattr(action, '__name__', action)} {args[0]}: done at try {tries}"
+            )
+        return result
+
+
+def _discard(tmp: Path) -> None:
+    """Delete a temporary file, if it's there; one that can't be deleted is left, with a warning."""
+    try:
+        tmp.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        logger.warning(f"left {tmp}: {e}")
+
+
 class FlippedFile:
     """
     One flipped file, mapped once: a row for each zone pair
@@ -163,7 +209,7 @@ class FlippedFile:
     """
 
     def __init__(self, path: Path, num_skims: int, zones: int):
-        raw = np.load(path, mmap_mode="r")
+        raw = _retried(np.load, path, mmap_mode="r")
         if raw.shape != (zones, zones, num_skims):
             raise RuntimeError(
                 f"{path} has shape {raw.shape}, not {(zones, zones, num_skims)}"
@@ -264,6 +310,25 @@ class CacheRows:
         self._cache = None
 
 
+def _publish(tmp: Path, path: Path) -> None:
+    """
+    Give a file written under a temporary name its own name, unless another
+    process has meanwhile. On Windows a file in place is never replaced:
+    replacing it holds it for a moment, and another process opening it then is
+    refused.
+    """
+    try:
+        if _WINDOWS:
+            _retried(os.rename, tmp, path)  # FileExistsError if path is there
+        else:
+            # processes that have the file open keep the one they opened
+            os.replace(tmp, path)
+    except OSError:
+        if not path.exists():
+            raise
+        _discard(tmp)  # another process wrote it meanwhile
+
+
 def _build(source, offsets: list[int], zones: int, dtype, path: Path) -> None:
     """Write the skims at these block offsets as one flipped file, reading them from ``source``."""
     k = len(offsets)
@@ -285,15 +350,9 @@ def _build(source, offsets: list[int], zones: int, dtype, path: Path) -> None:
             out[o0:o1] = buf[: o1 - o0]
         out.flush()
         del out
-        try:
-            os.replace(tmp, path)
-        except OSError:
-            if not path.exists():
-                raise
-            tmp.unlink()  # another process built it meanwhile (and has it mapped)
+        _publish(tmp, path)
     except BaseException:
-        if tmp.exists():
-            tmp.unlink()
+        _discard(tmp)
         raise
     logger.info(f"built {path} ({k} skims) in {time.time() - t0:.1f} s")
 
