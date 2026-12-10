@@ -307,6 +307,82 @@ def test_publish_when_another_process_wrote_it(tmp_path, monkeypatch):
         flipped_skims._publish(tmp, path)
 
 
+def test_publish_on_windows_keeps_the_file_in_place(tmp_path, monkeypatch):
+    # worker processes that need the same skim at once each write it: on
+    # Windows the first file put in place stays (replacing it would hold it
+    # for a moment, and another process opening it then would be refused)
+    def windows_rename(src, dst):  # Windows' os.rename never replaces
+        if os.path.exists(dst):
+            raise FileExistsError(dst)
+        os.replace(src, dst)
+
+    monkeypatch.setattr(flipped_skims, "_WINDOWS", True)
+    monkeypatch.setattr(flipped_skims.os, "rename", windows_rename)
+    path = tmp_path / "x.npy"
+    first, second = tmp_path / ".x-1.building.npy", tmp_path / ".x-2.building.npy"
+    np.save(first, np.arange(3))
+    np.save(second, np.arange(3) + 10)
+    flipped_skims._publish(first, path)
+    flipped_skims._publish(second, path)
+    assert not first.exists() and not second.exists()
+    npt.assert_array_equal(np.load(path), np.arange(3))
+
+
+def test_open_retried_on_windows(tmp_path, monkeypatch):
+    # on Windows, opening a file another process holds for a moment is refused
+    path = tmp_path / "x.npy"
+    np.save(path, np.zeros((4, 4), dtype=np.float32))
+    load, refusals, sleeps = np.load, [2], []
+
+    def refused_twice(*args, **kwargs):
+        if refusals[0]:
+            refusals[0] -= 1
+            raise PermissionError(13, "Permission denied", str(path))
+        return load(*args, **kwargs)
+
+    monkeypatch.setattr(flipped_skims.np, "load", refused_twice)
+    monkeypatch.setattr(flipped_skims.time, "sleep", sleeps.append)
+    monkeypatch.setattr(flipped_skims, "_WINDOWS", True)
+    skim = flipped_skims.WholeSkimFile(path, 4)
+    assert len(sleeps) == 2 and skim.data.shape == (16,)
+    del skim
+    gc.collect()  # unmapped, for Windows to delete tmp_path
+
+    # refused for longer than RETRY_SECONDS: the error is raised
+    refusals[0] = 1000
+    with pytest.raises(PermissionError):
+        flipped_skims.WholeSkimFile(path, 4)
+    assert sum(sleeps) >= flipped_skims.RETRY_SECONDS
+
+    # elsewhere a refusal isn't a moment's: raised at once
+    monkeypatch.setattr(flipped_skims, "_WINDOWS", False)
+    refusals[0], sleeps[:] = 1, []
+    with pytest.raises(PermissionError):
+        flipped_skims.WholeSkimFile(path, 4)
+    assert sleeps == []
+
+
+def test_temporary_file_left_if_it_cant_be_deleted(tmp_path, monkeypatch, caplog):
+    # another process wrote the file meanwhile, and this one's temporary file
+    # can't be deleted (an antivirus scanner has it open): left, with a warning
+    path = tmp_path / "x.npy"
+    tmp = tmp_path / ".x-1.building.npy"
+    np.save(path, np.arange(3))
+    np.save(tmp, np.arange(3))
+
+    def refused(src, dst):
+        raise FileExistsError(dst)
+
+    def held(self, missing_ok=False):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(flipped_skims.os, "replace", refused)
+    monkeypatch.setattr(type(tmp), "unlink", held)
+    with caplog.at_level(logging.WARNING, logger=flipped_skims.logger.name):
+        flipped_skims._publish(tmp, path)
+    assert [r.message.split(":")[0] for r in caplog.records] == [f"left {tmp}"]
+
+
 def test_build_flipped_files(tmp_path):
     cache, skim_info, flipped, calls = _skims(tmp_path)
     # a folder of its own: the files in tmp_path / "flipped" are mapped by
