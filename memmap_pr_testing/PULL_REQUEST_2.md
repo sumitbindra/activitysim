@@ -6,11 +6,12 @@
 
 This builds on #PR1, which adds the `memmap_skim_access` setting. Until that is
 merged, this branch holds its commit too; this pull request's own changes
-are the last four commits: the flipped files; skims read whole for lookups
+are the last five commits: the flipped files; skims read whole for lookups
 of every zone pair (which made `compute_accessibility` fast again); for
 multiprocess runs, the skim files built before the worker processes start;
-and the flipped files built again when the skims' files are rewritten, as a
-feedback loop rewrites them.
+the flipped files built again when the skims' files are rewritten, as a
+feedback loop rewrites them; and, on Windows, a skim file in place never
+replaced by another process's copy.
 (#PR5, on top of this one, lets the processes of a multiprocess run share
 the skims read whole.)
 
@@ -270,7 +271,12 @@ from.
   read-ahead, and the skims read whole for lookups of every zone pair. A
   file's name holds a fingerprint of the skims it holds and of the files
   they're read from (paths, sizes, modification times); the files built
-  from those files' earlier versions are deleted.
+  from those files' earlier versions are deleted. A file is written under a
+  temporary name, then given its name; on Windows (`os.rename`, not
+  `os.replace`) a file already in place is never replaced, and opening or
+  renaming a file that's refused for a moment (`PermissionError`) is tried
+  again, for up to 30 seconds. A temporary file that can't be deleted is
+  left, with a warning, instead of stopping the run.
 - `activitysim/core/skim_dict_factory.py`: `get_skim_data` returns the
   flipped skims when `memmap_skim_access: flipped`. The OMX files are opened
   only if a flipped file has to be built; the skim cache file is built and
@@ -296,7 +302,11 @@ from.
   when missing, the same files `FlippedSkims` builds; files built from an
   earlier version of the same skim files deleted, another model's files in
   the same folder kept, and one another process deleted meanwhile passed
-  over without a warning.
+  over without a warning; a file another process built meanwhile kept,
+  however giving a file its name is refused; on Windows, the first file put
+  in place kept when a second process gives its file the same name, a
+  refused open tried again (and raised after 30 seconds, or at once
+  elsewhere), and a temporary file that can't be deleted left.
 - `activitysim/core/test/test_los.py`: `test_one_zone_memmap_skims` also
   for `flipped`, from OMX and from parquet skims, against
   `NumpyArraySkimFactory`'s values; it checks the skim cache file is made
@@ -318,12 +328,15 @@ from.
   `activitysim.core`, `activitysim.abm.models`, `activitysim.abm.test`,
   `activitysim.cli` and the tests under `test/`: all passed, after each
   commit.
-- `test_los.py`, `test_skim.py` and `test_flipped_skims.py`: 35 passed. The
+- `test_los.py`, `test_skim.py` and `test_flipped_skims.py`: 40 passed. The
   new tests fail if a lookup through the flipped files returns a wrong value,
   and, without the fourth commit, if rewritten skim files leave the flipped
   files as they were. The three files also passed with a pytest plugin of
   our test harness that makes deleting or replacing a file another process
-  has mapped fail, as on Windows.
+  has mapped fail, as on Windows, and, after the fifth commit, with one that
+  takes the code's Windows branch and makes `os.rename` refuse a name that's
+  taken, as on Windows. On Windows 11, `test_flipped_skims.py` with the fifth
+  commit's code (and #PR5's) passed.
 - Whole models with `flipped`, each compared table by table and column by
   column with the same model run with `NumpyArraySkimFactory`, with each
   commit. All identical:
@@ -410,5 +423,15 @@ from.
   `run_multiprocess`, beside the shared buffers it allocates for the other
   skim factories). If two processes build the same file at once all the
   same (two runs with one cache directory), each writes it under its own
-  temporary name and one is kept (on Windows, a file another process has
-  mapped can't be replaced: the second one is dropped).
+  temporary name, and the first one put in place is kept. On Windows the
+  others are never put in place over it: `os.replace` would succeed while no
+  process has the file mapped yet, and while it replaces the file, a process
+  opening it is refused (`PermissionError: [Errno 13] Permission denied`).
+  #PR5's files of skims read whole, which a multiprocess run's workers often
+  write at once, stopped a 16-process run of TransLink's model that way. The
+  fifth commit adds this safeguard, and #PR5 writes and opens its files with
+  the same code. Opening is also
+  tried again if refused, for up to 30 seconds, since a new file can be held
+  for a moment as it's renamed, or by an antivirus scanner reading it. On
+  Linux and macOS, `os.replace` is kept: a process that has the file open
+  keeps the one it opened.
