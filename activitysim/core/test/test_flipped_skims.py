@@ -288,17 +288,22 @@ def test_shared_whole_skims_when_skims_change(tmp_path, monkeypatch):
     assert len(flipped_names2) == len(flipped_names) == 3
 
 
-def test_publish_when_another_process_wrote_it(tmp_path, monkeypatch):
-    # two processes writing the same file: the second finds it there
+@pytest.mark.parametrize("windows", [False, True])
+def test_publish_when_another_process_wrote_it(tmp_path, monkeypatch, windows):
+    # two processes writing the same file: the second finds it there. Giving a
+    # file its name refused (on Windows, os.rename, tried again first; elsewhere
+    # os.replace) is an error only if the file isn't there.
     path = tmp_path / "x.npy"
     np.save(path, np.arange(3))
     tmp = tmp_path / ".x-1.building.npy"
     np.save(tmp, np.arange(3))
 
-    def refused(src, dst):  # as Windows refuses to replace a file mapped elsewhere
+    def refused(src, dst):  # as a file another process holds is refused
         raise PermissionError(dst)
 
-    monkeypatch.setattr(flipped_skims.os, "replace", refused)
+    monkeypatch.setattr(flipped_skims, "_WINDOWS", windows)
+    monkeypatch.setattr(flipped_skims.os, "rename" if windows else "replace", refused)
+    monkeypatch.setattr(flipped_skims.time, "sleep", lambda seconds: None)
     flipped_skims._publish(tmp, path)
     assert not tmp.exists() and path.exists()
     path.unlink()
@@ -376,11 +381,14 @@ def test_temporary_file_left_if_it_cant_be_deleted(tmp_path, monkeypatch, caplog
     def held(self, missing_ok=False):
         raise PermissionError(13, "Permission denied", str(self))
 
+    monkeypatch.setattr(flipped_skims, "_WINDOWS", False)  # either way
     monkeypatch.setattr(flipped_skims.os, "replace", refused)
     monkeypatch.setattr(type(tmp), "unlink", held)
     with caplog.at_level(logging.WARNING, logger=flipped_skims.logger.name):
         flipped_skims._publish(tmp, path)
-    assert [r.message.split(":")[0] for r in caplog.records] == [f"left {tmp}"]
+    # (a Windows path holds a colon: C:\...)
+    assert len(caplog.records) == 1
+    assert caplog.records[0].getMessage().startswith(f"left {tmp}: ")
 
 
 def test_build_flipped_files(tmp_path):
