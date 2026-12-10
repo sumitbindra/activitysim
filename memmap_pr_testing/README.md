@@ -58,13 +58,18 @@ Checked with:
 - the CI suites above, on both branches (`pr-memmap-flipped` at `1b42ffd`,
   `pr-memmap-shared-whole-skims` at `59c2d1a`): all passed, `activitysim.core`
   291 and 296 with their 9 expected failures, the others as above;
-- the CI suites again on `pr-memmap-shared-whole-skims` with the fix for
-  workers writing the same skim's file at once on Windows (`ab419b9`, not
-  pushed to that branch until it's confirmed on Windows; it's in
-  `test-five-prs`): all passed, `activitysim.core` 299 with its 9 expected
-  failures; its skim tests 14 passed, and the 3 new ones fail without the
-  fix; `prototype_mtc` in two processes with `shared` identical to skims in
-  memory;
+- the fix for processes writing the same skim's file at once on Windows,
+  first tested in `test-five-prs`, then put on the pull requests' branches:
+  `pr-memmap-flipped`'s fifth commit (`2660c0a`), merged into
+  `pr-memmap-shared-whole-skims`, which uses it for its own files in a
+  commit of its own (`edb24d3`). The CI suites again on both: all passed,
+  `activitysim.core` 296 and 301 with their 9 expected failures, the others
+  as above; the skim tests 40 and 45 passed, also with a plugin that takes
+  the code's Windows branch, and the new tests fail without the fix. On
+  Windows, with the same code in `test-five-prs`: `test_flipped_skims.py` 15
+  passed, and `windows_race_check.py` had 13 of 1,600 opens refused before
+  the fix and none after. `prototype_mtc` in two processes with `shared`:
+  identical to skims in memory;
 - `prototype_mtc` in two processes (`configs_mp`) with `flipped`, with
   `private` and with `shared`, run three times from one cache folder:
   as it is; after the OMX file's modification time moved on, as if

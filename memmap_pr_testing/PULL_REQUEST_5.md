@@ -10,9 +10,10 @@ This builds on #PR2 (`memmap_skim_access: flipped`), which builds on #PR1.
 Until those are merged, this branch holds their commits too. This pull
 request's own changes are three commits: "Flipped skims: skims read whole
 can be shared by the processes", "Shared skims read whole: write new files
-when the skim files are rewritten" and "Shared skims read whole: on Windows,
-never replace a file another process may be opening"; the merge between the
-first two brings in #PR2's last commit, which the second one builds on. It's separate so that it can be
+when the skim files are rewritten" and "Shared skims read whole: worker
+processes writing the same skim's file at once". The two merges between
+them bring in #PR2's last two commits, which the second and third build on.
+It's separate so that it can be
 taken or left on its own: it changes no result, it's off by default, and
 on the machine we could test it on at full scale it made no difference
 (below).
@@ -90,20 +91,20 @@ can be closed without affecting #PR2.
   memory logs and tools that show resident memory or the working set count
   them in each process that maps them, though the operating system holds
   them once.
-- **Code**: 202 lines added and 55 removed in `flipped_skims.py`: the
+- **Code**: 192 lines added and 49 removed in `flipped_skims.py`: the
   shared files' writing and mapping, and a `MappedFile` class the flipped
   files now share with them.
 
 ## Changes
 
 - `activitysim/core/flipped_skims.py`: with `shared`, a skim read whole
-  is written to a `.npy` file of its own (under a temporary name, then
-  given its name) and mapped; a file another process has written
-  meanwhile is kept and used. On Windows a file already in place is never
-  replaced (`os.rename`, not `os.replace`), and opening or renaming a file
-  that's refused for a moment (`PermissionError`) is tried again, for up to
-  30 seconds. A temporary file that can't be deleted is left, with a
-  warning, instead of stopping the run. The flipped files and these files share a
+  is written to a `.npy` file of its own and mapped. It's written and
+  opened as #PR2 writes and opens the flipped files: under a temporary
+  name, then given its name, a file another process has put in place
+  meanwhile kept and used (on Windows never replaced: `os.rename`, not
+  `os.replace`); on Windows, an open or rename refused for a moment
+  (`PermissionError`) tried again for up to 30 seconds; a temporary file
+  that can't be deleted left, with a warning. The flipped files and these files share a
   `MappedFile` class for the mapping and the read-ahead. A file's name
   holds the fingerprint and version #PR2 gives the flipped files; the file
   from an earlier version of the skim's OMX file is deleted.
@@ -113,12 +114,11 @@ can be closed without affecting #PR2.
   (`private` or `shared`, `private` by default), with its description.
 - `activitysim/core/test/test_flipped_skims.py`: skims read whole into
   files of their own, mapped, and used as they are by a second reader;
-  kept in memory when the drive has no room for their files; a file
-  another process has written meanwhile kept; on Windows, the first file
-  put in place kept when a second process gives its file the same name, a
-  refused open tried again (and raised after 30 seconds, or at once
-  elsewhere), and a temporary file that can't be deleted left; a value
-  other than `private` or `shared` refused. `test_shared_whole_skims_when_skims_change`:
+  kept in memory when the drive has no room for their files; on Windows, a
+  skim's file another process put in place while this one wrote its own
+  kept and mapped, with no temporary file left
+  (`test_shared_whole_skim_written_meanwhile`); a value other than
+  `private` or `shared` refused. `test_shared_whole_skims_when_skims_change`:
   one of two OMX files rewritten between runs, with its skims' values
   doubled, gives new files for its skims only (read whole, and flipped),
   the earlier ones deleted, and the new values.
@@ -134,11 +134,16 @@ can be closed without affecting #PR2.
   (`uv sync --locked`, Python 3.12): `black --check`, and pytest of
   `activitysim.core`, `activitysim.abm.models`, `activitysim.abm.test`,
   `activitysim.cli` and the tests under `test/`: all passed.
-- `test_los.py`, `test_skim.py` and `test_flipped_skims.py`: 40 passed,
+- `test_los.py`, `test_skim.py` and `test_flipped_skims.py`: 45 passed,
   also with the pytest plugin of our test harness that makes deleting or
-  replacing a mapped file fail, as on Windows. Without the second commit,
-  `test_shared_whole_skims_when_skims_change` fails: 28 of the 70 values
-  looked up were the earlier skims'.
+  replacing a mapped file fail, as on Windows, and with one that takes the
+  code's Windows branch (`os.rename` refusing a name that's taken). Without
+  the second commit, `test_shared_whole_skims_when_skims_change` fails: 28
+  of the 70 values looked up were the earlier skims'. Without the third,
+  `test_shared_whole_skim_written_meanwhile` fails: the other process's
+  file is replaced.
+- On Windows 11, `test_flipped_skims.py` with the third commit's code: 15
+  passed.
 - Whole models with `flipped`, with `shared` and with the default, each
   compared table by table and column by column with the same model run
   with `NumpyArraySkimFactory`. All identical:
@@ -166,9 +171,12 @@ can be closed without affecting #PR2.
   `private`.
 - `memmap_pr_testing/windows_race_check.py` in our testing branch: 16
   processes, released together, write and map the same 100 skims' files
-  with this code, as a run's workers do. Here (Linux), each skim's file was
-  written by 5 or 6 processes, with no errors before or after the third
-  commit, as expected: Linux doesn't refuse opening a file being replaced.
+  with this code, as a run's workers do. On Windows 11, before the third
+  commit, 13 of the 1,600 opens were refused (`PermissionError`), the
+  error that stopped TransLink's run; with it, none were, and none had to
+  be tried again. On Linux, each skim's file was written by 5 or 6
+  processes, with no errors before or after the third commit, as expected:
+  Linux doesn't refuse opening a file being replaced.
 
 ## For reviewers
 
@@ -194,7 +202,8 @@ can be closed without affecting #PR2.
   up to 30 seconds, since the new file can be held for a moment as it's
   renamed, or by an antivirus scanner reading it. On Linux and macOS,
   `os.replace` is kept: a process that has the file open keeps the one it
-  opened.
+  opened. The code for this is #PR2's (its last commit), shared by both
+  kinds of file; the third commit here only uses it.
 - **The 10 GB floor** is checked before each file is written
   (`shutil.disk_usage`). Below it, the skim is kept in the process's
   memory, as `private` keeps it, so a full drive slows nothing and fails
