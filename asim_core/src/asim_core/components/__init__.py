@@ -41,6 +41,7 @@ from .tour_destination import (
     joint_tour_destination,
     non_mandatory_tour_destination,
 )
+from .park_and_ride import park_and_ride_lot_choice
 from .tour_mode_choice import atwork_subtour_mode_choice, tour_mode_choice
 from .vehicle_allocation import vehicle_allocation
 from .vehicle_type_choice import vehicle_type_choice
@@ -57,5 +58,5 @@ __all__ = ["adjust_auto_operating_cost", "av_ownership", "transponder_ownership"
            "joint_tour_participation", "joint_tour_scheduling",
            "mandatory_tour_frequency",
            "mandatory_tour_scheduling", "non_mandatory_tour_destination", "non_mandatory_tour_frequency", "non_mandatory_tour_scheduling",
-           "parking_location", "school_escorting", "school_location", "stop_frequency", "tour_mode_choice", "trip_departure_choice", "trip_destination", "trip_mode_choice", "trip_purpose", "trip_purpose_and_destination", "trip_scheduling", "trip_scheduling_choice", "workplace_location",
+           "park_and_ride_lot_choice", "parking_location", "school_escorting", "school_location", "stop_frequency", "tour_mode_choice", "trip_departure_choice", "trip_destination", "trip_mode_choice", "trip_purpose", "trip_purpose_and_destination", "trip_scheduling", "trip_scheduling_choice", "workplace_location",
            "telecommute_frequency", "telecommute_status", "transit_pass_ownership", "transit_pass_subsidy", "vehicle_allocation", "vehicle_type_choice", "work_from_home"]

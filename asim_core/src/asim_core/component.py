@@ -148,7 +148,12 @@ class StepContext:
         output_dir: Path | None = None,
         history: list | None = None,
         skim_names: tuple = (),
+        processes=None,
     ):
+        # the processes running this step side by side (processes.py; default: this one alone)
+        from .processes import ONE_PROCESS
+
+        self.processes = processes if processes is not None else ONE_PROCESS
         # where steps write their files (output steps: tables, trip matrices, ...)
         self.output_dir = Path(output_dir) if output_dir else None
         # the steps run before this one, in order (``StepRecord``s; read only)

@@ -161,9 +161,8 @@ have to be, to match exactly); that loop is one of the swappable pieces
 
 ## Not supported yet
 
-Park-and-ride lots, trip mode choice logsums inside tour mode choice
+Trip mode choice logsums inside tour mode choice
 (`COMPUTE_TRIP_MODE_CHOICE_LOGSUMS`), annotation after the model,
-multinomial (not nested) mode choice, more than one preprocessor, and
-at-work subtour mode choice (a separate 1.x step, still replayed). For
+multinomial (not nested) mode choice and more than one preprocessor. For
 `reindex`, a zone not in the table is an error, where 1.x would give a
 missing value.

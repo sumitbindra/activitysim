@@ -73,6 +73,7 @@ class Runner:
         skims=None,
         output_dir: str | Path | None = None,
         declared_skims: frozenset[str] | None = None,
+        processes=None,
     ):
         """
         ``engine`` picks the implementation of each swappable piece for all
@@ -82,10 +83,13 @@ class Runner:
         tables, trip matrices, ...) to ``output_dir`` (default:
         ``<out_dir>/output``). ``declared_skims``: the skims the whole run
         declares, when these steps are part of a bigger run (a multiprocess
-        group); default: the skims these steps declare.
+        group); default: the skims these steps declare. ``processes``: the
+        worker processes running these steps side by side (``processes.py``;
+        default: this one alone).
         """
         self.skims = skims
         self.declared_skims = declared_skims
+        self.processes = processes
         self.components = {c.name: c for c in components}
         self.out_dir = Path(out_dir)
         self.output_dir = Path(output_dir) if output_dir else self.out_dir / "output"
@@ -239,7 +243,7 @@ class Runner:
         skims = None if self.skims is None else engine.skim_access(self.skims, needs.get(SKIMS, ()))
         ctx = StepContext(comp, store, needs, engine, self.tracer, self.base_seed, skims=skims,
                           warnings=warnings, output_dir=self.output_dir, history=self.history,
-                          skim_names=_skim_file_names(self.skims))
+                          skim_names=_skim_file_names(self.skims), processes=self.processes)
         try:
             outputs = comp.run(ctx) or {}
         finally:

@@ -136,6 +136,6 @@ memory.
 
 ## Not supported yet
 
-Park-and-ride in the logsums, trip mode choice logsums, a
+Trip mode choice logsums, a
 `LOGSUM_PREPROCESSOR` other than `preprocessor`, annotation after the
 model.

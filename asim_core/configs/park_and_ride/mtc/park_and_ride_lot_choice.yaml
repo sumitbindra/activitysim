@@ -1,0 +1,32 @@
+# Park-and-ride lot choice on the MTC example: asim_core's test model for
+# 1.x's park_and_ride_lot_choice (no 1.x example uses it). Lots are the
+# land use zones with pnr_spaces > 0; tour mode choice's DRIVE_LOC mode goes
+# through the chosen lot (harness/make_pnr_example.py builds the rest).
+
+SPEC: park_and_ride_lot_choice.csv
+COEFFICIENTS: park_and_ride_lot_choice_coefficients.csv
+
+LANDUSE_PNR_SPACES_COLUMN: pnr_spaces
+LANDUSE_COL_FOR_PNR_ELIGIBLE_DEST: pnr_eligible_destination
+CHOOSER_FILTER_EXPR: auto_ownership > 0
+ALLOW_ZERO_PROBS: True
+# (skim lookups with no lot, pnr_zone_id -1, are NaN in 1.x: tour_mode_choice.csv guards them)
+# 1.x drops chooser columns the spec doesn't name, out_period and in_period among them, which
+# the time-period skims (olt_skims, ...) need: keep them all, as 1.x's own lot choice tests do
+compute_settings:
+  drop_unused_columns: False
+
+preprocessor:
+  SPEC: park_and_ride_lot_choice_annotate_choosers
+  DF: choosers
+alts_preprocessor:
+  SPEC: park_and_ride_lot_choice_annotate_alts
+  DF: df
+
+ITERATE_WITH_TOUR_MODE_CHOICE: True
+MAX_ITERATIONS: 5
+ACCEPTED_TOLERANCE: 0.95
+RESAMPLE_STRATEGY: latest
+PARK_AND_RIDE_MODES:
+  - DRIVE_LOC
+TRACE_PNR_CAPACITIES_PER_ITERATION: True

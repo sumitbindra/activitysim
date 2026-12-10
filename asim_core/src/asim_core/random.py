@@ -75,6 +75,10 @@ class KeptIndexPositions:
         self._channels[channel] = (index, positions)
         return current
 
+    def drop(self, channel: str) -> None:
+        """Forget a channel's positions: its streams start again from the beginning."""
+        self._channels.pop(channel, None)
+
 
 @register("random_positions", "rebuilt", agreement="exact",
           description="each channel's positions in a pandas Series, reindexed and rebuilt from every ID seen "
@@ -94,6 +98,9 @@ class RebuiltPositions:
         updated = pd.Series(current + n, index=ids)
         self._offsets[channel] = updated.combine_first(offsets).astype(np.int64)
         return current
+
+    def drop(self, channel: str) -> None:
+        self._offsets.pop(channel, None)
 
 
 @register("random", "asim1", agreement="exact",
@@ -125,6 +132,14 @@ class StepRandom:
         if len(np.unique(ids)) != len(ids):
             raise ValueError("random draws need unique IDs")
         self.positions.take(channel, ids, n)
+
+    def drop(self, channel: str) -> None:
+        """
+        Start a channel's streams again from the beginning, as 1.x's
+        ``drop_channel`` (a channel added again in the same step starts afresh;
+        park-and-ride lot choice adds and drops one per call).
+        """
+        self.positions.drop(channel)
 
     def normal(self, channel: str, ids, n: int = 1) -> np.ndarray:
         """

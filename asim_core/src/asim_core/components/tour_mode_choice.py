@@ -30,9 +30,16 @@ At-work subtours (1.x's atwork_subtour_mode_choice) use the same model:
 ``atwork_subtour_mode_choice`` runs it for those tours only, from the
 workplace, with the ``atwork`` coefficients.
 
-Not supported yet (the loader says so): park-and-ride, trip mode choice
-logsums inside tour mode choice, annotation after the model and
-multinomial mode choice models.
+Park-and-ride (docs/park_and_ride.md): each tour's lot (``pnr_zone_id``,
+from the park_and_ride_lot_choice step) is the zone of the lot skims
+(``LOT_WRAPPERS``); with ``ITERATE_WITH_TOUR_MODE_CHOICE``, tours at lots
+over capacity choose a lot and a mode again (``_with_capacity``). Steps
+using the model for logsums choose lots for their rows with
+``include_pnr_for_logsums`` (``bind(lots=...)``, ``choose_lots``).
+
+Not supported yet (the loader says so): trip mode choice logsums inside
+tour mode choice, annotation after the model and multinomial mode choice
+models.
 """
 
 from __future__ import annotations
@@ -99,6 +106,18 @@ SKIM_WRAPPERS = {
     "od_skims": ("orig", "dest", None),
     "do_skims": ("dest", "orig", None),
 }
+# park-and-ride: the lot's lookups (1.x's setup_skims with include_pnr_skims), the lot being each
+# row's pnr_zone_id; lookups for rows with no lot (-1) are NaN, as 1.x's
+LOT = "pnr_zone_id"
+LOT_WRAPPERS = {
+    "olt_skims": ("orig", "lot", "out_period"),
+    "ldt_skims": ("lot", "dest", "out_period"),
+    "dlt_skims": ("dest", "lot", "in_period"),
+    "lot_skims": ("lot", "orig", "in_period"),
+    "ol_skims": ("orig", "lot", None),
+    "ld_skims": ("lot", "dest", None),
+}
+MODE_WRAPPERS = {**SKIM_WRAPPERS, **LOT_WRAPPERS}
 # columns this step adds to the choosers before the preprocessor runs
 ADDED = ("tour_purpose", "out_period", "in_period")
 
@@ -111,7 +130,6 @@ VIEW = ChooserView("tours", [
 
 _UNSUPPORTED = {
     "COMPUTE_TRIP_MODE_CHOICE_LOGSUMS": "trip mode choice logsums inside tour mode choice",
-    "include_pnr_for_logsums": "park-and-ride",
 }
 # annotate_<table> settings: run by the tour mode choice steps after their choices (1.x's annotate_tables),
 # not when other steps compute mode choice logsums with the model
@@ -194,6 +212,10 @@ class BoundModel:
     skims: set[str]                        # skim names needed
     period_columns: set[str] = field(default_factory=set)  # out_period / in_period, if read
     orig: str = ORIG
+    # park-and-ride: None (no lot skims), "column" (each row's lot is the choosers' pnr_zone_id)
+    # or "choose" (the caller chooses lots with choose_lots and puts them in pnr_zone_id)
+    lots: str | None = None
+    lot_bound: object = None               # park_and_ride.BoundLots, for "choose"
 
 
 class TourModeChoiceModel:
@@ -211,7 +233,12 @@ class TourModeChoiceModel:
                  name: str = "tour_mode_choice", choice_column: str = "tour_mode"):
         configs_dirs = [Path(d) for d in configs_dirs]
         path = find_config_file(configs_dirs, settings_file)
-        self.skim_wrappers = dict(skim_wrappers or SKIM_WRAPPERS)
+        self.skim_wrappers = dict(skim_wrappers or MODE_WRAPPERS)
+        self.configs_dirs = configs_dirs
+        # park-and-ride (1.x's include_pnr_for_logsums, run_atwork_pnr_lot_choice)
+        self.include_pnr = False
+        self.atwork_pnr = False
+        self._lot_choice = None
         self.names = names or skim_locals
         self.default_orig, self.default_dest = orig, dest
         self.model_name = name
@@ -295,6 +322,8 @@ class TourModeChoiceModel:
         if unsupported:
             raise NotImplementedError(f"{settings_file}: not supported yet: {', '.join(unsupported)}")
         self.settings_file = settings_file
+        self.include_pnr = bool(settings.get("include_pnr_for_logsums", False))
+        self.atwork_pnr = bool(settings.get("run_atwork_pnr_lot_choice", False))
         names = self.names(self.default_dest, self.default_orig)
         self.definition = load_choice_model(
             configs_dirs, settings_file, name=self.model_name,
@@ -360,7 +389,7 @@ class TourModeChoiceModel:
              orig: str | None = None, parameters: Mapping | None = None,
              roles: Mapping[str, set[str]] | None = None,
              period_labels: Mapping[str, Iterable[str]] | None = None,
-             names: Mapping | None = None) -> BoundModel:
+             names: Mapping | None = None, lots: str | None = "logsums") -> BoundModel:
         """
         Work out, for choosers with ``df_columns`` and skims from ``orig`` to
         ``dest`` (column names), what the model reads: chooser columns, other
@@ -372,6 +401,11 @@ class TourModeChoiceModel:
         column (``out_period``, ``in_period``), when the using step fixes them
         (see ``fixed_period_labels``); time-of-day skims are then declared for
         those periods only. By default, for every period.
+        ``lots``: where each row's park-and-ride lot (the lot skims'
+        zone) comes from: "column" (the choosers' pnr_zone_id), "choose" (the
+        caller chooses lots with ``choose_lots``), None (no lot skims), or
+        "logsums" (1.x's logsum calculations: "choose" with the settings'
+        include_pnr_for_logsums, else None).
         """
         dest = self.default_dest if dest is None else dest
         orig = self.default_orig if orig is None else orig
@@ -420,7 +454,43 @@ class TourModeChoiceModel:
                           else period_labels.get(period_col, self.periods.unique_labels))
                 skims.update(f"{key}__{p}" for p in labels)
                 period_columns.add(period_col)
-        return BoundModel(dest, bound, columns, table_cols, skims, period_columns, orig)
+        if lots == "logsums":
+            lots = "choose" if self.include_pnr else None
+        lot_bound = None
+        if lots == "choose":
+            lot_bound = self.lot_choice().bind(set(df_columns), tables, orig, dest)
+            columns = (columns - {LOT}) | lot_bound.columns
+            table_cols = set(table_cols) | {("land_use", c) for c in lot_bound.land_use} | set(lot_bound.tables)
+            skims |= lot_bound.skims
+        elif lots == "column":
+            columns |= {LOT}
+        elif lots is not None:
+            raise ValueError(f"lots: 'column', 'choose', 'logsums' or None, not {lots!r}")
+        elif any(acc in LOT_WRAPPERS for acc, _, _ in skim_uses):
+            raise MissingInputError(
+                f"{self.settings_file}: the formulas use park-and-ride lot skims "
+                f"({sorted({a for a, _, _ in skim_uses if a in LOT_WRAPPERS})}), but here the choosers have "
+                "no lots (1.x: pnr_zone_id from the park_and_ride_lot_choice step, include_pnr_for_logsums "
+                "for logsums, run_atwork_pnr_lot_choice for at-work subtours)")
+        return BoundModel(dest, bound, columns, table_cols, skims, period_columns, orig, lots, lot_bound)
+
+    # --- park-and-ride lots ---------------------------------------------------------
+
+    def lot_choice(self):
+        """The park-and-ride lot choice model (park_and_ride_lot_choice.yaml), read when first needed."""
+        if self._lot_choice is None:
+            from .park_and_ride import LotChoice
+
+            self._lot_choice = LotChoice(self.configs_dirs)
+        return self._lot_choice
+
+    def choose_lots(self, ctx: StepContext, bound: BoundModel, c: Mapping, ids, channel: str = CHANNEL,
+                    most: int | None = None, full_zones=None, trace_label: str | None = None) -> np.ndarray:
+        """A lot per row for a model bound with lots="choose" (see ``LotChoice.choose``)."""
+        if bound.lot_bound is None:
+            raise ValueError("choose_lots: the model was not bound with lots='choose'")
+        return self.lot_choice().choose(ctx, bound.lot_bound, c, ids, channel, full_zones=full_zones,
+                                        most=most, trace_label=trace_label)
 
     def fixed_period_labels(self, out_time, in_time) -> dict[str, set[str]]:
         """The period labels of choosers whose times are fixed (logsums at set times)."""
@@ -467,8 +537,16 @@ class TourModeChoiceModel:
                              f"(template segments: {list(self.segments)})")
         seg = self.segments[segment]
         period_cols = {w[2] for w in self.skim_wrappers.values() if w[2]}
-        s = SkimLookup(ctx, self.periods, ctx.skim_positions(c[bound.orig]), ctx.skim_positions(c[bound.dest]),
-                       {p: c[p] for p in sorted(period_cols) if p in c}, wrappers=self.skim_wrappers)
+        zones = {"orig": ctx.skim_positions(c[bound.orig]), "dest": ctx.skim_positions(c[bound.dest])}
+        missing = None
+        if bound.lots is not None:
+            if LOT not in c:
+                raise ValueError(f"tour mode choice: the rows have no {LOT} (lots='{bound.lots}')")
+            zones["lot"], missing = lot_positions(ctx, c[LOT])
+            missing = {"lot": missing}
+        s = SkimLookup(ctx, self.periods, zones["orig"], zones["dest"],
+                       {p: c[p] for p in sorted(period_cols) if p in c}, wrappers=self.skim_wrappers,
+                       zones=zones, missing=missing)
         # the preprocessor and the formulas may share the skim values they read
         pre_fn = bound.preprocessor.function if bound.preprocessor is not None else None
         s = ctx.engine.skim_reuse(s, [getattr(pre_fn, "_asim_source", None),
@@ -567,8 +645,6 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
 
     def resolve_needs(available: Mapping[str, set[str]]) -> Needs:
         view_cols = VIEW.columns(available)
-        if "pnr_zone_id" in view_cols:
-            raise MissingInputError("park-and-ride (pnr_zone_id) is not supported yet")
         df_cols = view_cols
         if category is not None:
             # 1.x merges the subtours with persons_merged with pandas' default suffixes, so a
@@ -586,19 +662,47 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
             roles = role_columns(VIEW, TOUR_ROLES, available)
             if purpose is None:
                 check_roles("tour mode choice: tour_purpose", [model.purpose[1]], roles)
-        bound = model.bind(df_cols | added, available, DEST, orig=orig, roles=roles)
+        # park-and-ride: the tours' lots (1.x: lot skims when the choosers have pnr_zone_id); at-work
+        # subtours choose theirs with run_atwork_pnr_lot_choice (1.x: else no lot skims)
+        if category is None:
+            lots = "column" if LOT in view_cols else None
+        else:
+            lots = "choose" if model.atwork_pnr else None
+        resolved["lots"] = lots
+        resolved["write_lots"] = category is not None and LOT in available.get("tours", set())
+        bound = model.bind(df_cols | added, available, DEST, orig=orig, roles=roles, lots=lots)
         columns = bound.columns - added - {"tour_id"}
         if purpose is None:
             columns |= model.chooser_inputs(view_cols)
         else:
             columns |= set(model.time_columns.values())
+        # park-and-ride capacity (1.x: ITERATE_WITH_TOUR_MODE_CHOICE): tours at lots over capacity
+        # choose a lot and a mode again; lot choice sees the tours as tour mode choice's choosers
+        resolved["lot_bound"] = None
+        lot_tables: set = set()
+        if lots == "column" and category is None:
+            lc = model.lot_choice()
+            if lc.iterate and lc.max_iterations > 1:
+                lot_bound = lc.bind(view_cols | {"tour_purpose"}, available, ORIG, DEST)
+                resolved["lot_bound"] = lot_bound
+                columns |= (lot_bound.columns - added) | {OUT_TIME}
+                lot_tables = ({("land_use", c) for c in lot_bound.land_use} | set(lot_bound.tables)
+                              | {("households", "sample_rate")})
+                if "sample_rate" not in available.get("households", set()):
+                    raise MissingInputError("park-and-ride capacity: households have no sample_rate column")
         needs = {t: set(c) for t, c in VIEW.resolve(columns, available).items()}
+        for t, c in lot_tables:
+            needs.setdefault(t, set()).add(c)
+        if resolved["lot_bound"] is not None:
+            needs.setdefault(SKIMS, set()).update(resolved["lot_bound"].skims)
         if category is not None:
             needs["tours"] |= {"tour_category"} | {c for c in (model.choice_column, model.logsum_column)
                                                    if c and c in available.get("tours", set())}
+            if resolved["write_lots"]:
+                needs["tours"].add(LOT)
         for t, c in bound.tables:
             needs.setdefault(t, set()).add(c)
-        needs[SKIMS] = set(bound.skims)
+        needs[SKIMS] = set(bound.skims) | set(needs.get(SKIMS, set()))
         resolved["escort"] = force_escortee_mode and "school_escort_tours" in available
         if resolved["escort"]:
             if not {"school_tour_ids", "chauf_tour_id"} <= set(available.get("escort_bundles", ())):
@@ -634,28 +738,40 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
                 cols[k] = periods.labels_for(cols[c])
             cols["tour_purpose"] = np.full(len(table_rows), purpose, dtype=object)
         ids = all_ids[table_rows]
+        lots = None
+        if resolved["lots"] == "choose":  # 1.x's atwork_subtour_mode_choice with run_atwork_pnr_lot_choice
+            cols[LOT] = lots = model.choose_lots(ctx, bound, cols, ids, CHANNEL, trace_label="pnr_lot_choice")
 
         choices = np.empty(len(ids), dtype=np.int64)
         logsums = np.empty(len(ids), dtype=np.float64)
         purposes = cols["tour_purpose"]
         traced = ctx.tracer.targets("tours", ids)
-        for seg_purpose in sorted(set(purposes)):  # 1.x's groupby order
-            rows = np.flatnonzero(purposes == seg_purpose)
-            seg_ids = ids[rows]
-            c = {k: v[rows] for k, v in cols.items() if not (purpose is not None and k == "tour_purpose")}
-            utils, probs, bad, seg_logsums, pre_values = model.evaluate(
-                ctx, bound, c, len(rows), seg_purpose, seg_ids)
-            if bad.any():
-                raise ValueError(f"{step}: {int(bad.sum())} '{seg_purpose}' tours have no usable "
-                                 f"probabilities, e.g. tour IDs {seg_ids[bad][:5].tolist()}")
-            rands = ctx.random.uniform(CHANNEL, seg_ids)
-            seg_choices = ctx.engine.choose(probs, rands)
-            choices[rows] = seg_choices
-            logsums[rows] = seg_logsums
-            local = np.flatnonzero(np.isin(rows, traced))
-            if len(local):
-                _trace(ctx, seg_purpose, seg_ids, local, pre_values, bound.preprocessor, utils, probs,
-                       seg_logsums, rands, seg_choices, alternatives)
+
+        def choose_modes(active, label):
+            """Modes for the tours at rows ``active``, purpose by purpose (1.x's groupby order)."""
+            for seg_purpose in sorted(set(purposes[active])):
+                rows = active[purposes[active] == seg_purpose]
+                seg_ids = ids[rows]
+                c = {k: v[rows] for k, v in cols.items() if not (purpose is not None and k == "tour_purpose")}
+                utils, probs, bad, seg_logsums, pre_values = model.evaluate(
+                    ctx, bound, c, len(rows), seg_purpose, seg_ids)
+                if bad.any():
+                    raise ValueError(f"{step}: {int(bad.sum())} '{seg_purpose}' tours have no usable "
+                                     f"probabilities, e.g. tour IDs {seg_ids[bad][:5].tolist()}")
+                rands = ctx.random.uniform(CHANNEL, seg_ids)
+                seg_choices = ctx.engine.choose(probs, rands)
+                choices[rows] = seg_choices
+                logsums[rows] = seg_logsums
+                local = np.flatnonzero(np.isin(rows, traced))
+                if len(local):
+                    _trace(ctx, label + seg_purpose, seg_ids, local, pre_values, bound.preprocessor, utils,
+                           probs, seg_logsums, rands, seg_choices, alternatives)
+
+        lot_bound = resolved.get("lot_bound") if category is None else None
+        if lot_bound is None:
+            choose_modes(np.arange(len(ids)), "")
+        else:
+            _with_capacity(ctx, model.lot_choice(), lot_bound, ids, cols, choices, choose_modes, alternatives)
 
         chosen = np.asarray(alternatives, dtype=object)[choices]
         if category is None:
@@ -665,6 +781,8 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
             out = {model.choice_column: pd.Categorical(chosen, categories=categories)}
             if model.logsum_column:
                 out[model.logsum_column] = logsums
+            if resolved["lots"] == "column":  # 1.x writes the lots back (changed by capacity)
+                out[LOT] = np.asarray(cols[LOT], dtype=np.int64)
             return _annotated(ctx, out)
         # the other tours keep theirs; categories: both sets, sorted (1.x's assign_in_place)
         current = ctx.column("tours", model.choice_column)
@@ -673,6 +791,12 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         values = np.asarray(current.astype(object), dtype=object).copy()
         values[table_rows] = chosen
         out = {model.choice_column: pd.Categorical(values, categories=cats)}
+        if resolved["write_lots"]:
+            # 1.x writes the subtours' lots to the tours (none chosen: the tours' own, missing ones -1)
+            current_lots = np.asarray(plain(ctx.column("tours", LOT)), dtype=np.float64).copy()
+            sub = current_lots[table_rows] if lots is None else lots
+            current_lots[table_rows] = np.where(np.isnan(sub), -1, sub)
+            out[LOT] = current_lots
         if model.logsum_column:
             if model.logsum_column in needs["tours"]:
                 lv = np.asarray(ctx.column("tours", model.logsum_column), dtype=np.float64).copy()
@@ -693,6 +817,13 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         return made
 
     provides = {"tours": list(made_columns)}
+
+    def resolve_provides(available: Mapping[str, set[str]]):
+        out = {t: list(c) for t, c in provides.items()}
+        if LOT in available.get("tours", set()):
+            out["tours"].append(LOT)
+        return out
+
     for a in annotations:
         for target in a.spec.targets:
             if target not in provides.setdefault(a.table, []):
@@ -703,6 +834,7 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         run=run,
         provides=provides,
         resolve_needs=resolve_needs,
+        resolve_provides=resolve_provides,
         description=(f"tour mode choice: nested logit over {len(alternatives)} modes, "
                      + (f"{len(model.segments)} purpose segments" if purpose is None
                         else f"{category} tours, '{purpose}' coefficients, from {orig}")),
@@ -720,6 +852,38 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
     )
 
 
+def _with_capacity(ctx: StepContext, lc, lot_bound, ids, cols, choices, choose_modes, alternatives) -> None:
+    """
+    1.x's tour_mode_choice_simulate with park-and-ride capacity: modes for
+    every tour, then, up to MAX_ITERATIONS - 1 times, the tours at lots over
+    capacity (ParkAndRideCapacity) choose a lot again, with the full lots
+    flagged, and a mode again. ``cols[pnr_zone_id]`` gets their new lots.
+    """
+    from .park_and_ride import ParkAndRideCapacity
+
+    cap = ParkAndRideCapacity(lc, ctx)
+    procs = ctx.processes
+    trace_dir = ctx.output_dir / "trace" if ctx.output_dir is not None and procs.speaks else None
+    names = np.asarray(alternatives, dtype=object)
+    cols[LOT] = np.asarray(cols[LOT], dtype=np.int64).copy()
+    active = np.arange(len(ids))
+    for i in range(lc.max_iterations):
+        if len(active):
+            choose_modes(active, f"i{i}.")
+        if i == lc.max_iterations - 1:
+            break
+        cap.iteration = i
+        cap.set_choices(ctx, ids[active], names[choices[active]], cols[LOT][active], cols[OUT_TIME][active])
+        active = active[cap.select_new_choosers(ctx, ids[active], trace_dir)]
+        if not len(active):
+            if procs.count == 1:
+                break
+            continue  # other processes may go on: keep taking part in their counts of the lots
+        c = {k: v[active] for k, v in cols.items()}
+        cols[LOT][active] = lc.choose(ctx, lot_bound, c, ids[active], CHANNEL, full_zones=cap.capacitated,
+                                      trace_label=f"i{i + 1}.pnr_lot_choice")
+
+
 def chooser_columns(cols: Mapping[str, np.ndarray], periods) -> dict[str, np.ndarray]:
     """tour_purpose, out_period and in_period, as 1.x adds them to the choosers."""
     tour_type = cols["tour_type"]
@@ -733,21 +897,34 @@ def chooser_columns(cols: Mapping[str, np.ndarray], periods) -> dict[str, np.nda
     }
 
 
+def lot_positions(ctx: StepContext, lots) -> tuple[np.ndarray, np.ndarray]:
+    """Skim positions of each row's lot, and which rows have none (-1 or missing; their position is 0)."""
+    lots = np.asarray(plain(lots), dtype=np.float64)
+    none = ~(lots >= 0)
+    pos = np.zeros(len(lots), dtype=np.intp)
+    if (~none).any():
+        pos[~none] = ctx.skim_positions(lots[~none].astype(np.int64))
+    return pos, none
+
+
 class SkimLookup:
     """
     ``s(accessor, key, how)``: the skim lookups of 1.x's setup_skims, for
     rows with origin and destination zone positions. Time-of-day lookups
     pick each row's period skim (``KEY__AM``, ...), period by period.
     ``period_labels`` maps out_period / in_period to each row's label.
+    ``missing``: for a zone role (the park-and-ride lot), the rows with no
+    zone; lookups give them NaN, as 1.x's lookups of zones not in the skims.
     """
 
     def __init__(self, ctx: StepContext, periods, orig: np.ndarray, dest: np.ndarray,
                  period_labels: Mapping[str, np.ndarray], wrappers: Mapping | None = None,
-                 zones: Mapping[str, np.ndarray] | None = None):
+                 zones: Mapping[str, np.ndarray] | None = None, missing: Mapping[str, np.ndarray] | None = None):
         self.ctx = ctx
         self.wrappers = SKIM_WRAPPERS if wrappers is None else wrappers
         # zone positions by role (orig, dest; trip destination also has its own roles)
         self.zones = {"orig": orig, "dest": dest} if zones is None else dict(zones)
+        self.missing = {r: np.asarray(m, dtype=bool) for r, m in (missing or {}).items() if np.any(m)}
         # positions shared by every skim looked up for the same zone pairs (and periods)
         self._pairs: dict = {}
         labels = periods.unique_labels
@@ -766,6 +943,15 @@ class SkimLookup:
         return self._pairs[(o_role, d_role)]
 
     def __call__(self, accessor: str, key: str, how: str = "get"):
+        o_role, d_role, _ = self.wrappers[accessor]
+        values = self._lookup(accessor, key, how)
+        if self.missing and (o_role in self.missing or d_role in self.missing):
+            none = self.missing.get(o_role, False) | self.missing.get(d_role, False)
+            # 1.x: np.where(in_skim, result, NaN).astype(skim dtype)
+            values = np.where(none, np.nan, values).astype(values.dtype if values.dtype.kind == "f" else np.float32)
+        return values
+
+    def _lookup(self, accessor: str, key: str, how: str):
         o_role, d_role, period_col = self.wrappers[accessor]
         pairs = self.pairs(o_role, d_role)
         if period_col is None:

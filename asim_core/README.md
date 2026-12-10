@@ -16,11 +16,11 @@ picked by a setting and tested with the experiment harness. Speed-ups come
 from those experiments. Sharrow is not used; 1.x with sharrow is only a
 baseline in the reports.
 
-Status: 57 components are ported and match 1.x exactly:
+Status: 58 components are ported and match 1.x exactly:
 `initialize_landuse` and `initialize_households` (reading, household
 sampling, annotations, size tables), `compute_accessibility` (with skims),
 `school_location` and `workplace_location` (sampling, logsums, annotations
-after the model), `auto_ownership` (multinomial or nested logit),
+after the model, shadow pricing by all three of 1.x's methods, in one process or several), `auto_ownership` (multinomial or nested logit),
 `free_parking`, `cdap_simulate` (the joint household day pattern),
 `mandatory_tour_frequency` (and the tours, with 1.x's tour IDs),
 `mandatory_tour_scheduling` and `non_mandatory_tour_scheduling`
@@ -28,7 +28,9 @@ after the model), `auto_ownership` (multinomial or nested logit),
 option, mode choice logsums computed once per distinct input),
 `non_mandatory_tour_destination` (sampling of alternatives, size terms),
 `tour_mode_choice_simulate` (nested logit, purpose segments, preprocessor,
-time-of-day skims), the five joint tour steps (frequency, composition,
+time-of-day skims), `park_and_ride_lot_choice` (lots inside the logsums of
+location, destination and scheduling too, and lot capacity inside tour mode
+choice, in one process or several), the five joint tour steps (frequency, composition,
 participation in rounds, destination, scheduling across participants),
 `non_mandatory_tour_frequency` (with the extension draws), the four
 at-work subtour steps (frequency, destination, scheduling within the work
@@ -70,7 +72,8 @@ Every other step can be
 [docs/non_mandatory_scheduling.md](docs/non_mandatory_scheduling.md),
 [docs/mandatory_scheduling.md](docs/mandatory_scheduling.md),
 [docs/destination_choice.md](docs/destination_choice.md),
-[docs/location_choice.md](docs/location_choice.md).
+[docs/location_choice.md](docs/location_choice.md),
+[docs/park_and_ride.md](docs/park_and_ride.md).
 
 Inputs are checked before the first step
 ([docs/input_checks.md](docs/input_checks.md)): every table and column is
@@ -285,7 +288,6 @@ written (`components/free_parking.py`).
 
 ## Not supported yet
 
-Park-and-ride, shadow pricing (workplace and school location),
 `override_hh_ids`, annotations of tours and trips outside mode choice,
 Parquet skim files, three-zone systems (TAP), starting a run from asim_core's own saved
 state, a command-line `run` for agency model loops, estimation, and

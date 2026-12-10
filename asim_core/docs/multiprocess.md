@@ -148,6 +148,76 @@ if that household runs in the same process; and some logsums' last digits
 depend on which rows are computed together. A run is reproducible for a
 given number of processes.
 
+## Shadow pricing
+
+School and workplace location can be shadow priced in worker processes
+([location choice](location_choice.md#shadow-pricing)), as in 1.x. Each
+process chooses for its own persons, but the prices must follow the whole
+region's choices. So after each run of the step, 1.x adds up every
+process's modeled sizes in shared memory (`synchronize_modeled_size`):
+every process then compares the same totals with the zones' sizes, gets
+the same prices, and stops after the same run. 1.x does this in every
+multiprocess location choice, shadow priced or not, so the modeled size
+tables it saves (`school_modeled_size`, `workplace_modeled_size`) are the
+whole region's.
+
+asim_core does the same through files (`src/asim_core/processes.py`, the
+step's `ctx.processes`). Each process writes its numbers to a small file in
+the group's work folder, waits at a barrier for the others, reads every
+file and adds them up in process order, then waits again before removing
+its own. If a process fails, the barrier is broken, so the others stop
+with an error at once instead of waiting forever. A run in one process
+adds up nothing (`ONE_PROCESS`). What is added up:
+
+- each run's modeled sizes (and, without shadow pricing, the step's
+  modeled size table);
+- for the simulation method, the number of processes with persons
+  choosing again in this run (1.x's `TALLY_PENDING_PERSONS`): 1.x also
+  stops when none had any, a check it makes only in multiprocess runs.
+
+Each process draws which of its own persons choose again, from the whole
+region's shares, as 1.x does. Only process 0 writes each run's trace files
+(modeled sizes and prices), as 1.x's first process does.
+
+MTC example, all 5,000 households in 2 processes (`configs_mp`), each
+method against 1.x in 2 processes:
+
+| Method | School: runs | Workplace: runs | Output files | Each run's sizes and prices | Values by ID against 1.x in one process |
+|---|---|---|---|---|---|
+| ctramp | 10 | 10 | 39 of 39 exact | 42 of 42 files identical | 177 of 177 columns exact |
+| daysim | 10 | 10 | 39 of 39 exact | 42 of 42 | 177 of 177 |
+| simulation | 5 | 4 | 39 of 39 exact | 20 of 20 | 176 of 177: 8 school logsums' last digits, as 1.x's own 2-process run |
+
+Simulation's school location stops after 5 runs here and 10 in one
+process, in 1.x as well (the check above); the choices are the same.
+
+**This found one last-bit difference outside shadow pricing.** With
+simulation, workplace location's fourth run had a single person choosing
+again in one process and segment. For one chooser, NumPy hands the matrix
+product of term values and coefficients to BLAS's vector-matrix routine,
+which adds the terms in an order that depends on how the coefficient table
+is laid out in memory. 1.x multiplies by `spec.astype(np.float64).values`,
+which pandas gives in column order; asim_core had them in row order, so
+that person's mode choice logsum, and then location logsum, differed from
+1.x's in the last bit. asim_core now passes the coefficients in column
+order (`logit.utilities`; `tests/test_logit.py`). From two choosers on,
+both orders give the same results, which is why no run had shown it.
+
+The 1.x runs (each `asim_core/configs/shadow_pricing/mtc_<m>` folder's
+`shadow_pricing.yaml` sets the method), then asim_core against them:
+
+```bash
+python asim_core/harness/run_asim1.py --configs $PWD/asim_core/configs/shadow_pricing/mtc_<m> configs_mp configs --out asim_core/work/shadow/asim1_mp2_<m> --set use_shadow_pricing=True
+```
+
+```bash
+python asim_core/harness/run_multiprocess.py --configs $PWD/asim_core/work/shadow/asim1_mp2_<m>/_overlay_configs $PWD/asim_core/configs/shadow_pricing/mtc_<m> configs_mp configs --asim1-out asim_core/work/shadow/asim1_mp2_<m> --asim1-single asim_core/work/shadow/asim1_mtc_<m> --out asim_core/work/shadow/core_mp2_<m>
+```
+
+`tests/test_multiprocess.py` runs each method this way and checks every
+output file and every run's trace files; `tests/test_processes.py` checks
+the adding up in 3 processes, and that a failing process stops the others.
+
 ## Time and memory
 
 The times below were measured with CPUs / processes threads per worker (now `--threads-per-process`; on this 4-CPU machine the default makes no difference to the results' bits, see above). This machine has 4 CPUs and 15 GB. One asim_core process already uses
@@ -268,8 +338,6 @@ and 4,640 MB for the households workers together).
   process's thread settings; with 12 threads against 1.x's 24, 3 files
   differed in last digits). The check also found a skim cache naming clash
   that only Windows' file locking exposes (fixed).
-- **Shadow pricing** across processes (1.x shares the prices between
-  processes; asim_core doesn't support shadow pricing yet).
 - **The output steps in parallel** (each trip matrix file, summaries).
 - **Accessibility in processes**: 1.x's `mp_accessibility` (split by zone)
   still runs once in the main process (SANDAG full scale: about 160 s).

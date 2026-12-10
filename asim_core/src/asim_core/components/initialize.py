@@ -49,6 +49,7 @@ from ..spec.legacy import find_config_file, load_assignment_spec, load_global_co
 from ..store import Table
 from . import annotate
 from .annotate import Annotation
+from .shadow_pricing import full_model_run
 
 
 class InitializeError(ValueError):
@@ -245,7 +246,9 @@ def initialize_households(configs_dirs: Sequence[str | Path], data_dirs: Sequenc
     windows = window_columns(configs_dirs)
     size_tables = size_table_settings(configs_dirs)
     # 1.x scales size tables to the choosers only with shadow pricing on a full run
-    scaled = bool(top.get("use_shadow_pricing")) and sample_size == 0 and any(st["scale"] for st in size_tables)
+    # (households_sample_size 0: not set is not a full run there, though it reads every household)
+    full_run = full_model_run(top, households_sample_size)
+    scaled = bool(top.get("use_shadow_pricing")) and full_run and any(st["scale"] for st in size_tables)
     if scaled:
         persons_after = set(_columns(per_cols, annotations, "persons"))
         for st in size_tables:
@@ -316,7 +319,7 @@ def initialize_households(configs_dirs: Sequence[str | Path], data_dirs: Sequenc
             "persons": _final(persons, "persons", made.get("persons", {})),
         }
         for st in size_tables:
-            out[st["name"]] = size_table(ctx, st, out["persons"] if scaled else None, sample_size, top)
+            out[st["name"]] = size_table(ctx, st, out["persons"] if scaled else None, scaled and st["scale"])
         if bound_now["disagg"]:
             table = disaggregate_accessibility_table(ctx, out["persons"], out["households"], disagg)
             if table is not None:
@@ -507,7 +510,7 @@ def size_table_settings(configs_dirs) -> list[dict]:
     return out
 
 
-def size_table(ctx: StepContext, st: dict, choosers: Table, sample_size: int, top) -> Table:
+def size_table(ctx: StepContext, st: dict, choosers: Table, scale: bool) -> Table:
     """Each zone's size per segment (1.x's tour_destination_size_terms), land use sorted by zone;
     scaled to the choosers only with shadow pricing on a full run (1.x's add_size_tables)."""
     zones = ctx.ids("land_use")
@@ -516,7 +519,7 @@ def size_table(ctx: StepContext, st: dict, choosers: Table, sample_size: int, to
                             index=pd.Index(zones[order], name="zone_id"))
     sizes = pd.DataFrame({seg: land_use[row.index].dot(row) for seg, row in st["terms"].iterrows()},
                          index=land_use.index)
-    if bool(top.get("use_shadow_pricing")) and sample_size == 0 and st["scale"]:
+    if scale:
         segment = np.asarray(choosers[st["segment_col"]])
         if st["filter_col"]:
             segment = segment[np.asarray(choosers[st["filter_col"]]) != 0]
