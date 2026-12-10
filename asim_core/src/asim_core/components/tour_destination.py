@@ -76,7 +76,7 @@ from ..spec.legacy import (
 from .runtime import plain
 from .segments import segment_problem
 from .simple_choice import ChooserView
-from .tour_mode_choice import TourModeChoiceModel
+from .tour_mode_choice import LOT, TourModeChoiceModel
 
 STEP = "non_mandatory_tour_destination"
 CHANNEL = "tours"
@@ -650,7 +650,7 @@ DEST_TAZ = "dest_TAZ"  # 1.x's name for the TAZ in presampling
 
 
 def _presample(ctx, sel, tour_ids, cols, orig_zones, alt_zones, alt_size, terms, sample_size, shift, max_rows,
-               channel=CHANNEL, step=STEP, alt_values=None):
+               channel=CHANNEL, step=STEP, alt_values=None, closing=False):
     """
     1.x's destination presampling for two-zone models (``destination_presample``,
     ``location_presample``): the zones are sampled by TAZ first, each TAZ's size
@@ -661,8 +661,10 @@ def _presample(ctx, sel, tour_ids, cols, orig_zones, alt_zones, alt_size, terms,
     TAZ's sampling probability times the MAZ's (64-bit, as 1.x's).
     ``orig_zones``: the choosers' origin MAZ IDs; ``alt_zones``/``alt_size``:
     the MAZs that can be chosen and their sizes; ``alt_values``: location
-    choice's shadow price adjustments (one value each), averaged over each
-    TAZ's MAZs weighted by size, as 1.x does.
+    choice's shadow price adjustments (one value each, or one per MAZ), averaged
+    over each TAZ's MAZs weighted by size, as 1.x does. ``closing``: shadow
+    pricing's simulation method, which closes MAZs (adjustment -999): as 1.x, a
+    TAZ is open (0) while one of its MAZs is, and closed MAZs can't be drawn.
     """
     # 1.x's aggregate_size_terms: each TAZ's size and its MAZs, by TAZ and then MAZ
     maz = pd.DataFrame({"zone_id": alt_zones, DEST_TAZ: ctx.taz_of(alt_zones), "size_term": alt_size})
@@ -675,6 +677,10 @@ def _presample(ctx, sel, tour_ids, cols, orig_zones, alt_zones, alt_size, terms,
         taz_table = maz.groupby(DEST_TAZ).agg(agg)
         for k in alt_values:
             taz_table[k] /= taz_table["size_term"]
+        if closing:  # 1.x's aggregate_size_terms with simulation shadow pricing
+            u = "shadow_price_utility_adjustment"
+            taz_table[u] = np.where((taz_table[u] > -999) & (taz_table["avail_MAZ"] > 0), 0, -999)
+            maz["size_term"] = np.where(maz[u] < 0, 0, maz["size_term"])
         taz_values = {k: taz_table[k].to_numpy() for k in [*alt_values, "avail_MAZ"]}
     else:
         taz_table = maz.groupby(DEST_TAZ).agg({"size_term": "sum"})
@@ -783,6 +789,10 @@ def _logsums(ctx, model, bound, persons_view, seg, periods, sample, tour_ids, co
         if name not in c_all and name in gathered:
             c_all[name] = gathered[name]
     tours_of_rows = sample["tour"]
+    if bound.lots == "choose":
+        # park-and-ride (1.x's include_pnr_for_logsums): a lot for every row, in one call, before the
+        # logsums (rows of a chooser draw from the call's own channel, see park_and_ride.draw_ids)
+        c_all[LOT] = model.choose_lots(ctx, bound, c_all, tour_ids[tours_of_rows], channel)
     result = np.empty(n, dtype=np.float64)
     start = 0
     while start < n:  # pieces of about LOGSUM_ROWS rows, never splitting a tour
@@ -836,7 +846,9 @@ def _choose(ctx, sel, tour_ids, cols, orig_pos, sample, zone_size, terms, shift,
              "mode_choice_logsum": sample["mode_choice_logsum"][rows],
              "size_term": size_of[rows]}
         for name, value in (alt_values or {}).items():
-            c[name] = np.full(n, value)
+            # one value for every zone, or one per zone (shadow prices: a Series by zone)
+            c[name] = value.reindex(sample["zone"][rows]).to_numpy() if isinstance(value, pd.Series) \
+                else np.full(n, value)
         for name, values in cols.items():
             if name not in c:
                 c[name] = values[tours_r]

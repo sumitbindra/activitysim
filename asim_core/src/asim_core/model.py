@@ -45,6 +45,7 @@ from .components import (
     non_mandatory_tour_destination,
     non_mandatory_tour_frequency,
     non_mandatory_tour_scheduling,
+    park_and_ride_lot_choice,
     parking_location,
     school_escorting,
     school_location,
@@ -81,7 +82,8 @@ STEPS = [initialize_proto_population, compute_disaggregate_accessibility, initia
          external_joint_tour_identification, joint_tour_participation, joint_tour_destination, external_joint_tour_destination, joint_tour_scheduling,
          non_mandatory_tour_frequency, external_non_mandatory_identification, non_mandatory_tour_destination,
          external_non_mandatory_destination,
-         non_mandatory_tour_scheduling, vehicle_allocation, tour_mode_choice, atwork_subtour_frequency,
+         non_mandatory_tour_scheduling, vehicle_allocation, park_and_ride_lot_choice, tour_mode_choice,
+         atwork_subtour_frequency,
          atwork_subtour_destination, atwork_subtour_scheduling, atwork_subtour_mode_choice,
          stop_frequency, trip_purpose, trip_destination, trip_purpose_and_destination, trip_scheduling,
          trip_scheduling_choice, trip_departure_choice, trip_mode_choice, parking_location,
@@ -92,6 +94,8 @@ STEP_NAMES = {auto_ownership: "auto_ownership_simulate", tour_mode_choice: "tour
 OUTPUT_STEPS = {"write_data_dictionary", "track_skim_usage", "write_trip_matrices", "write_tables", "summarize"}
 # steps that read the input files: they also take the data folders (and the households sample size)
 READS_INPUTS = {initialize_proto_population, initialize_landuse, initialize_households}
+# shadow pricing: saved prices in the data folders; whether it's a full run
+SHADOW_PRICED = {school_location, workplace_location, external_workplace_location}
 
 
 def step_name(make) -> str:
@@ -114,7 +118,7 @@ def build_steps(configs: Sequence[str | Path], data_dirs: Sequence[str | Path],
         if only is not None and step_name(make) not in only:
             continue
         try:
-            if make is initialize_households:
+            if make is initialize_households or make in SHADOW_PRICED:
                 out.append(make(configs, data_dirs, households_sample_size=households_sample_size))
             elif make in READS_INPUTS:
                 out.append(make(configs, data_dirs))

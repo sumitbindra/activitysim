@@ -21,3 +21,10 @@ Check an example's inputs:
 - `multiprocess/settings.yaml`: run a region in several processes, as 1.x's
   examples set it up (MTC's `configs_mp`). List it first; change
   `num_processes` there or pass `-m N`. See `docs/multiprocess.md`.
+
+- `shadow_pricing/mtc_<method>/shadow_pricing.yaml` (`ctramp`, `daysim`,
+  `simulation`): the MTC example's school and workplace location shadow
+  priced by each of 1.x's methods, from no saved prices, ten runs at most;
+  `shadow_pricing/sandag_iter2`: SANDAG's own settings with two runs at
+  most. List one first, with `use_shadow_pricing=True`. See the shadow
+  pricing section of `docs/location_choice.md`.

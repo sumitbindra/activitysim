@@ -81,7 +81,7 @@ from ..timetable import FORMULA_FUNCTIONS, I_MIDDLE, TimeTable, read_tdd_alterna
 from .annotate import assign_rows, load_preprocessor
 from .runtime import TableLookup, WrappedSkims, ZoneSkims, plain
 from .simple_choice import ChooserView
-from .tour_mode_choice import TourModeChoiceModel
+from .tour_mode_choice import LOT, TourModeChoiceModel
 
 CHANNEL = "tours"
 PAD_UTILITY = -999.0  # 1.x pads tours with fewer options to a rectangle with this utility
@@ -373,9 +373,16 @@ def tour_scheduling_component(
                     applied = [b for b in applied if b.spec_name != own.spec_name] + [own]
                 logsum_plan = None
                 if model is not None:
-                    logsum_plan = (model, resolved["bound_ls"][seg], seg,
+                    bound_ls = resolved["bound_ls"][seg]
+                    most = None
+                    if bound_ls.lots == "choose" and len(sel):
+                        # park-and-ride lots for the logsums: 1.x chooses them in one call for the round
+                        # and segment, whose most rows of one tour set its draws (park_and_ride.draw_ids)
+                        most = _most_logsum_rows(model, alts, tt, person_rows, sel, per_batch,
+                                                 tdd_segments is not None)
+                    logsum_plan = (model, bound_ls, seg,
                                    _segment_times(tdd_segments, seg) if tdd_segments is not None else None,
-                                   stats)
+                                   stats, most)
                 # one padding width for the round and segment, as 1.x pads its
                 # (unchunked) call; it changes how NumPy adds rows up
                 width = max((int(tt.available(person_rows[sel[b:b + per_batch]]).sum(axis=1).max())
@@ -784,6 +791,26 @@ def _schedule_batch(ctx, batch, tour_ids, cols, person_rows, previous, tt, alts,
     return chosen
 
 
+_ASIM1_KEYS = {True: ["out_period", "in_period"], False: ["out_period", "in_period", "duration"]}
+
+
+def _most_logsum_rows(model, alts, tt, person_rows, sel, per_batch, has_segments) -> int:
+    """The most logsum rows (distinct 1.x keys among the options that fit) of one tour in ``sel``."""
+    periods = model.periods
+    key = [periods.label_index(alts["start"]), periods.label_index(alts["end"])]
+    if not has_segments:
+        key.append(np.asarray(alts["end"] - alts["start"], dtype=np.int64))
+    _, code = np.unique(np.column_stack(key), axis=0, return_inverse=True)
+    code = np.asarray(code).reshape(-1)
+    onehot = np.zeros((len(code), int(code.max()) + 1), dtype=np.int64)
+    onehot[np.arange(len(code)), code] = 1
+    most = 0
+    for b in range(0, len(sel), per_batch):
+        fits = tt.available(person_rows[sel[b:b + per_batch]]).astype(np.int64)
+        most = max(most, int(((fits @ onehot) > 0).sum(axis=1).max()))
+    return most
+
+
 def _option_logsums(ctx, batch, tour_ids, cols, tour_ix, alt_ix, alts, logsum_plan):
     """
     Mode choice logsums for each (tour, option) row, computed once per tour
@@ -791,7 +818,7 @@ def _option_logsums(ctx, batch, tour_ids, cols, tour_ix, alt_ix, alts, logsum_pl
     copied to every row that shares them. Returns the option columns 1.x adds
     (out_period, in_period, duration) and mode_choice_logsum.
     """
-    model, bound, segment, seg_times, stats = logsum_plan
+    model, bound, segment, seg_times, stats, most = logsum_plan
     periods = model.periods
     labels = np.asarray(periods.unique_labels, dtype=object)
     out_ix = periods.label_index(alts["start"])[alt_ix]
@@ -799,7 +826,10 @@ def _option_logsums(ctx, batch, tour_ids, cols, tour_ix, alt_ix, alts, logsum_pl
     duration = (alts["end"] - alts["start"]).astype(np.int8)[alt_ix]  # 1.x recomputes it
 
     read = bound.columns | bound.period_columns
-    keys = ctx.engine.logsum_keys(read, seg_times is not None)
+    if bound.lots == "choose":  # park-and-ride lots are chosen for 1.x's rows: its keys
+        keys = _ASIM1_KEYS[seg_times is not None]
+    else:
+        keys = ctx.engine.logsum_keys(read, seg_times is not None)
     code = tour_ix.astype(np.int64)
     for k in keys:
         values = {"out_period": out_ix, "in_period": in_ix, "duration": duration}[k].astype(np.int64)
@@ -823,6 +853,15 @@ def _option_logsums(ctx, batch, tour_ids, cols, tour_ix, alt_ix, alts, logsum_pl
     for name in bound.columns:
         if name not in c and name in cols:
             c[name] = np.asarray(plain(cols[name]))[u_rows]
+    if bound.lots == "choose":
+        # park-and-ride lots (1.x's include_pnr_for_logsums), for the rows in 1.x's order: each tour's
+        # keys in the order its options first have them (their number among the tour's rows sets
+        # their random draws)
+        order = np.argsort(first, kind="stable")
+        lots = np.empty(len(first), dtype=np.int64)
+        lots[order] = model.choose_lots(ctx, bound, {k: v[order] for k, v in c.items()},
+                                        tour_ids[u_rows][order], CHANNEL, most=most)
+        c[LOT] = lots
     # evaluate in pieces of about LOGSUM_ROWS rows (the model holds one value
     # per term and row), never splitting a tour: its random draws happen once
     logsums = np.empty(len(first), dtype=np.float64)

@@ -5,8 +5,8 @@ usual work zone for every worker.
 Reads today's school_location.yaml / workplace_location.yaml, their sample
 spec, spec, coefficients, destination_choice_size_terms.csv and annotation
 files unchanged, and follows ActivitySim 1.x (activitysim/abm/models/
-location_choice.py), without shadow pricing (none of the examples turn it
-on). Choosers are persons with their household, home zone and
+location_choice.py), with its shadow pricing (``shadow_pricing.py``: the
+step runs again until the zones' choosers match their sizes). Choosers are persons with their household, home zone and
 accessibility (1.x's ``persons_merged``), filtered by
 ``CHOOSER_FILTER_COLUMN_NAME`` (e.g. ``is_worker``) and segmented by
 ``CHOOSER_SEGMENT_COLUMN_NAME`` (e.g. income segment). For each segment, in
@@ -28,9 +28,9 @@ annotations run (``annotate_persons``, then ``annotate_households``).
 Random numbers come from each person's stream: the sample's draws, the
 mode choice preprocessor's (once per person), then the choice.
 
-The alternatives carry 1.x's shadow price columns at their values without
-shadow pricing: ``shadow_price_size_term_adjustment`` 1 and
-``shadow_price_utility_adjustment`` 0.
+The alternatives carry 1.x's shadow price columns: without shadow pricing,
+``shadow_price_size_term_adjustment`` 1 and ``shadow_price_utility_adjustment``
+0; with it, each zone's (``shadow_pricing.py``).
 """
 
 from __future__ import annotations
@@ -52,6 +52,7 @@ from ..spec.legacy import (
 )
 from ..store import Table
 from . import annotate
+from .shadow_pricing import ShadowPlan, ShadowPricer, shadow_plan
 from .runtime import plain
 from .segments import segment_problem
 from .tour_destination import (
@@ -108,6 +109,7 @@ class _Config:
     logsum_parameters: dict | None = None
     max_rows: int | None = None
     size_terms_file: str = "destination_choice_size_terms.csv"
+    shadow: ShadowPlan | None = None  # shadow pricing, when on
 
 
 def wants_presampling(configs_dirs) -> bool:
@@ -124,13 +126,11 @@ def wants_presampling(configs_dirs) -> bool:
     return zone_system == 2 and bool(load_top_settings(configs_dirs).get("want_dest_choice_presampling", True))
 
 
-def _load_legacy(configs_dirs, settings_file, step) -> _Config:
+def _load_legacy(configs_dirs, settings_file, step, data_dirs=(), households_sample_size=None) -> _Config:
     """Today's settings, specs, coefficients and annotations."""
     settings = read_settings(configs_dirs, settings_file)
     top = load_top_settings(configs_dirs)
     unsupported = [f"{k} ({why})" for k, why in _UNSUPPORTED.items() if settings.get(k)]
-    if top.get("use_shadow_pricing"):
-        unsupported.append("shadow pricing (use_shadow_pricing)")
     method = (settings.get("compute_settings") or {}).get("sample_method") or top.get("sample_method")
     if method not in (None, "inverse_cdf"):
         unsupported.append(f"sample_method: {method}")
@@ -189,29 +189,38 @@ def _load_legacy(configs_dirs, settings_file, step) -> _Config:
         modeled_size_table=settings.get("MODELED_SIZE_TABLE"),
         annotations=annotate.legacy_annotations(configs_dirs, settings, top, step),
         shift=not top.get("skip_failed_choices", True),  # as 1.x's utils_to_probs
+        shadow=shadow_plan(configs_dirs, data_dirs, settings, top, step, households_sample_size),
     )
 
 
-def school_location(configs_dirs: Sequence[str | Path], settings_file: str = "school_location.yaml",
-                    max_rows: int = 1_000_000) -> Component:
-    return location_choice_component(configs_dirs, "school_location", settings_file, max_rows)
+def school_location(configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | Path] = (),
+                    settings_file: str = "school_location.yaml", max_rows: int = 1_000_000,
+                    households_sample_size: int | None = None) -> Component:
+    """``data_dirs``: where saved shadow prices are; ``households_sample_size``: the run's,
+    if not settings.yaml's (shadow pricing's ctramp and daysim methods need a full run)."""
+    return location_choice_component(configs_dirs, "school_location", settings_file, max_rows, data_dirs,
+                                     households_sample_size)
 
 
-def workplace_location(configs_dirs: Sequence[str | Path], settings_file: str = "workplace_location.yaml",
-                       max_rows: int = 1_000_000) -> Component:
-    return location_choice_component(configs_dirs, "workplace_location", settings_file, max_rows)
+def workplace_location(configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | Path] = (),
+                       settings_file: str = "workplace_location.yaml", max_rows: int = 1_000_000,
+                       households_sample_size: int | None = None) -> Component:
+    return location_choice_component(configs_dirs, "workplace_location", settings_file, max_rows, data_dirs,
+                                     households_sample_size)
 
 
-def external_workplace_location(configs_dirs: Sequence[str | Path],
+def external_workplace_location(configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | Path] = (),
                                 settings_file: str = "external_workplace_location.yaml",
-                                max_rows: int = 1_000_000) -> Component:
+                                max_rows: int = 1_000_000, households_sample_size: int | None = None) -> Component:
     """SANDAG's external_workplace_location: 1.x's location choice (iterate_location_choice) with
     the external workers as choosers and the external zones' sizes."""
-    return location_choice_component(configs_dirs, "external_workplace_location", settings_file, max_rows)
+    return location_choice_component(configs_dirs, "external_workplace_location", settings_file, max_rows,
+                                     data_dirs, households_sample_size)
 
 
 def location_choice_component(configs_dirs: Sequence[str | Path], step: str, settings_file: str,
-                              max_rows: int = 1_000_000) -> Component:
+                              max_rows: int = 1_000_000, data_dirs: Sequence[str | Path] = (),
+                              households_sample_size: int | None = None) -> Component:
     """``step``: the 1.x step name (random streams depend on it)."""
     configs_dirs = [Path(d) for d in configs_dirs]
     path = find_config_file(configs_dirs, settings_file)
@@ -220,9 +229,11 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
     if is_model_file(path):
         from .location_choice_files import load_model_file
 
+        if load_top_settings(configs_dirs).get("use_shadow_pricing"):
+            raise NotImplementedError(f"{settings_file}: shadow pricing with asim_core's model files")
         cfg = load_model_file(path, configs_dirs, step)
     else:
-        cfg = _load_legacy(configs_dirs, settings_file, step)
+        cfg = _load_legacy(configs_dirs, settings_file, step, data_dirs, households_sample_size)
     max_rows = cfg.max_rows or max_rows
     new_format = cfg.language == "asim_core"
     presample = wants_presampling(configs_dirs)  # two-zone models: sampled by TAZ, then MAZ
@@ -250,6 +261,15 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
         if missing:
             raise MissingInputError(f"size terms use land_use columns {missing}, which don't exist")
         needs: dict[str, set[str]] = {"land_use": set(size_columns)}
+        if cfg.shadow is not None:
+            sp = cfg.shadow
+            if sp.size_table not in available:
+                raise MissingInputError(f"shadow pricing needs the {sp.size_table} table (initialize_households)")
+            needs[sp.size_table] = set(size_weights)
+            missing = sorted(set(sp.targets.values()) - set(available["land_use"]))
+            if missing:
+                raise MissingInputError(f"shadow pricing targets use land_use columns {missing}, which don't exist")
+            needs["land_use"] |= set(sp.targets.values())
         skims: set[str] = set()
         temps = {t.target for d in [*cfg.sample_defs.values(), *cfg.choice_defs.values()] for t in d.terms
                  if t.target}
@@ -310,44 +330,100 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
         problem = segment_problem("choosers", cfg.segment_col, seg_values, cfg.segments.values())
         if problem:
             ctx.warn(problem)
-        zones, sizes = _size_terms(ctx, size_weights, size_columns)
         orig_pos = ctx.skim_positions(np.asarray(cols[cfg.orig_col]))
+        pricer = None
+        if cfg.shadow is not None:
+            # the desired size (initialize_households' table, scaled as 1.x scales it)
+            sp = cfg.shadow
+            desired = pd.DataFrame({seg: np.asarray(ctx.column(sp.size_table, seg)) for seg in size_weights},
+                                   index=pd.Index(ctx.ids(sp.size_table), name="zone_id"))
+            land_use = None
+            if sp.targets:
+                lu_ids = ctx.ids("land_use")
+                land_use = pd.DataFrame({c: np.asarray(ctx.column("land_use", c)) for c in set(sp.targets.values())},
+                                        index=pd.Index(lu_ids, name="zone_id")).sort_index()
+            pricer = ShadowPricer(sp, cfg.segments, desired, land_use)
+            zones = pricer.desired_size.index.to_numpy()
+            sizes = {seg: pricer.desired_size[seg].to_numpy() for seg in size_weights}
+        else:
+            zones, sizes = _size_terms(ctx, size_weights, size_columns)
+        segment_of = pd.Series(seg_values, index=pd.Index(person_ids, name="person_id"))
+        procs = ctx.processes  # in worker processes, sizes are every process's added up (1.x)
+        # 1.x's trace files, written by its first process only
+        trace_dir = ctx.output_dir / "trace" if ctx.output_dir is not None and procs.speaks else None
+        if pricer is not None and procs.count > 1 and cfg.shadow.settings["WRITE_ITERATION_CHOICES"]:
+            raise NotImplementedError(f"{step}: shadow_pricing.yaml's WRITE_ITERATION_CHOICES in worker processes")
+
+        def choose(ids, probs):  # 1.x's make_choices, each person's next random number
+            return ctx.engine.choose(probs, ctx.random.uniform(CHANNEL, ids))
+
         chosen = np.full(len(person_ids), np.nan)
         dc_logsums = np.full(len(person_ids), np.nan)
         mc_logsums = np.full(len(person_ids), np.nan)
-        for seg, seg_id in cfg.segments.items():
-            sel = np.flatnonzero(seg_values == seg_id)
-            if not len(sel):
-                continue  # 1.x skips segments without choosers
-            size = sizes[seg]
-            alt_zones, alt_size = zones[size > 0], size[size > 0]
-            if not len(alt_zones):
-                raise ValueError(f"{step}: no zone has a size for segment '{seg}'")
-            if presample:  # two-zone models: by TAZ first, then MAZs within them
-                sample = _presample(ctx, sel, person_ids, cols, np.asarray(cols[cfg.orig_col]), alt_zones, alt_size,
-                                    cfg.sample_fns[seg], cfg.sample_size, cfg.shift, max_rows, channel=CHANNEL,
-                                    step=step, alt_values=ALT_VALUES)
-            else:
-                sample = _sample(ctx, sel, person_ids, cols, orig_pos, alt_zones, alt_size, cfg.sample_fns[seg],
-                                 cfg.sample_size, cfg.shift, max_rows, channel=CHANNEL, step=step,
-                                 alt_values=ALT_VALUES)
-            if cfg.model is not None:
-                purpose = cfg.logsum_purpose(seg)
-                sample[MODE_CHOICE_LOGSUM] = _logsums(
-                    ctx, cfg.model, resolved["bound"][seg], resolved["view"], purpose, cfg.periods_for(purpose),
-                    sample, person_ids, cols, cfg.alt_col, "person_id", channel=CHANNEL)
-            else:
-                sample[MODE_CHOICE_LOGSUM] = np.zeros(len(sample["tour"]))  # 1.x: 0.0 without logsums
-            zone_size = pd.Series(alt_size, index=alt_zones)
-            seg_chosen, seg_logsums = _choose(ctx, sel, person_ids, cols, orig_pos, sample, zone_size,
-                                              cfg.choice_fns[seg], cfg.shift, max_rows, cfg.alt_col, "person_id",
-                                              channel=CHANNEL, step=step, alt_values=ALT_VALUES)
-            chosen[sel] = seg_chosen
-            dc_logsums[sel] = seg_logsums
-            if cfg.mode_logsum_column:
-                key = pd.Series(sample[MODE_CHOICE_LOGSUM],
-                                index=pd.MultiIndex.from_arrays([sample["tour"], sample["zone"]]))
-                mc_logsums[sel] = key.reindex(pd.MultiIndex.from_arrays([sel, seg_chosen])).to_numpy()
+        active = np.ones(len(person_ids), dtype=bool)  # who chooses in this run
+        for iteration in range(1, (pricer.max_iterations if pricer else 1) + 1):
+            if pricer is not None and iteration > 1:
+                pricer.update(segment_of, choose)
+                if pricer.method == "simulation":  # only the persons drawn choose again
+                    active = np.isin(person_ids, pricer.sampled_persons.index.to_numpy())
+            for seg, seg_id in cfg.segments.items():
+                sel = np.flatnonzero((seg_values == seg_id) & active)
+                if not len(sel):
+                    continue  # 1.x skips segments without choosers
+                size = sizes[seg]
+                can = size > 0
+                alt_zones, alt_size = zones[can], size[can]
+                if not len(alt_zones):
+                    raise ValueError(f"{step}: no zone has a size for segment '{seg}'")
+                alt_values, zone_values = ALT_VALUES, ALT_VALUES
+                if pricer is not None:  # each zone's shadow price adjustments
+                    size_adj, util_adj = pricer.adjustments(seg)
+                    zone_values = {"shadow_price_size_term_adjustment": size_adj,
+                                   "shadow_price_utility_adjustment": util_adj}
+                    alt_values = {k: (v.reindex(alt_zones).to_numpy() if isinstance(v, pd.Series) else v)
+                                  for k, v in zone_values.items()}
+                if presample:  # two-zone models: by TAZ first, then MAZs within them
+                    closing = pricer is not None and pricer.method == "simulation"
+                    if pricer is not None:  # one value per MAZ, to average over each TAZ's
+                        alt_values = {k: np.broadcast_to(np.asarray(v, dtype=float), alt_zones.shape).copy()
+                                      for k, v in alt_values.items()}
+                    sample = _presample(ctx, sel, person_ids, cols, np.asarray(cols[cfg.orig_col]), alt_zones,
+                                        alt_size, cfg.sample_fns[seg], cfg.sample_size, cfg.shift, max_rows,
+                                        channel=CHANNEL, step=step, alt_values=alt_values, closing=closing)
+                else:
+                    sample = _sample(ctx, sel, person_ids, cols, orig_pos, alt_zones, alt_size, cfg.sample_fns[seg],
+                                     cfg.sample_size, cfg.shift, max_rows, channel=CHANNEL, step=step,
+                                     alt_values=alt_values)
+                if cfg.model is not None:
+                    purpose = cfg.logsum_purpose(seg)
+                    sample[MODE_CHOICE_LOGSUM] = _logsums(
+                        ctx, cfg.model, resolved["bound"][seg], resolved["view"], purpose, cfg.periods_for(purpose),
+                        sample, person_ids, cols, cfg.alt_col, "person_id", channel=CHANNEL)
+                else:
+                    sample[MODE_CHOICE_LOGSUM] = np.zeros(len(sample["tour"]))  # 1.x: 0.0 without logsums
+                zone_size = pd.Series(alt_size, index=alt_zones)
+                seg_chosen, seg_logsums = _choose(ctx, sel, person_ids, cols, orig_pos, sample, zone_size,
+                                                  cfg.choice_fns[seg], cfg.shift, max_rows, cfg.alt_col,
+                                                  "person_id", channel=CHANNEL, step=step, alt_values=zone_values)
+                chosen[sel] = seg_chosen
+                dc_logsums[sel] = seg_logsums
+                if cfg.mode_logsum_column:
+                    key = pd.Series(sample[MODE_CHOICE_LOGSUM],
+                                    index=pd.MultiIndex.from_arrays([sample["tour"], sample["zone"]]))
+                    mc_logsums[sel] = key.reindex(pd.MultiIndex.from_arrays([sel, seg_chosen])).to_numpy()
+            if pricer is None:
+                break
+            has = ~np.isnan(chosen)
+            choices = pd.Series(chosen[has].astype(np.int64), index=pd.Index(person_ids[has], name="person_id"),
+                                name="choice")
+            pricer.set_choices(choices, segment_of.reindex(choices.index), procs)
+            pricer.write_trace_files(trace_dir, iteration)
+            converged = pricer.check_fit(iteration)
+            if converged or iteration == pricer.max_iterations:
+                pricer.log_convergence()
+                pricer.write_choices(trace_dir)
+            if converged:
+                break
 
         persons: dict[str, np.ndarray] = {}
         dest = np.full(len(ids), NO_ZONE, dtype=np.int64)
@@ -359,13 +435,24 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
                 full[chooser_rows] = values
                 persons[name] = full
         out: dict = {}
+        if pricer is not None and cfg.shadow.price_table:  # before the modeled size, as 1.x adds them
+            prices = pricer.shadow_prices
+            out[cfg.shadow.price_table] = Table(cfg.shadow.price_table, prices.index.to_numpy(), "zone_id",
+                                                {c: prices[c].to_numpy() for c in prices.columns})
         if cfg.modeled_size_table:
-            columns = {}
-            for seg in size_weights:  # 1.x: every segment of the size terms, counts per zone
-                seg_id = cfg.segments.get(seg)
-                picks = chosen[seg_values == seg_id].astype(np.int64) if seg_id is not None else np.array([], int)
-                counts = pd.Series(picks).value_counts().reindex(zones, fill_value=0)
-                columns[seg] = counts.to_numpy().astype(int)
+            if pricer is not None:  # the last run's, every process's added up
+                columns = {seg: pricer.modeled_size[seg].to_numpy() for seg in size_weights}
+            else:
+                columns = {}
+                for seg in size_weights:  # 1.x: every segment of the size terms, counts per zone
+                    seg_id = cfg.segments.get(seg)
+                    picks = chosen[seg_values == seg_id].astype(np.int64) if seg_id is not None \
+                        else np.array([], int)
+                    counts = pd.Series(picks).value_counts().reindex(zones, fill_value=0)
+                    columns[seg] = counts.to_numpy().astype(int)
+                if procs.count > 1:  # 1.x adds up every process's (synchronize_modeled_size)
+                    total = procs.total(f"{step}_modeled_size", np.column_stack(list(columns.values())))
+                    columns = {seg: total[:, i] for i, seg in enumerate(columns)}
             out[cfg.modeled_size_table] = Table(cfg.modeled_size_table, zones, "zone_id", columns)
         made_values = {"persons": persons}
         annotate.run(ctx, resolved["annotations"], made_values)
@@ -379,6 +466,8 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
         targets = a.spec.targets
         provides.setdefault(a.table, [])
         provides[a.table] += [t for t in targets if t not in provides[a.table]]
+    if cfg.shadow is not None and cfg.shadow.price_table:
+        provides[cfg.shadow.price_table] = list(size_weights)
     if cfg.modeled_size_table:
         provides[cfg.modeled_size_table] = list(size_weights)
     component = Component(
@@ -387,10 +476,12 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
         provides=provides,
         resolve_needs=resolve_needs,
         description=f"{step.replace('_', ' ')}: {cfg.sample_size} sampled zones per person, "
-                    f"{len(cfg.segments)} segments{', mode choice logsums' if cfg.model else ''}",
+                    f"{len(cfg.segments)} segments{', mode choice logsums' if cfg.model else ''}"
+                    f"{f', shadow pricing ({cfg.shadow.method})' if cfg.shadow else ''}",
     )
     info.update(sample_specs=cfg.sample_defs, specs=cfg.choice_defs, logsum_model=cfg.model, trace_table="persons",
                 resolved=resolved, annotations=cfg.annotations,
-                generated_source="\n\n".join(src for _, _, src in cfg.choice_fns.values()))
+                generated_source="\n\n".join(src for _, _, src in cfg.choice_fns.values()),
+                shadow_pricing=cfg.shadow.method if cfg.shadow else None)
     component.info = info
     return component

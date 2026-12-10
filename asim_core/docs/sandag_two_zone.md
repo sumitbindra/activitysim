@@ -114,7 +114,9 @@ The whole model from the input files with every household of the example
 (settings overrides). The reference run:
 - 5,000 households, one process;
 - every step's tables saved;
-- shadow pricing off. SANDAG turns it on, and asim_core doesn't have it.
+- shadow pricing off. SANDAG turns it on; asim_core didn't have it then. It
+  has it now, checked against 1.x on this example separately
+  ([location choice](location_choice.md#shadow-pricing)).
 
 The run uses the `no_numexpr` patch, as the full-size references do. The
 disaggregate accessibility step evaluates arrays of 3.7 million rows. Above
@@ -233,7 +235,6 @@ might not expect. Each is in [the findings](../../asim1_findings/README.md):
 
 ## Not supported yet
 
-- **Shadow pricing**: SANDAG uses it, and the reference run turns it off.
 - **Three-zone models** (TAPs).
 - **Disaggregate accessibility options**:
   - proto tables from templates (`FROM_TEMPLATES`);

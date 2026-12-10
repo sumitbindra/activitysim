@@ -50,7 +50,7 @@ import multiprocessing
 import os
 import time
 from collections.abc import Sequence
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -228,12 +228,24 @@ def coalesce(parts: list[Store], rules_after: dict[str, tuple | None]) -> Store:
 # --- the worker ------------------------------------------------------------------------
 
 
+_BARRIER = None  # the group's barrier, given to each worker process as it starts (it can't be a task argument)
+
+
+def _set_barrier(barrier) -> None:
+    global _BARRIER
+    _BARRIER = barrier
+
+
 def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: str, names: list[str],
-            declared: frozenset[str] | None = None):
+            declared: frozenset[str] | None = None, count: int = 1, sync_dir: str | None = None,
+            output_dir: str | None = None):
     """One process: rebuild the steps, read its tables, run the steps, write its tables. ``declared``: the
-    skims the whole model declares (so the flipped files are the main process's)."""
+    skims the whole model declares (so the flipped files are the main process's). ``count``, ``sync_dir``:
+    the group's processes and where they add up values (processes.py); ``output_dir``: the run's (the
+    first process writes there what 1.x's first process writes for the run)."""
     t0 = time.perf_counter()
     from .model import build_steps
+    from .processes import ProcessGroup
     from .runner import Runner
     from .seams import Engine
     from .skims import open_skims
@@ -246,9 +258,16 @@ def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: s
     skims = open_skims(model.skims, model.configs, model.data_dirs) if model.skims else None  # as the main's
     store = read_tables(Path(in_dir), names)
     profiler = Profiler(split_memory=True)
+    group = ProcessGroup(k, count, _BARRIER, sync_dir) if count > 1 and _BARRIER is not None else None
     runner = Runner([components[s] for s in steps], Path(out_dir) / "run", base_seed=model.base_seed,
-                    skims=skims, engine=Engine(dict(model.seams)), save_outputs=False, declared_skims=declared)
-    runner.run(steps, store, profiler, start_note=f"process {k}")
+                    skims=skims, engine=Engine(dict(model.seams)), save_outputs=False, declared_skims=declared,
+                    output_dir=output_dir, processes=group)
+    try:
+        runner.run(steps, store, profiler, start_note=f"process {k}")
+    except BaseException:
+        if _BARRIER is not None:
+            _BARRIER.abort()  # the others stop instead of waiting for this one
+        raise
     written = write_tables(store, Path(out_dir) / "tables")
     return {"tables": written, "history": runner.history, "profile": profiler.records,
             "wall_s": time.perf_counter() - t0}
@@ -256,7 +275,8 @@ def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: s
 
 def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_dir: Path,
                            threads_per_process: int | None = None,
-                           declared: frozenset[str] | None = None) -> tuple[Store, GroupResult]:
+                           declared: frozenset[str] | None = None,
+                           output_dir: Path | None = None) -> tuple[Store, GroupResult]:
     """
     Split the store by 1.x's rules, run the group's steps in worker processes,
     and put the tables back together. Workers keep the main process's thread
@@ -264,6 +284,9 @@ def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_d
     digits depend on its thread count, so this keeps results 1.x's);
     ``threads_per_process`` sets them instead (e.g. CPUs / processes, to
     share the CPUs), which can change the last digits of some results.
+    The processes can add up values across the group (``processes.py``);
+    ``output_dir``: the run's, where the first process writes what 1.x's
+    first process writes for the whole run (shadow pricing's trace files).
     """
     n = group.num_processes
     t0 = time.perf_counter()
@@ -280,10 +303,17 @@ def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_d
     if threads_per_process:
         for v in THREAD_VARIABLES:
             os.environ[v] = str(threads_per_process)
+    barrier = ctx.Barrier(n)  # one task per process: each waits there for the others
+    sync_dir = work_dir / group.name / "totals"
     try:
-        with ProcessPoolExecutor(max_workers=n, mp_context=ctx) as pool:
+        with ProcessPoolExecutor(max_workers=n, mp_context=ctx, initializer=_set_barrier,
+                                 initargs=(barrier,)) as pool:
             futures = [pool.submit(_worker, k, model, group.steps, str(in_dirs[k]),
-                                   str(work_dir / group.name / f"process_{k}"), names, declared) for k in range(n)]
+                                   str(work_dir / group.name / f"process_{k}"), names, declared, n, str(sync_dir),
+                                   str(output_dir) if output_dir else None) for k in range(n)]
+            done, _ = wait(futures, return_when=FIRST_EXCEPTION)
+            if any(f.exception() is not None for f in done):
+                barrier.abort()  # a process failed (or died): the others stop waiting for it
             results = [f.result() for f in futures]
     finally:
         for v, old in saved.items():
@@ -397,7 +427,7 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
                 prepare_skims(skims, engine, declared)
                 prepared = True
             store, res = run_group_in_processes(g, model, store, out_dir / "processes", threads_per_process,
-                                                declared)
+                                                declared, output_dir=runner.output_dir)
             history = history + [group_record(g.name, store)]
             where, per_process = f"{g.num_processes} processes", res.process_wall_s
             own_peaks = [max((r.anon_peak_mb or 0.0) for r in prof) if prof else None for prof in res.profiles]

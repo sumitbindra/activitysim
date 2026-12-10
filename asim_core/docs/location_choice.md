@@ -51,7 +51,8 @@ accessibility, school location, workplace location, auto ownership.
 ## How 1.x does it
 
 For each step (`activitysim/abm/models/location_choice.py`, without
-shadow pricing, which none of the three examples turn on):
+shadow pricing, which none of the three examples turn on; with it, see
+[Shadow pricing](#shadow-pricing)):
 
 1. **Choosers:** persons with their household, home zone and
    accessibility (`persons_merged`), only those with the filter column set
@@ -106,6 +107,7 @@ mode choice preprocessor's draws, then the choice.
 - **The alternatives carry 1.x's shadow price columns**, at their values
   without shadow pricing: `shadow_price_size_term_adjustment` = 1 and
   `shadow_price_utility_adjustment` = 0. The specs multiply and add them.
+  With shadow pricing, each zone's prices.
 - **The logsums' preprocessor.** These steps ask for tour mode choice's
   `nontour_preprocessor`. In all three examples it is the same file as
   `preprocessor`, with fewer tables; the converter and loader check that.
@@ -136,7 +138,7 @@ annotate:
   persons: {derived: annotate_persons_workplace.csv, tables: [land_use]}
   households: {derived: annotate_households_workplace.csv, tables: [persons]}
 options:
-  shadow_pricing: false                 # not implemented yet
+  shadow_pricing: false                 # model files: not yet (1.x's files: yes)
 ```
 
 The annotations, converted:
@@ -187,10 +189,140 @@ non-mandatory scheduling: 0.99 s and 0.37 s (before: 1.05 s and 0.44 s).
 ARC mandatory scheduling, all households, `distinct_inputs`: 18.2 s
 (18.1–19.3), +288 MB (before: 19.2 s, +287 MB).
 
+## Shadow pricing
+
+1.x can run school and workplace location several times, moving each
+zone's attractiveness until the persons choosing each zone come close
+enough to the zone's size (`use_shadow_pricing: True`, settings in
+`shadow_pricing.yaml`; 1.x's `abm/tables/shadow_pricing.py`). asim_core
+now does the same, from the same files, in one process:
+`components/shadow_pricing.py`, called from location choice.
+
+**How 1.x does it.** Up to `MAX_ITERATIONS` runs of the step. After each,
+the persons choosing each zone, per segment (the modeled size), are
+compared with the zone's size (the desired size: the
+`<model>_destination_size` table `initialize_households` makes, scaled to
+the choosers on a full run). The step stops once few enough zones are off
+(`FAIL_THRESHOLD` percent of zones and segments, `PERCENT_TOLERANCE`,
+`SIZE_THRESHOLD`). Before each later run, every zone's price is updated by
+one of three methods (`SHADOW_PRICE_METHOD`):
+
+| Method | What the price does | Update | Runs on a household sample? |
+|---|---|---|---|
+| `ctramp` | multiplies the size term | times desired over modeled (damped by `DAMPING_FACTOR`); zones nobody chose keep theirs | no: 1.x warns and runs without |
+| `daysim` | is added to the utility | moved by the log of how far the modeled size should move, within `DAYSIM_PERCENT_TOLERANCE` and `DAYSIM_ABSOLUTE_TOLERANCE` | no: as ctramp |
+| `simulation` | -999 closes the zone to the segment | zones whose share of choosers is at or above their share of a land use column (`<model>_segmentation_targets`) close, for good; some of their persons, drawn with each person's next random number, choose again; the others keep their choices | yes; school and workplace only |
+
+Every run of a person's choice uses that person's next random numbers
+(1.x doesn't reset their positions between runs). In two-zone models,
+closing works through presampling: a TAZ stays open while any of its MAZs
+does, and closed MAZs get size 0 (1.x's `aggregate_size_terms`). The last
+prices become a table (`SHADOW_PRICE_TABLE`), saved prices can be the
+starting point (`LOAD_SAVED_SHADOW_PRICES`, the step's
+`SAVED_SHADOW_PRICE_TABLE_NAME` in the data folder, then
+`MAX_ITERATIONS_SAVED` runs), and each run's modeled sizes and prices are
+written to the trace folder as 1.x writes them.
+
+**Two 1.x details kept.** A full run is `households_sample_size: 0`; not
+setting it reads every household too, but 1.x doesn't count that as full,
+so it neither scales the size tables nor runs ctramp or daysim
+(`initialize_households` had treated it as full; fixed). And 1.x makes the
+`<model>_destination_size` tables only for the models listed in
+`shadow_pricing_models`, so a step shadow priced without being listed is
+refused before the run.
+
+**Results: exact.** MTC example, all 5,000 households, ten runs at most,
+starting from no saved prices (`asim_core/configs/shadow_pricing/mtc_<method>`), each
+method a separate 1.x run:
+
+| Method | School: runs | Workplace: runs | Columns after the last step | Output files | Each run's sizes and prices |
+|---|---|---|---|---|---|
+| ctramp | 10 (no convergence) | 10 (no convergence) | 226 of 226 exact | 40 of 40 | 42 of 42 files identical |
+| daysim | 10 (no convergence) | 10 (no convergence) | 226 of 226 exact | 40 of 40 | 42 of 42 |
+| simulation | 10 (no convergence) | 4 (converged) | 226 of 226 exact | 40 of 40 | 30 of 30 |
+
+Every step after location choice ran in asim_core from the input files
+too, so the choices carry through the whole model. Times for the two
+steps (one process, seconds): ctramp school 1.05 and workplace 3.39
+against 1.x's 19.5 and 37.9; simulation 0.35 and 0.58 against 6.3 and
+9.8.
+
+SANDAG's two-zone example (simulation, 5,000 households, as its own
+settings: 10 runs at most, `FAIL_THRESHOLD` 1) found something about 1.x
+first: **1.x stops in workplace location's third run.** By then, zones
+are closed for the military segment until 61 households (1.22%) have no
+open zone to sample; 1.x skips them, then stops because more than its
+allowed 0.10% were skipped. That comes from SANDAG's settings on a
+sample (every work segment shares one employment target, and military
+jobs are in few zones), not from asim_core, which doesn't skip households
+and would stop there with an error. So two 1.x runs:
+
+| 1.x run | Compared after | Columns | Each run's sizes and prices |
+|---|---|---|---|
+| SANDAG's settings | `school_location` (10 runs, no convergence) | 1,225 of 1,225 exact | 21 of 21 identical |
+| `MAX_ITERATIONS: 2` (`asim_core/configs/shadow_pricing/sandag_iter2`) | `workplace_location` (2 runs) | 1,255 of 1,255 exact | 10 of 10 |
+
+The second run closes most zones after the first update (school: 3,469
+of 3,496 MAZ-segment pairs; workplace: 4,949 of 6,118), so the TAZ step
+of presampling runs with closed zones. External workplace location is on
+`shadow_pricing_models`, but simulation is only for school and workplace,
+so 1.x runs it once, and so does asim_core.
+
+With those choices, the rest of SANDAG's model also runs in asim_core from
+the input files: after `write_tables`, **1,988 of 1,988 columns exact**
+against the second 1.x run (30.3 million values; asim_core 71.6 s in one
+process). The runs (`$EX`: SANDAG's example folder, as in
+[the two-zone notes](sandag_two_zone.md)):
+
+```bash
+python asim_core/harness/run_asim1.py --example-dir $EX --configs $PWD/asim_core/configs/shadow_pricing/sandag_iter2 configs/common configs/resident --data data --ext extensions --households 5000 --set use_shadow_pricing=True cleanup_pipeline_after_run=False --patch no_numexpr --out asim_core/work/sandag_abm3/asim1_5k_sp2
+```
+
+```bash
+python asim_core/harness/run_standalone.py --example-dir $EX --configs $PWD/asim_core/work/sandag_abm3/asim1_5k_sp2/_overlay_configs $PWD/asim_core/configs/shadow_pricing/sandag_iter2 configs/common configs/resident --data data --asim1-out asim_core/work/sandag_abm3/asim1_5k_sp2 --through write_tables --read-skim-cache true --out asim_core/work/sandag_abm3/core_sp2_all
+```
+
+The 1.x runs, then asim_core from the input files through the last step
+(`<m>`: `ctramp`, `daysim` or `simulation`; each folder's
+`shadow_pricing.yaml` sets the method; in 2 processes: [multiprocessing](multiprocess.md#shadow-pricing)):
+
+```bash
+python asim_core/harness/run_asim1.py --configs $PWD/asim_core/configs/shadow_pricing/mtc_<m> configs --households 0 --set use_shadow_pricing=True --out asim_core/work/shadow/asim1_mtc_<m>
+```
+
+```bash
+python asim_core/harness/run_standalone.py --configs $PWD/asim_core/work/shadow/asim1_mtc_<m>/_overlay_configs $PWD/asim_core/configs/shadow_pricing/mtc_<m> configs --asim1-out asim_core/work/shadow/asim1_mtc_<m> --through summarize --out asim_core/work/shadow/core_mtc_<m>
+```
+
+`tests/test_shadow_pricing.py` checks each method's arithmetic on small
+tables and, when those 1.x runs exist, both steps with each method from
+1.x's saved state: every column and every run's trace files.
+
+**In worker processes too.** After each run, 1.x adds up every process's
+modeled sizes (`synchronize_modeled_size`), so every process compares the
+whole region's choices with the zones' sizes, gets the same prices and
+stops after the same run; asim_core does the same (`processes.py`; details
+in [multiprocessing](multiprocess.md#shadow-pricing)). MTC example in 2
+processes (`configs_mp`), against 1.x in 2 processes:
+
+| Method | School: runs | Workplace: runs | Output files | Each run's sizes and prices |
+|---|---|---|---|---|
+| ctramp | 10 | 10 | 39 of 39 exact | 42 of 42 files identical |
+| daysim | 10 | 10 | 39 of 39 exact | 42 of 42 |
+| simulation | 5 | 4 | 39 of 39 exact | 20 of 20 |
+
+Simulation's school location stops after 5 runs in 2 processes, against
+10 in one, in 1.x too: it also stops once no process had anyone left to
+re-choose, but it counts those processes only in multiprocess runs (in
+one process the count stays 1, so the step runs on to `MAX_ITERATIONS`
+with nothing left to change). The choices are the same: the modeled sizes
+of runs 1 to 5 are identical in 1.x's two runs.
+
+**Not yet:** shadow pricing from the model file format.
+
 ## Not supported yet
 
-Shadow pricing (none of the examples use it; next), preprocessors in
-location choice, two- and three-zone systems (presampling), saving the
+Preprocessors in location choice, three-zone systems (TAPs), saving the
 sample table, estimation, and the mode choice logsum of the chosen zone as
 an output (`MODE_CHOICE_LOGSUM_COLUMN_NAME` is implemented but no example
 sets it, so it is untested against 1.x).

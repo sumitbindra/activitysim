@@ -116,6 +116,37 @@ def test_mtc_in_two_processes_matches_1x_in_two_processes(tmp_path):
     assert "39 of 39 exact" in summary
 
 
+@pytest.mark.parametrize("method", ["simulation", "ctramp", "daysim"])
+def test_shadow_pricing_in_two_processes_matches_1x_in_two_processes(tmp_path, method):
+    """School and workplace location shadow priced in worker processes: each run's modeled sizes are added up
+    across processes before prices are updated, as 1.x's synchronize_modeled_size does, so every output file
+    and every run's trace files (sizes and prices) are 1.x's. Simulation also counts the processes with persons
+    left to re-choose (1.x stops on none, which it checks only in multiprocess runs)."""
+    import filecmp
+    import sys
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[2]
+    work = repo / "asim_core" / "work" / "shadow"
+    mp_run = work / f"asim1_mp2_{method}"
+    if not (mp_run / "final_trips.csv").exists():
+        pytest.skip(f"needs 1.x's 2-process MTC run with {method} shadow pricing (docs/multiprocess.md)")
+    sys.path.insert(0, str(repo / "asim_core" / "harness"))
+    import run_multiprocess
+
+    rc = run_multiprocess.main(["--configs", str(mp_run / "_overlay_configs"), str(repo / "asim_core" / "configs" / "shadow_pricing" / f"mtc_{method}"),
+                                "configs_mp", "configs", "--asim1-out", str(mp_run), "--out", str(tmp_path / "mp"),
+                                "--read-skim-cache", "true"])
+    summary = (tmp_path / "mp" / "summary.md").read_text(encoding="utf-8")
+    assert rc == 0, summary
+    assert "39 of 39 exact" in summary
+    ours = tmp_path / "mp" / "run" / "output" / "trace"
+    theirs = {p.name.rsplit("-", 1)[0] + ".csv": p for p in (mp_run / "trace").glob("shadow_price_*.csv")}
+    assert len(theirs) >= 20 and sorted(p.name for p in ours.glob("shadow_price_*.csv")) == sorted(theirs)
+    for name, path in theirs.items():
+        assert filecmp.cmp(ours / name, path, shallow=False), name
+
+
 PROTO = ["proto_households", "proto_persons", "proto_tours"]  # SANDAG's mp_disaggregate_accessibility
 
 

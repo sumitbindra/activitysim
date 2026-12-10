@@ -60,9 +60,16 @@ def term_values(terms: Iterable, n: int, n_terms: int | None = None) -> np.ndarr
           description="stack all term values (terms x choosers, 64-bit) and multiply by the "
                       "coefficients in one matrix product, as ActivitySim 1.x does")
 def utilities(terms: Iterable, coefficients: np.ndarray, n: int) -> np.ndarray:
-    """(choosers x alternatives) utilities from term values and (terms x alternatives) coefficients."""
+    """(choosers x alternatives) utilities from term values and (terms x alternatives) coefficients.
+
+    The coefficients go in column order, as 1.x's ``spec.astype(np.float64).values`` (pandas gives a
+    frame's values as the transpose of its column blocks). For one chooser NumPy hands the product to
+    BLAS's vector-matrix routine, which adds the terms up in a different order for each layout: in the
+    other layout, one chooser's utilities can differ from 1.x's in the last bit (MTC, shadow pricing
+    in 2 processes: one person left alone to choose again). From two choosers on, both layouts agree.
+    """
     values = term_values(terms, n, n_terms=coefficients.shape[0])
-    return np.dot(values.transpose(), coefficients)
+    return np.dot(values.transpose(), np.asfortranarray(coefficients))
 
 
 @register("interaction_utilities", "sequential", reference=True,
