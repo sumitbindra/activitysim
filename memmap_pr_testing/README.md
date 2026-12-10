@@ -58,6 +58,13 @@ Checked with:
 - the CI suites above, on both branches (`pr-memmap-flipped` at `1b42ffd`,
   `pr-memmap-shared-whole-skims` at `59c2d1a`): all passed, `activitysim.core`
   291 and 296 with their 9 expected failures, the others as above;
+- the CI suites again on `pr-memmap-shared-whole-skims` with the fix for
+  workers writing the same skim's file at once on Windows (`ab419b9`, not
+  pushed to that branch until it's confirmed on Windows; it's in
+  `test-five-prs`): all passed, `activitysim.core` 299 with its 9 expected
+  failures; its skim tests 14 passed, and the 3 new ones fail without the
+  fix; `prototype_mtc` in two processes with `shared` identical to skims in
+  memory;
 - `prototype_mtc` in two processes (`configs_mp`) with `flipped`, with
   `private` and with `shared`, run three times from one cache folder:
   as it is; after the OMX file's modification time moved on, as if
@@ -131,6 +138,7 @@ from 3 and 4 their branches'. Its SANDAG full-scale runs are in
 | `windows_check.py` | pull request 1 on this computer: 1.x's skim tests, and the MTC and SEMCOG examples against skims in memory (20 to 40 minutes) |
 | `sandag_laptop.py` | both pull requests on SANDAG's full-scale model (a day or more); `--processes N` runs it with 1.x's own multiprocessing |
 | `labels_windows_check.py` | pull request 4 on this computer: 1.x's skim tests, and the MTC, ARC and SEMCOG examples on `main` and the branch, compared and timed (30 to 60 minutes) |
+| `windows_race_check.py` | pull request 5 on this computer: 16 processes write and map the same skims' files at once, as a run's workers do with `memmap_whole_skims: shared`, using the installed ActivitySim; counts refused opens (about a minute) |
 
 ## How they were checked
 

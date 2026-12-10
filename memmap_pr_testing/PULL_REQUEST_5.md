@@ -8,10 +8,11 @@
 
 This builds on #PR2 (`memmap_skim_access: flipped`), which builds on #PR1.
 Until those are merged, this branch holds their commits too. This pull
-request's own changes are two commits, "Flipped skims: skims read whole can
-be shared by the processes" and "Shared skims read whole: write new files
-when the skim files are rewritten"; the merge between them brings in #PR2's
-last commit, which the second one builds on. It's separate so that it can be
+request's own changes are three commits: "Flipped skims: skims read whole
+can be shared by the processes", "Shared skims read whole: write new files
+when the skim files are rewritten" and "Shared skims read whole: on Windows,
+never replace a file another process may be opening"; the merge between the
+first two brings in #PR2's last commit, which the second one builds on. It's separate so that it can be
 taken or left on its own: it changes no result, it's off by default, and
 on the machine we could test it on at full scale it made no difference
 (below).
@@ -97,8 +98,12 @@ can be closed without affecting #PR2.
 
 - `activitysim/core/flipped_skims.py`: with `shared`, a skim read whole
   is written to a `.npy` file of its own (under a temporary name, then
-  moved into place) and mapped; a file another process has written
-  meanwhile is kept and used. The flipped files and these files share a
+  given its name) and mapped; a file another process has written
+  meanwhile is kept and used. On Windows a file already in place is never
+  replaced (`os.rename`, not `os.replace`), and opening or renaming a file
+  that's refused for a moment (`PermissionError`) is tried again, for up to
+  30 seconds. A temporary file that can't be deleted is left, with a
+  warning, instead of stopping the run. The flipped files and these files share a
   `MappedFile` class for the mapping and the read-ahead. A file's name
   holds the fingerprint and version #PR2 gives the flipped files; the file
   from an earlier version of the skim's OMX file is deleted.
@@ -109,8 +114,11 @@ can be closed without affecting #PR2.
 - `activitysim/core/test/test_flipped_skims.py`: skims read whole into
   files of their own, mapped, and used as they are by a second reader;
   kept in memory when the drive has no room for their files; a file
-  another process has written meanwhile kept; a value other than
-  `private` or `shared` refused. `test_shared_whole_skims_when_skims_change`:
+  another process has written meanwhile kept; on Windows, the first file
+  put in place kept when a second process gives its file the same name, a
+  refused open tried again (and raised after 30 seconds, or at once
+  elsewhere), and a temporary file that can't be deleted left; a value
+  other than `private` or `shared` refused. `test_shared_whole_skims_when_skims_change`:
   one of two OMX files rewritten between runs, with its skims' values
   doubled, gives new files for its skims only (read whole, and flipped),
   the earlier ones deleted, and the new values.
@@ -156,6 +164,11 @@ can be closed without affecting #PR2.
 - SANDAG at full scale on the Windows 11 laptop, as above: the skim tests
   passed, and the runs with `shared` were identical to those with
   `private`.
+- `memmap_pr_testing/windows_race_check.py` in our testing branch: 16
+  processes, released together, write and map the same 100 skims' files
+  with this code, as a run's workers do. Here (Linux), each skim's file was
+  written by 5 or 6 processes, with no errors before or after the third
+  commit, as expected: Linux doesn't refuse opening a file being replaced.
 
 ## For reviewers
 
@@ -168,10 +181,20 @@ can be closed without affecting #PR2.
 - **A process keeps every file it has used mapped** (mapping costs address
   space, not memory) and asks for the file's pages once for each batch of
   zone pairs, as #PR2 does for the flipped files.
-- **Two processes writing the same file at once** each write it under
-  their own temporary name, and one is kept. On Windows, a file another
-  process has mapped can't be replaced: the second one is dropped, and
-  that process maps the first.
+- **Processes writing the same file at once** each write it under their
+  own temporary name, and the first one put in place is kept. A
+  multiprocess run's workers go through a step at about the same pace, so
+  this is common: in a 16-process run of TransLink's model, each skim's file
+  was written by 6 or 7 processes. On Windows, the others' files are never
+  put in place over it. `os.replace` would succeed while no process has the
+  file mapped yet, and while it replaces the file, a process opening it is
+  refused (`PermissionError: [Errno 13] Permission denied`). The second
+  commit's version did that, and it stopped that run after 20 minutes in
+  `mandatory_tour_scheduling`. Opening is also tried again if refused, for
+  up to 30 seconds, since the new file can be held for a moment as it's
+  renamed, or by an antivirus scanner reading it. On Linux and macOS,
+  `os.replace` is kept: a process that has the file open keeps the one it
+  opened.
 - **The 10 GB floor** is checked before each file is written
   (`shutil.disk_usage`). Below it, the skim is kept in the process's
   memory, as `private` keeps it, so a full drive slows nothing and fails
