@@ -1451,15 +1451,19 @@ each put its copy in place with `os.replace`. On Windows that succeeds
 while no process has the file mapped yet, and a process opening the file
 while it's being replaced is refused. Every worker that failed had just
 written the file itself. The SANDAG laptop runs, in 3 processes on
-accessibility's 14 skims, never hit it. Pull request 5's third commit puts
-a file in place on Windows only if none is there (`os.rename`), tries a
-refused open or rename again for up to 30 seconds (a new file can also be
-held by an antivirus scanner), and leaves a temporary file that can't be
-deleted instead of stopping. `windows_race_check.py` on `memmap-pr-testing`
-makes 16 processes race over 100 skims' files the same way, in about a
-minute: here (Linux, where opens aren't refused) 5 or 6 processes wrote
-each file, with no errors before or after the fix. MTC's example in two
-processes with `shared`: identical to skims in memory.
+accessibility's 14 skims, never hit it. The fix puts a file in place on
+Windows only if none is there (`os.rename`), tries a refused open or
+rename again for up to 30 seconds (a new file can also be held by an
+antivirus scanner), and leaves a temporary file that can't be deleted
+instead of stopping. Pull request 2's flipped files could meet the same
+race (two runs sharing a cache folder), so the fix is a fifth commit
+there, and pull request 5 merges it and writes and opens its files the same
+way. `windows_race_check.py` on `memmap-pr-testing` makes 16 processes
+race over 100 skims' files the same way, in about a minute: on the user's
+Windows machine, 13 of 1,600 opens were refused before the fix and none
+after; here (Linux, where opens aren't refused) 5 or 6 processes wrote
+each file, with no errors before or after. MTC's example in two processes
+with `shared`: identical to skims in memory.
 
 The pull requests' descriptions and the laptop's reports are on the
 branch `memmap-pr-testing`. The prototype and the probes that measured
