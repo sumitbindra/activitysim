@@ -129,3 +129,17 @@ def as_comparisons(rows, step: str):
     return [ColumnComparison(step=step, table="(file)", column=name, rows=1, mismatched=int(status != "exact"),
                              max_abs_diff=None, status=status, dtype="", reference_dtype="", note=note)
             for name, status, note in rows]
+
+
+if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) != 3:
+        sys.exit("usage: python compare_outputs.py <asim_core's output folder> <1.x's output folder>")
+    rows = compare_output_files(Path(sys.argv[1]), Path(sys.argv[2]))
+    width = max((len(name) for name, _, _ in rows), default=0)
+    for name, status, note in rows:
+        print(f"{name:<{width}}  {status:<9}  {note}")
+    exact = sum(status == "exact" for _, status, _ in rows)
+    print(f"\n{exact} of {len(rows)} files exact")
+    sys.exit(0 if rows and exact == len(rows) else 1)

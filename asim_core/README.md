@@ -114,6 +114,54 @@ Problems and possible improvements found in 1.x itself are kept separately,
 written so they can be reported to the ActivitySim project:
 [../asim1_findings/README.md](../asim1_findings/README.md).
 
+## Using it in place of ActivitySim
+
+asim_core runs a model from the same folders and settings as ActivitySim
+1.x's `activitysim run`, and writes the same output files:
+
+```bash
+pip install "asim-core[omx,asim1] @ git+https://github.com/sumitbindra/activitysim.git@claude/friendly-carson-cmkzsr#subdirectory=asim_core"
+```
+
+```bash
+asim_core run -w path/to/model -c configs -d data -o output -e extensions
+```
+
+The arguments are 1.x's (`-w`, `-c`, `-d`, `-o`, `-e`, `-m [N]`,
+`--households_sample_size`); the settings are the model's own (`models`,
+`multiprocess` and `multiprocess_steps`, `households_sample_size`,
+`rng_base_seed`). 1.x's options that only tune 1.x (chunking, sharrow's
+cache) are accepted and ignored: asim_core doesn't chunk, and runs without
+sharrow.
+
+**Every step of the model runs, ported or not.** A step asim_core has runs
+in asim_core. Any other step runs with ActivitySim 1.x's own code inside the
+same run, through the bridge (`bridge.py`): a region's own steps from its
+extensions folder, 1.x steps asim_core doesn't have, and options asim_core
+doesn't support yet. The run's tables go to 1.x, 1.x runs the step with its
+own random streams, and the tables it wrote come back, so a bridged step's
+results are exactly 1.x's (on MTC's example, every step but the three that
+describe the whole run bridged at once: all 40 output files 1.x's). Bridged
+steps need 1.x installed (the `asim1` extra, or the region's own build) and
+run at 1.x's speed. `--bridge STEP` runs a step in 1.x even where asim_core
+has it, e.g. a step a region's own build of 1.x changes.
+
+To see which steps asim_core runs and which run with 1.x's code, without
+running anything:
+
+```bash
+asim_core check -w path/to/model -c configs -d data -e extensions
+```
+
+To check a run against 1.x's on the same inputs (sharrow off), file by file:
+
+```bash
+python asim_core/harness/compare_outputs.py path/to/asim_core/output path/to/1x/output
+```
+
+How a region's own steps fit in, and when to port one:
+[docs/extensions.md](docs/extensions.md).
+
 ## Rules
 
 * **Dependencies:** only widely used libraries maintained by large
@@ -328,7 +376,7 @@ written (`components/free_parking.py`).
 
 `override_hh_ids`, annotations of tours and trips outside mode choice,
 Parquet skim files, three-zone systems (TAP), starting a run from asim_core's own saved
-state, a command-line `run` for agency model loops, estimation, and
+state (`--resume`), estimation, and
 peak-memory measurement on macOS. The loader names any unsupported setting
 it finds instead of running a partial model.
 
