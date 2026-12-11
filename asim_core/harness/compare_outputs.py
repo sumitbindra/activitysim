@@ -6,6 +6,8 @@ Comparing the files the output steps write with 1.x's (harness code; reads
   mappings and the file's shape and version;
 * CSV tables and the data dictionary: byte for byte, except the checkpoint
   table's timestamps (each run's own) and the times in nothing else;
+* parquet tables (``file_type: parquet``): the same columns, types and
+  values (each file's own metadata, e.g. the writer's version, aside);
 * skim_usage.txt: the same lines (1.x writes them in Python set order,
   which changes from run to run);
 * summarize/*.csv: byte for byte.
@@ -22,11 +24,11 @@ from pathlib import Path
 
 import numpy as np
 
-OUTPUT_PATTERNS = ("*.omx", "final_*.csv", "data_dict.csv", "data_dict.txt", "skim_usage.txt", "summarize/*.csv")
+OUTPUT_PATTERNS = ("*.omx", "final_*.csv", "final_*.parquet", "data_dict.csv", "data_dict.txt", "skim_usage.txt", "summarize/*.csv")
 
 
 # the files each output step writes
-STEP_PATTERNS = {"write_trip_matrices": ["*.omx"], "write_tables": ["final_*.csv"],
+STEP_PATTERNS = {"write_trip_matrices": ["*.omx"], "write_tables": ["final_*.csv", "final_*.parquet"],
                  "write_data_dictionary": ["data_dict.csv", "data_dict.txt"], "track_skim_usage": ["skim_usage.txt"],
                  "summarize": ["summarize/*.csv"]}
 # files that depend on the steps run before (when each column first appeared, which skims were read):
@@ -59,6 +61,8 @@ def compare_output_files(ours: Path, theirs: Path, steps=None, skip=()) -> list[
 def _compare(a: Path, b: Path) -> tuple[str, str]:
     if a.suffix == ".omx":
         return _compare_omx(a, b)
+    if a.suffix == ".parquet":
+        return _compare_parquet(a, b)
     if a.name == "skim_usage.txt":
         la = a.read_text(encoding="utf-8", errors="replace").splitlines()  # 1.x writes text files in the system encoding
         lb = b.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -74,6 +78,39 @@ def _compare(a: Path, b: Path) -> tuple[str, str]:
     if da == db:
         return "exact", f"byte for byte ({len(da):,} bytes)"
     return "different", _first_difference(da.decode().splitlines(), db.decode().splitlines())
+
+
+def _compare_parquet(a: Path, b: Path) -> tuple[str, str]:
+    """Two parquet tables: the same columns in the same order, types and values (NaN equal to NaN),
+    the pandas index included; the files' own metadata aside."""
+    import pyarrow.parquet as pq
+
+    ta, tb = pq.read_table(a), pq.read_table(b)
+    if ta.equals(tb, check_metadata=False):
+        return "exact", f"{ta.num_rows:,} rows, {ta.num_columns} columns, every value"
+    if ta.column_names != tb.column_names:
+        only_a = [c for c in ta.column_names if c not in tb.column_names]
+        only_b = [c for c in tb.column_names if c not in ta.column_names]
+        return "different", (f"columns differ: only here {only_a[:6]}, only in 1.x {only_b[:6]}"
+                             if only_a or only_b else "the same columns in another order")
+    if ta.num_rows != tb.num_rows:
+        return "different", f"{ta.num_rows:,} vs {tb.num_rows:,} rows"
+    notes = []
+    for name in ta.column_names:
+        ca, cb = ta.column(name), tb.column(name)
+        if ca.type != cb.type:
+            notes.append(f"{name}: type {ca.type} vs {cb.type}")
+        elif not ca.equals(cb):
+            va, vb = ca.to_pandas(), cb.to_pandas()
+            diff = ~((va == vb) | (va.isna() & vb.isna()))
+            if diff.any():
+                i = int(diff.to_numpy().argmax())
+                notes.append(f"{name}: {int(diff.sum()):,} values, first at row {i}: {va.iloc[i]!r} vs {vb.iloc[i]!r}")
+            else:
+                notes.append(f"{name}: the same values, stored differently (chunks or dictionary)")
+    if notes and all("stored differently" in n for n in notes):
+        return "exact", f"{ta.num_rows:,} rows, {ta.num_columns} columns, every value (stored differently)"
+    return "different", "; ".join(notes[:4]) + (f"; and {len(notes) - 4} more columns" if len(notes) > 4 else "")
 
 
 def _without(path: Path, column: str) -> list[list[str]]:

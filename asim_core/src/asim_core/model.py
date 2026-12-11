@@ -149,7 +149,7 @@ def build_steps(configs: Sequence[str | Path], data_dirs: Sequence[str | Path],
             if name in forced:
                 reason = "named to run in 1.x"
             elif name in factories:
-                reason = "asim_core can't build it: " + " ".join(not_built.get(factories[name], "").split())[:200]
+                reason = "asim_core can't build it: " + " ".join(not_built.get(factories[name], "").split())
             else:
                 reason = "not in asim_core"
             out.append(bridged_step(name, bridge, reason))

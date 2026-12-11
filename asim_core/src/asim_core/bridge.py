@@ -225,6 +225,37 @@ def bridged_step(step: str, spec: BridgeSpec, reason: str = ""):
                      info={"bridged": True, "reason": reason})
 
 
+def cross_process_reason(step: str, configs, models) -> str | None:
+    """
+    Why 1.x's code for ``step`` can't run in worker processes through the
+    bridge, or None if it can. In a multiprocess run, 1.x adds up some steps'
+    choices across every process while they run: shadow pricing's modeled
+    sizes (location choice) and park-and-ride lots' use (tour mode choice's
+    capacity iterations). Through the bridge each worker process runs 1.x on
+    its own households alone, so those sums, and the results, would be wrong.
+    Such a step must run in asim_core, or the model in one process.
+    """
+    from .components.shadow_pricing import shadow_settings
+    from .spec.legacy import load_top_settings, read_settings
+
+    top = load_top_settings(configs)
+    if top.get("use_shadow_pricing"):
+        try:
+            priced = (shadow_settings(configs).get("shadow_pricing_models") or {}).values()
+        except FileNotFoundError:
+            priced = ()
+        if step in priced:
+            return "shadow pricing (1.x adds up every process's choices in each iteration)"
+    if step == "tour_mode_choice" and "park_and_ride_lot_choice" in models:
+        try:
+            pnr = read_settings(configs, "park_and_ride_lot_choice.yaml") or {}
+        except FileNotFoundError:
+            pnr = {}
+        if pnr.get("ITERATE_WITH_TOUR_MODE_CHOICE") and int(pnr.get("MAX_ITERATIONS", 1) or 0) > 0:
+            return "park-and-ride lot capacity (1.x adds up every process's lot use in each iteration)"
+    return None
+
+
 def _settings_fields(workflow) -> set[str]:
     from activitysim.core.configuration import Settings
 

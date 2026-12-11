@@ -73,6 +73,7 @@ def main(argv=None) -> int:
     run.add_argument("-p", "--pipeline", metavar="FILE", help=argparse.SUPPRESS)
     check = sub.add_parser("check", help="say which steps asim_core runs and which run with 1.x's code")
     _add_model_args(check)
+    check.add_argument("--out", metavar="FILE", help="also write the report to this file (UTF-8)")
     args = parser.parse_args(argv)
     if args.command == "run":
         if not args.fast:  # one thread, as 1.x's command line (before NumPy loads)
@@ -123,32 +124,74 @@ def _plan(args, configs, data_dirs, ext, output_dir):
     return settings, models, households, spec, components, not_built
 
 
+def _worker_steps(settings, models, args) -> set[str]:
+    """The steps a multiprocess run runs in worker processes (groups sliced by households)."""
+    if not (bool(settings.get("multiprocess")) or args.multiprocess not in (False, None)):
+        return set()
+    from .multiprocess import IN_PROCESSES, plan_groups
+
+    forced = args.multiprocess if args.multiprocess not in (False, None, -1) else None
+    return {s for g in plan_groups(settings, models)
+            if g.sliced and g.slice_tables[0] in IN_PROCESSES and (forced or g.num_processes) > 1
+            for s in g.steps}
+
+
+def _cross_process(configs, models, components, worker_steps) -> dict[str, str]:
+    """Bridged steps that can't run with 1.x's code in worker processes, and why (bridge.py)."""
+    from .bridge import cross_process_reason
+
+    out = {}
+    for step in models:
+        comp = components.get(step)
+        if comp is not None and comp.info.get("bridged") and step in worker_steps:
+            why = cross_process_reason(step, configs, models)
+            if why:
+                out[step] = why
+    return out
+
+
+def _cross_process_message(step, why, reason) -> str:
+    return (f"runs in worker processes, where 1.x's code can't run it: {why}. It needs asim_core to run it "
+            f"({reason or 'not in asim_core'}), or the model in one process (multiprocess: False)")
+
+
 def check_model(args) -> int:
     from .bridge import asim1_available
 
     working, configs, data_dirs, ext = _model_paths(args)
-    _, models, _, spec, components, not_built = _plan(args, configs, data_dirs, ext, working / "output")
+    settings, models, _, spec, components, not_built = _plan(args, configs, data_dirs, ext, working / "output")
+    blocked = _cross_process(configs, models, components, _worker_steps(settings, models, args))
     rows = []
     for step in models:
         comp = components.get(step)
         if comp is None:
             rows.append((step, "can't run", "asim_core can't build it, and the bridge is off (--no-bridge)"))
+        elif step in blocked:
+            rows.append((step, "can't run", _cross_process_message(step, blocked[step], comp.info.get("reason"))))
         elif comp.info.get("bridged"):
             rows.append((step, "1.x (bridge)", comp.info.get("reason", "")))
         else:
             rows.append((step, "asim_core", ""))
     width = max(len(s) for s, _, _ in rows)
-    for step, who, why in rows:
-        print(f"{step:<{width}}  {who:<12}  {why}")
+    lines = [f"{step:<{width}}  {who:<12}  {why if len(why) <= 100 else why[:99] + '…'}" for step, who, why in rows]
     bridged = sum(w == "1.x (bridge)" for _, w, _ in rows)
     missing = sum(w == "can't run" for _, w, _ in rows)
-    print(f"\n{len(rows)} steps: {len(rows) - bridged - missing} in asim_core, {bridged} with 1.x's code"
-          + (f", {missing} can't run" if missing else ""))
+    lines.append(f"\n{len(rows)} steps: {len(rows) - bridged - missing} in asim_core, {bridged} with 1.x's code"
+                 + (f", {missing} can't run" if missing else ""))
+    long = [(step, why) for step, _, why in rows if len(why) > 100]
+    if long:
+        lines.append("\nIn full:")
+        lines += [f"\n{step}: {why}" for step, why in long]
+    status = 1 if missing else 0
     if bridged and not asim1_available():
-        print("ActivitySim 1.x isn't installed here: the bridged steps need it (pip install activitysim, "
-              "or the region's own build)")
-        return 1
-    return 1 if missing else 0
+        lines.append("\nActivitySim 1.x isn't installed here: the bridged steps need it (pip install activitysim, "
+                     "or the region's own build)")
+        status = 1
+    text = "\n".join(lines)
+    print(text)
+    if args.out:
+        Path(args.out).write_text(text + "\n", encoding="utf-8")
+    return status
 
 
 def run_model(args) -> int:
@@ -172,6 +215,11 @@ def run_model(args) -> int:
     missing = [s for s in models if s not in components]
     if missing:
         raise SystemExit(f"asim_core: these steps can't run (the bridge is off): {missing}")
+    blocked = _cross_process(configs, models, components, _worker_steps(settings, models, args))
+    if blocked:
+        raise SystemExit("asim_core: " + "\n".join(
+            f"{step} {_cross_process_message(step, why, components[step].info.get('reason'))}"
+            for step, why in blocked.items()))
     bridged = [s for s in models if components[s].info.get("bridged")]
     if bridged:
         logger.info("run: %d of %d steps with ActivitySim 1.x's own code (bridge): %s", len(bridged), len(models),
