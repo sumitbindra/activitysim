@@ -109,10 +109,10 @@ def bind(annotations: Sequence[Annotation], available: Mapping[str, set[str]],
         if a.spec.language == "asim_core":
             from .roles import check_roles
 
-            b = a.spec.bind(cols, tables)
+            b = a.spec.bind(cols, tables, whole_table=True)
             check_roles(a.spec.name, b.translated, {ROLE[a.table]: cols})
         else:
-            b = a.spec.bind(cols, tables)
+            b = a.spec.bind(cols, tables, whole_table=True)  # every row at once, as 1.x's annotate_tables
         b.draws_per_call  # raises now, not mid-run, if the spec mixes how it draws
         read = sorted(b.columns_used() - {INDEX})
         needs.setdefault(a.table, set()).update(c for c in read if c not in made.get(a.table, set())

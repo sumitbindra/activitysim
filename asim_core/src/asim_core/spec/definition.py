@@ -764,15 +764,20 @@ class AssignmentSpec(BaseModel):
 
     def bind(self, df_columns: set[str] | None = None,
              tables: dict[str, set[str]] | None = None,
-             constants: dict[str, Any] | None = None) -> BoundAssignments:
+             constants: dict[str, Any] | None = None, whole_table: bool = False) -> BoundAssignments:
         """
         Translate for the given chooser columns and other tables' columns
         (table name -> columns). ``constants`` add to or replace the spec's
         constants for this binding (e.g. a different destination column).
+        ``whole_table``: the caller evaluates every row at once, as 1.x does
+        (annotations), so a formula may total a whole column (``.sum()``).
         Raises ValueError listing every problem.
         """
         problems: list[str] = []
         bound = self._bind(df_columns, tables, problems, constants)
+        if not whole_table:
+            problems += [f"{tr.formula!r}: a whole column's total (.sum(), .max(), ...) is only supported in "
+                         f"annotations, which see every row at once" for tr in bound.translated if tr.aggregates]
         if problems:
             raise ValueError(
                 f"assignments '{self.name}' have {len(problems)} problem(s):\n  " + "\n  ".join(problems)

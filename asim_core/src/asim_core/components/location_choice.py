@@ -53,7 +53,8 @@ from ..spec.legacy import (
 from ..store import Table
 from . import annotate
 from .shadow_pricing import ShadowPlan, ShadowPricer, shadow_plan
-from .runtime import plain
+from ..spec.translate import INDEX
+from .runtime import TableLookup, plain
 from .segments import segment_problem
 from .tour_destination import (
     PERSONS_VIEW,
@@ -73,9 +74,6 @@ ZONE_KEY = "zone_id"  # 1.x's name for the sampled zone (land_use's index)
 MODE_CHOICE_LOGSUM = "mode_choice_logsum"
 
 _UNSUPPORTED = {
-    "preprocessor": "preprocessors",
-    "alts_preprocessor_sample": "preprocessors",
-    "alts_preprocessor_simulate": "preprocessors",
     "annotate_tours": "annotating tours",
     "annotate_trips": "annotating trips",
 }
@@ -110,6 +108,46 @@ class _Config:
     max_rows: int | None = None
     size_terms_file: str = "destination_choice_size_terms.csv"
     shadow: ShadowPlan | None = None  # shadow pricing, when on
+    # 1.x's preprocessors, each (assignment spec, tables) or None: the choosers' (``preprocessor``,
+    # run on the persons before the sample and again before the choice), and the alternatives' before
+    # the sample (``alts_preprocessor_sample``: one row per zone) and the choice
+    # (``alts_preprocessor_simulate``: one row per sampled zone)
+    preprocessors: dict = field(default_factory=dict)
+
+
+PREPROCESSORS = ("preprocessor", "alts_preprocessor_sample", "alts_preprocessor_simulate")
+# the alternatives' columns when 1.x runs their preprocessors (what 'x' in df.columns tests see):
+# the zones' sizes (ShadowPriceCalculator.dest_size_terms) before the sample, and the sample's rows
+# with them before the choice
+SAMPLE_ALT_COLUMNS = {"size_term", "shadow_price_size_term_adjustment", "shadow_price_utility_adjustment"}
+
+
+def _bind_preprocessor(step, key, spec_tables, df_columns, available, allowed=None):
+    """A preprocessor bound to the rows' columns, or None. ``allowed``: the only columns of the
+    rows it may read (alternatives: their zone), else it isn't supported yet."""
+    if not spec_tables:
+        return None
+    spec, tables = spec_tables
+    bound = spec.bind(set(df_columns), {t: set(available.get(t, set())) for t in tables})
+    if bound.n_random or bound.skim_uses():
+        raise NotImplementedError(f"{step}: {key} with random draws or skims")
+    if allowed is not None:
+        other = sorted(bound.columns_used() - set(allowed))
+        if other:
+            raise NotImplementedError(f"{step}: {key} reads the alternatives' {other}; only their zone "
+                                      f"({' or '.join(sorted(allowed))}) is supported yet")
+    return bound
+
+
+def _run_preprocessor(ctx, bound, columns: dict, n: int) -> dict:
+    """The preprocessor's columns for ``n`` rows (``columns``: what it reads, INDEX the rows' IDs)."""
+    with np.errstate(all="ignore"):  # 1.x logs numpy warnings and carries on
+        v = bound.function(columns, None, n, TableLookup(ctx), None, {})
+    out: dict = {}
+    for target in bound.targets:
+        value = np.asarray(v[target])
+        out[target] = np.full(n, value, dtype=value.dtype) if value.ndim == 0 else value
+    return out
 
 
 def wants_presampling(configs_dirs) -> bool:
@@ -145,6 +183,18 @@ def _load_legacy(configs_dirs, settings_file, step, data_dirs=(), households_sam
     constants = dict(load_global_constants(configs_dirs))
     constants.update(settings.get("CONSTANTS") or {})
     segments = dict(settings["SEGMENT_IDS"])
+    preprocessors = {}
+    for key in PREPROCESSORS:
+        pre = settings.get(key)
+        if pre:
+            # 1.x gives the rows as DF's name and as df (compute_columns)
+            aliases = ("df",) if isinstance(pre, dict) and pre.get("DF", "df") != "df" else ()
+            preprocessors[key] = annotate.load_preprocessor(configs_dirs, pre, constants, top, step, key,
+                                                            df_aliases=aliases)
+    if wants_presampling(configs_dirs) and (set(preprocessors) & {"alts_preprocessor_sample",
+                                                                   "alts_preprocessor_simulate"}):
+        raise NotImplementedError(f"{settings_file}: not supported yet: alternatives' preprocessors with "
+                                  f"destination presampling (two-zone models)")
 
     def load(spec_key, seg):
         # the sample has no mode choice logsums yet (df.get('mode_choice_logsum', 0) is 0 there)
@@ -190,6 +240,7 @@ def _load_legacy(configs_dirs, settings_file, step, data_dirs=(), households_sam
         annotations=annotate.legacy_annotations(configs_dirs, settings, top, step),
         shift=not top.get("skip_failed_choices", True),  # as 1.x's utils_to_probs
         shadow=shadow_plan(configs_dirs, data_dirs, settings, top, step, households_sample_size),
+        preprocessors=preprocessors,
     )
 
 
@@ -273,14 +324,40 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
         skims: set[str] = set()
         temps = {t.target for d in [*cfg.sample_defs.values(), *cfg.choice_defs.values()] for t in d.terms
                  if t.target}
+        view_cols = set(PERSONS_VIEW.columns(available))
+        pre = cfg.preprocessors
+        bound_pre = _bind_preprocessor(step, "preprocessor", pre.get("preprocessor"), view_cols, available)
+        bound_alts_sample = _bind_preprocessor(step, "alts_preprocessor_sample",
+                                               pre.get("alts_preprocessor_sample"),
+                                               SAMPLE_ALT_COLUMNS | set(ALT_VALUES), available, allowed={INDEX})
+        bound_alts_choice = _bind_preprocessor(step, "alts_preprocessor_simulate",
+                                               pre.get("alts_preprocessor_simulate"),
+                                               sample_cols - {"person_id"} | {MODE_CHOICE_LOGSUM} | SAMPLE_ALT_COLUMNS,
+                                               available, allowed={cfg.alt_col})
+        pre_targets = set(bound_pre.targets) if bound_pre else set()
+        sample_alt_cols = set(bound_alts_sample.targets) if bound_alts_sample else set()
+        choice_alt_cols = set(bound_alts_choice.targets) if bound_alts_choice else set()
+        for key, made_cols in (("alts_preprocessor_sample", sample_alt_cols),
+                               ("alts_preprocessor_simulate", choice_alt_cols)):
+            clash = sorted(made_cols & (view_cols | pre_targets))
+            if clash:  # 1.x would rename the choosers' column (interaction_dataset's '_chooser' suffix)
+                raise NotImplementedError(f"{step}: {key} makes {clash}, which the choosers have too")
+        for b in (bound_pre, bound_alts_sample, bound_alts_choice):
+            for t, c in (b.tables_used() if b else ()):
+                needs.setdefault(t, set()).add(c)
         columns = {cfg.orig_col, cfg.filter_col, cfg.segment_col}
         for d in cfg.sample_defs.values():
-            columns |= d.columns_used() - {"size_term", ZONE_KEY} - alt_values
+            columns |= d.columns_used() - {"size_term", ZONE_KEY} - alt_values - sample_alt_cols
             skims |= {k for _, k, _ in d.skim_uses()}
         for d in cfg.choice_defs.values():
-            columns |= d.columns_used() - sample_cols - {MODE_CHOICE_LOGSUM, "size_term"} - alt_values
+            columns |= (d.columns_used() - sample_cols - {MODE_CHOICE_LOGSUM, "size_term"} - alt_values
+                        - choice_alt_cols)
             skims |= {k for _, k, _ in d.skim_uses()}
         columns -= temps
+        columns -= pre_targets  # the preprocessor makes them (or replaces them, as 1.x's assign_in_place)
+        if bound_pre:
+            columns |= bound_pre.columns_used() - {INDEX}
+            columns |= pre_targets & view_cols  # a column it replaces: 1.x's old values decide its dtype
         if new_format:
             from .location_choice_files import check_terms
 
@@ -315,7 +392,8 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
         if not needs[SKIMS]:
             del needs[SKIMS]
         resolved.update(needs={t: sorted(c) for t, c in needs.items()}, view=view, bound=bound,
-                        annotations=bound_ann, annotation_provides=ann_provides)
+                        annotations=bound_ann, annotation_provides=ann_provides, bound_pre=bound_pre,
+                        bound_alts_sample=bound_alts_sample, bound_alts_choice=bound_alts_choice)
         return resolved["needs"]
 
     def run(ctx: StepContext):
@@ -326,6 +404,14 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
         cols = {c: np.asarray(v)[chooser_rows] for c, v in cols_all.items()}
         person_ids = ids[chooser_rows]
         cols["person_id"] = person_ids
+        logsum_cols = cols  # 1.x's mode choice logsums read the persons without the preprocessor's columns
+        bound_pre = resolved["bound_pre"]
+        if bound_pre is not None:  # 1.x: the same columns before the sample and before the choice
+            reads = {k: cols[k] for k in bound_pre.columns_used() - {INDEX}}
+            reads[INDEX] = person_ids
+            cols = dict(cols)
+            for target, values in _run_preprocessor(ctx, bound_pre, reads, len(person_ids)).items():
+                cols[target] = annotate._update(cols.get(target), values)
         seg_values = np.asarray(cols[cfg.segment_col])
         problem = segment_problem("choosers", cfg.segment_col, seg_values, cfg.segments.values())
         if problem:
@@ -382,6 +468,15 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
                                    "shadow_price_utility_adjustment": util_adj}
                     alt_values = {k: (v.reindex(alt_zones).to_numpy() if isinstance(v, pd.Series) else v)
                                   for k, v in zone_values.items()}
+                if resolved["bound_alts_sample"] is not None:  # the zones sampled from, by zone ID
+                    alt_values = dict(alt_values)
+                    alt_values.update(_run_preprocessor(ctx, resolved["bound_alts_sample"], {INDEX: alt_zones},
+                                                        len(alt_zones)))
+                if resolved["bound_alts_choice"] is not None:  # each sampled zone's: by zone, one per zone
+                    made_cols = _run_preprocessor(ctx, resolved["bound_alts_choice"], {cfg.alt_col: alt_zones},
+                                                  len(alt_zones))
+                    zone_values = dict(zone_values)
+                    zone_values.update({k: pd.Series(v, index=alt_zones) for k, v in made_cols.items()})
                 if presample:  # two-zone models: by TAZ first, then MAZs within them
                     closing = pricer is not None and pricer.method == "simulation"
                     if pricer is not None:  # one value per MAZ, to average over each TAZ's
@@ -398,7 +493,7 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
                     purpose = cfg.logsum_purpose(seg)
                     sample[MODE_CHOICE_LOGSUM] = _logsums(
                         ctx, cfg.model, resolved["bound"][seg], resolved["view"], purpose, cfg.periods_for(purpose),
-                        sample, person_ids, cols, cfg.alt_col, "person_id", channel=CHANNEL)
+                        sample, person_ids, logsum_cols, cfg.alt_col, "person_id", channel=CHANNEL)
                 else:
                     sample[MODE_CHOICE_LOGSUM] = np.zeros(len(sample["tour"]))  # 1.x: 0.0 without logsums
                 zone_size = pd.Series(alt_size, index=alt_zones)

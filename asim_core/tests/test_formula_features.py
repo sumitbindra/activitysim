@@ -1,0 +1,201 @@
+"""
+Formula features regions use beyond the examples: Python's max() of a column's
+sum, np.argmin over stacked columns, int() of constant arithmetic inside
+pd.cut, np.expm1, and a constant lookup table indexed per row. Each is checked
+against the same rows evaluated the way 1.x does (Python eval over pandas
+Series, earlier rows' results as locals). The formulas are made up, in the
+shapes a region's configs use.
+"""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from asim_core.spec.definition import Assignment, AssignmentSpec
+from asim_core.spec.translate import FormulaError, translate
+
+CONSTANTS = {"INFLATION": 1.2, "DISPERSION": 0.025, "MAX_MINUTES": 240}
+
+ROWS = [
+    # a share of a total that may be zero: Python's max() of a column's sum
+    ("cbd_share", "np.where(df.cbd==1, df.jobs, 0) / max(np.where(df.cbd==1, df.jobs, 0).sum(), 1)"),
+    # which of several times is smallest, row by row (ties: the first)
+    ("_bus", "df.bus"),
+    ("_rail", "df.rail"),
+    ("_ferry", "df.ferry"),
+    ("fastest", "np.argmin(np.stack((_bus,_rail,_ferry), axis=1), axis=1)"),
+    ("fastest_time", "np.where(fastest == 0, _bus, 0) + np.where(fastest == 1, _rail, 0) + "
+                     "np.where(fastest == 2, _ferry, 0)"),
+    # bins and labels from constants: int() of arithmetic on them
+    ("income_mid", "pd.cut(df.income_k, bins=[-np.inf, 20*INFLATION, 50*INFLATION, np.inf], "
+                   "labels=[int(10000*INFLATION), int(35000*INFLATION), int(75000*INFLATION)]).astype(np.float32)"),
+    # back from an accessibility (a sum of exp(-d * t)) to minutes
+    ("minutes", "np.log1p(np.minimum(-np.log(np.expm1(df.acc)) / DISPERSION / 2, MAX_MINUTES)) - 4.64"),
+    # a lookup table indexed by a code per row
+    ("_seg5", "np.where((df.income>=150000*INFLATION),5,df.income_segment)"),
+    ("vot_bin", "np.array([0, 1, 2, 2, 3, 4])[np.asarray(_seg5).astype(int)]"),
+]
+
+
+def _spec(rows):
+    return AssignmentSpec(name="features", assignments=[Assignment(target=t, formula=f) for t, f in rows],
+                          constants=CONSTANTS)
+
+
+def _frame(n, cbd=True):
+    rng = np.random.default_rng(7)
+    bus = rng.integers(10, 60, n).astype(float)
+    rail = bus.copy()
+    rail[::3] = rng.integers(10, 60, len(rail[::3]))  # ties on the other rows
+    return pd.DataFrame({
+        "cbd": (rng.random(n) < 0.2).astype(int) if cbd else np.zeros(n, dtype=int),
+        "jobs": rng.integers(0, 500, n),
+        "bus": bus, "rail": rail, "ferry": rng.integers(10, 60, n).astype(float),
+        "income_k": rng.random(n) * 250,
+        "acc": rng.random(n) * 0.5 + 1e-6,
+        "income": rng.integers(0, 300_000, n),
+        "income_segment": rng.integers(1, 5, n),
+    })
+
+
+def _python_eval(rows, df):
+    """1.x's assign_variables, in short: each formula evaluated with Python over pandas Series,
+    with earlier rows' results as locals."""
+    loc = {"df": df, "pd": pd, "np": np, **CONSTANTS}
+    out = {}
+    with np.errstate(all="ignore"):
+        for target, formula in rows:
+            val = eval(formula, {}, loc)
+            loc[target] = val
+            if not target.startswith("_"):
+                out[target] = val
+    return out
+
+
+@pytest.mark.parametrize("cbd", [True, False], ids=["some cbd zones", "none (max picks 1)"])
+def test_values_match_python_eval(cbd):
+    df = _frame(60, cbd)
+    b = _spec(ROWS).bind(set(df.columns), whole_table=True)  # as annotations
+    with np.errstate(all="ignore"):
+        v = b.function({c: df[c].to_numpy() for c in df.columns}, None, len(df))
+    expected = _python_eval(ROWS, df)
+    for target, want in expected.items():
+        got = np.asarray(v[target])
+        want = np.asarray(want)
+        assert got.dtype == want.dtype, (target, got.dtype, want.dtype)
+        np.testing.assert_array_equal(got, want, err_msg=target)
+
+
+def test_int_of_a_column_is_still_refused():
+    with pytest.raises(FormulaError, match=r"int\(\) of a column"):
+        translate("int(df.x)", {}, python_mode=True)
+
+
+def test_max_takes_two_or_more_values():
+    with pytest.raises(FormulaError, match="two or more"):
+        translate("max(df.x)", {}, python_mode=True)
+
+
+def test_a_lookup_table_needs_constants():
+    with pytest.raises(FormulaError, match="unsupported subscript"):
+        translate("np.array([df.a, 1])[df.b]", {}, python_mode=True)
+
+
+def test_expm1_in_a_utility_formula():
+    tr = translate("@np.log1p(np.minimum(-np.log(np.expm1(df.acc)) / DISPERSION / 2, MAX_MINUTES)) - 4.64",
+                   CONSTANTS)
+    assert tr.columns == {"acc"} and "np.expm1" in tr.source
+
+
+def test_totals_treat_missing_values_as_1x():
+    """df.x.sum() is pandas' (missing values skipped); np.where(...).sum() NumPy's (missing makes missing)."""
+    rows = [("pd_share", "df.x / max(df.x.sum(), 1)"),
+            ("np_share", "df.x / max(np.where(df.flag == 1, df.x, 0).sum(), 1)"),
+            ("pd_mean", "df.x - df.x.mean()")]
+    df = pd.DataFrame({"x": [1.0, np.nan, 3.0, 4.0], "flag": [1, 1, 0, 1]})
+    b = _spec(rows).bind(set(df.columns), whole_table=True)
+    v = b.function({c: df[c].to_numpy() for c in df.columns}, None, len(df))
+    expected = _python_eval(rows, df)
+    for target, want in expected.items():
+        np.testing.assert_array_equal(np.asarray(v[target]), np.asarray(want), err_msg=target)
+    assert np.isnan(np.asarray(v["np_share"])).all()  # NumPy's total is missing
+    assert not np.isnan(np.asarray(v["pd_share"])[[0, 2, 3]]).any()
+
+
+def test_totals_only_where_every_row_is_evaluated_at_once():
+    """A step that evaluates its rows in batches would total each batch: refused when the model loads,
+    except in annotations (every row at once, as 1.x)."""
+    with pytest.raises(ValueError, match="only supported in annotations"):
+        _spec([("share", "df.x / df.x.sum()")]).bind({"x"})
+    _spec([("share", "df.x / df.x.sum()")]).bind({"x"}, whole_table=True)
+
+
+def test_a_model_using_them_gives_1x_files(tmp_path):
+    """MTC's example with rows of these shapes added where a region has them (made up): a land use
+    annotation totalling a column, household income bins with int() labels, accessibility picking the
+    fastest of three times with np.argmin, an auto ownership term with np.expm1, a trip mode choice
+    preprocessor lookup table. Every step runs in asim_core; every output file is 1.x's."""
+    pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import yaml
+
+    repo = Path(__file__).resolve().parents[2]
+    mtc = repo / "activitysim" / "examples" / "prototype_mtc"
+    src = mtc / "configs"
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+
+    def add_rows(name, rows):
+        text = (src / name).read_text(encoding="utf-8").rstrip("\n") + "\n" + "\n".join(rows) + "\n"
+        (overlay / name).write_text(text, encoding="utf-8")
+
+    (overlay / "constants.yaml").write_text((src / "constants.yaml").read_text(encoding="utf-8") + "\nINFL: 1.2\n",
+                                            encoding="utf-8")
+    add_rows("annotate_landuse.csv", [
+        ',cbd_share,"np.where(land_use.area_type<=1, land_use.TOTEMP, 0) / '
+        'max(np.where(land_use.area_type<=1, land_use.TOTEMP, 0).sum(), 1)"'])
+    add_rows("annotate_households.csv", [
+        ',income_mid,"pd.cut(income_in_thousands, bins=[-np.inf, 20*INFL, 50*INFL, np.inf], '
+        'labels=[int(10000*INFL), int(35000*INFL), int(75000*INFL)]).astype(np.float32)"'])
+    acc = yaml.safe_load((src / "accessibility.yaml").read_text(encoding="utf-8"))
+    acc["land_use_columns"] = [*acc["land_use_columns"], "cbd_share"]
+    (overlay / "accessibility.yaml").write_text(yaml.safe_dump(acc), encoding="utf-8")
+    add_rows("accessibility.csv", [
+        ",_t1,\"skim_od[('SOV_TIME', 'AM')]\"",
+        ",_t2,\"skim_od[('HOV2_TIME', 'AM')]\"",
+        ",_t3,\"skim_od[('SOVTOLL_TIME', 'AM')]\"",
+        ',_fastest,"np.argmin(np.stack((_t1,_t2,_t3), axis=1), axis=1)"',
+        ',_tmin,"np.where(_fastest == 0, _t1, 0) + np.where(_fastest == 1, _t2, 0) + np.where(_fastest == 2, _t3, 0)"',
+        'cbd access,cbdAcc,"df.cbd_share * np.exp(-0.025 * _tmin)"'])
+    add_rows("auto_ownership.csv", [
+        'util_cbd_time,CBD time,"@np.log1p(np.minimum(-np.log(np.expm1(df.cbdAcc)) / 0.025 / 2, 240)) - 4.64",'
+        ',coef_cars1_cbd,coef_cars2_cbd,coef_cars3_cbd,coef_cars4_cbd'])
+    add_rows("auto_ownership_coefficients.csv", ["coef_cars1_cbd,-0.1,F", "coef_cars2_cbd,-0.2,F",
+                                                 "coef_cars3_cbd,-0.3,F", "coef_cars4_cbd,-0.3,F"])
+    add_rows("trip_mode_choice_annotate_trips_preprocessor.csv", [
+        ',_seg5,"np.where(df.number_of_participants >= 3, 4, df.number_of_participants)"',
+        ',vot_bin_test,"np.array([0, 1, 2, 2, 3, 4])[np.asarray(_seg5).astype(int)]"'])
+
+    common = ["-c", str(overlay), "-c", "configs", "-d", "data"]
+    check = subprocess.run([sys.executable, "-m", "asim_core", "check", "-w", str(mtc), *common],
+                           capture_output=True, text=True)
+    assert check.returncode == 0 and ", 0 with 1.x's code" in check.stdout, check.stdout[-3000:]
+    ours = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(mtc), *common, "-o",
+                           str(tmp_path / "asim_core")], capture_output=True, text=True)
+    assert ours.returncode == 0, ours.stderr[-3000:]
+    theirs = subprocess.run([sys.executable, "-m", "activitysim", "run", *common, "-o", str(tmp_path / "asim1")],
+                            cwd=mtc, capture_output=True, text=True)
+    assert theirs.returncode == 0, theirs.stderr[-3000:]
+    land_use = pd.read_csv(tmp_path / "asim_core" / "final_land_use.csv")
+    assert land_use.cbd_share.gt(0).any() and abs(land_use.cbd_share.sum() - 1) < 1e-9
+    assert "cbdAcc" in pd.read_csv(tmp_path / "asim_core" / "final_accessibility.csv", nrows=1).columns
+    assert pd.read_csv(tmp_path / "asim_core" / "final_households.csv").income_mid.nunique() == 3
+    sys.path.insert(0, str(repo / "asim_core" / "harness"))
+    from compare_outputs import compare_output_files
+
+    rows = compare_output_files(tmp_path / "asim_core", tmp_path / "asim1")
+    different = [r for r in rows if r[1] != "exact"]
+    assert len(rows) >= 39 and not different, different
