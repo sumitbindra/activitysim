@@ -26,6 +26,13 @@ just 6 am to 3 pm (with the idea that 3 pm is the "representative time period") 
 sufficient for tour scheduling.  By reusing the 6 am to 3 pm mode choice logsum, ActivitySim saves
 significant runtime.
 
+Without that file, the model computes a mode choice logsum for each tour and distinct combination
+of departure time period, return time period and duration among its alternatives.  When neither the
+logsum model's specification nor its preprocessor reads ``duration``, it computes one for each tour
+and combination of departure and return time periods instead, and uses it for every duration: the
+same logsums, computed fewer times.  The setting ``SHARE_LOGSUMS_ACROSS_DURATIONS`` (on by default)
+controls this.
+
 The main interface to the mandatory tour purpose scheduling model is the
 [mandatory_tour_scheduling](activitysim.abm.models.mandatory_scheduling.mandatory_tour_scheduling)
 function.  This function is registered as an Inject step in the example Pipeline

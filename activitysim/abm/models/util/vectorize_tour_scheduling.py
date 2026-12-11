@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import warnings
 from collections import OrderedDict
 from pathlib import Path
@@ -15,14 +16,14 @@ from pydantic import field_validator
 from activitysim.abm.models.park_and_ride_lot_choice import run_park_and_ride_lot_choice
 from activitysim.abm.models.tour_mode_choice import TourModeComponentSettings
 from activitysim.abm.models.util.logsums import setup_skims
-from activitysim.core import chunk, config, expressions, los, simulate
+from activitysim.core import assign, chunk, config, expressions, los, simulate
 from activitysim.core import timetable as tt
 from activitysim.core import tracing, workflow
 from activitysim.core.configuration.base import ComputeSettings, PreprocessorSettings
 from activitysim.core.configuration.logit import LogitComponentSettings
 from activitysim.core.interaction_sample_simulate import interaction_sample_simulate
 from activitysim.core.logit import AltsContext
-from activitysim.core.util import reindex
+from activitysim.core.util import parse_suffix_args, reindex
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,17 @@ class TourSchedulingSettings(LogitComponentSettings, extra="forbid"):
     LOGSUM_SETTINGS: Path | None = None
     DESTINATION_FOR_TOUR_PURPOSE: str | dict[str, str] | None = None
     LOGSUM_PREPROCESSOR: str = "preprocessor"
+    SHARE_LOGSUMS_ACROSS_DURATIONS: bool = True
+    """Compute one mode choice logsum for all durations when they can't differ.
+
+    Without a ``tour_departure_and_duration_segments`` file, the mode choice
+    logsums are computed once for each tour and distinct (out_period,
+    in_period, duration) of its options. When the logsums can't depend on
+    duration (see :func:`logsums_use_duration`), they are computed once for
+    each tour and (out_period, in_period) instead, and used for every
+    duration: the same numbers, computed fewer times. Set to False to compute
+    one for every duration, as before.
+    """
     ALTS_PREPROCESSOR: PreprocessorSettings | dict[str, PreprocessorSettings] = {}
     """
     If the alternatives preprocessor is a single PreprocessorSettings object,
@@ -263,7 +275,75 @@ def _compute_logsums(
     return logsums
 
 
-def dedupe_alt_tdd(state: workflow.State, alt_tdd, tour_purpose, trace_label):
+def logsums_use_duration(
+    state: workflow.State, model_settings: TourSchedulingSettings
+) -> bool:
+    """
+    Whether the mode choice logsums for tour scheduling may depend on duration.
+
+    Without a ``tour_departure_and_duration_segments`` file, the logsum
+    choosers carry each option's out_period, in_period and duration, not its
+    start or end. So if the logsum model doesn't read duration, an option's
+    logsum is the same for every duration with the same out_period and
+    in_period.
+
+    This counts as reading duration: ``duration`` in an expression or target
+    of the logsum SPEC or of its preprocessor (LOGSUM_PREPROCESSOR), found as
+    :func:`activitysim.core.util.drop_unused_columns` finds the columns a spec
+    uses; ``duration`` in ``protect_columns``; ``drop_unused_columns`` turned
+    off (the SPEC's functions could then see every column); and park-and-ride
+    lot choice for the logsums. A function called from the preprocessor can
+    still read a column its expressions don't name; such a model should set
+    SHARE_LOGSUMS_ACROSS_DURATIONS to False.
+    """
+    compute_settings = model_settings.compute_settings or ComputeSettings()
+    if not compute_settings.drop_unused_columns or "duration" in (
+        compute_settings.protect_columns or []
+    ):
+        return True
+
+    logsum_settings = TourModeComponentSettings.read_settings_file(
+        state.filesystem,
+        str(model_settings.LOGSUM_SETTINGS),
+        mandatory=False,
+    )
+    if logsum_settings.include_pnr_for_logsums:
+        return True
+
+    texts = list(state.filesystem.read_model_spec(file_name=logsum_settings.SPEC).index)
+    preprocessors = getattr(logsum_settings, model_settings.LOGSUM_PREPROCESSOR, None)
+    if not isinstance(preprocessors, list):
+        preprocessors = [preprocessors]
+    for preprocessor in filter(None, preprocessors):
+        file_name = parse_suffix_args(preprocessor.SPEC).filename
+        if not file_name.endswith(".csv"):
+            file_name = f"{file_name}.csv"
+        spec = assign.read_assignment_spec(
+            state.filesystem.get_config_file_path(file_name)
+        )
+        texts += list(spec.expression) + list(spec.target)
+
+    names = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")  # as drop_unused_columns
+    return any("duration" in names.findall(str(text)) for text in texts)
+
+
+def dedupe_alt_tdd(
+    state: workflow.State,
+    alt_tdd,
+    tour_purpose,
+    trace_label,
+    share_across_durations: bool = False,
+):
+    """
+    The distinct options to compute logsums for, and the columns that identify
+    them (with the index).
+
+    With a ``tour_departure_and_duration_segments`` file: each tour's distinct
+    (out_period, in_period), with the segments' representative start and end.
+    Without one: each tour's distinct (out_period, in_period, duration), or
+    (out_period, in_period) with ``share_across_durations``, for logsum models
+    that don't read duration (:func:`logsums_use_duration`).
+    """
     tdd_segments = state.get_injectable("tdd_alt_segments", None)
     alt_tdd_periods = None
 
@@ -365,19 +445,28 @@ def dedupe_alt_tdd(state: workflow.State, alt_tdd, tour_purpose, trace_label):
         if alt_tdd_periods is None:
             # FIXME This won't work if they reference start or end in logsum calculations
             # for MTC only duration is used (to calculate all_day parking cost)
-            dedupe_columns = ["out_period", "in_period", "duration"]
+            if share_across_durations:
+                # the logsum model doesn't read duration: each option keeps the
+                # first duration of its (out_period, in_period), and its logsum
+                # is used for every duration
+                dedupe_columns = ["out_period", "in_period"]
+                logger.info(
+                    "No tdd_alt_segments for representative logsums; the logsums "
+                    "don't read duration, so deduping tdd_alts by time_period"
+                )
+            else:
+                dedupe_columns = ["out_period", "in_period", "duration"]
+                logger.warning(
+                    "No tdd_alt_segments for representative logsums so fallback to "
+                    "deduping tdd_alts by time_period and duration"
+                )
 
-            logger.warning(
-                "No tdd_alt_segments for representative logsums so fallback to "
-                "deduping tdd_alts by time_period and duration"
-            )
-
-            # - get list of unique (tour_id, out_period, in_period, duration) in alt_tdd_periods
+            # - get list of unique (tour_id, out_period, in_period[, duration]) in alt_tdd_periods
             # we can cut the number of alts roughly in half (for mtctm1) by conflating duplicates
             alt_tdd_periods = (
-                alt_tdd[dedupe_columns]
+                alt_tdd[["out_period", "in_period", "duration"]]
                 .reset_index()
-                .drop_duplicates()
+                .drop_duplicates(subset=[alt_tdd.index.name] + dedupe_columns)
                 .set_index(alt_tdd.index.name)
             )
             chunk_sizer.log_df(trace_label, "alt_tdd_periods", alt_tdd_periods)
@@ -448,8 +537,17 @@ def compute_tour_scheduling_logsums(
             return logsums
 
         index_name = alt_tdd.index.name
+        share_across_durations = (
+            model_settings.SHARE_LOGSUMS_ACROSS_DURATIONS
+            and state.get_injectable("tdd_alt_segments", None) is None
+            and not logsums_use_duration(state, model_settings)
+        )
         deduped_alt_tdds, redupe_columns = dedupe_alt_tdd(
-            state, alt_tdd, tour_purpose, trace_label
+            state,
+            alt_tdd,
+            tour_purpose,
+            trace_label,
+            share_across_durations=share_across_durations,
         )
         chunk_sizer.log_df(trace_label, "deduped_alt_tdds", deduped_alt_tdds)
 
