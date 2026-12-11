@@ -206,3 +206,28 @@ def test_a_regions_own_step_runs_from_its_extensions(tmp_path):
     assert "lot_min_dist" in pd.read_csv(tmp_path / "asim_core" / "final_land_use.csv", nrows=1).columns
     different, n = _compare(tmp_path / "asim_core", tmp_path / "asim1")
     assert n >= 39 and not different, different
+
+
+def test_steps_1x_syncs_across_processes_are_not_bridged_in_worker_processes(tmp_path):
+    """Shadow-priced location choice through the bridge in worker processes would see each process's
+    households alone (1.x adds up every process's choices): check says it can't run, run stops before
+    starting; in one process it runs with 1.x's code."""
+    _asim1()
+    test_configs = tmp_path / "configs_test"
+    test_configs.mkdir()
+    (test_configs / "settings.yaml").write_text("inherit_settings: True\nuse_shadow_pricing: True\n",
+                                                encoding="utf-8")
+    model = ["-w", MTC, "-c", test_configs, "-c", "configs_mp", "-c", "configs", "-d", "data",
+             "--bridge", "workplace_location"]
+    res = _run_cli("check", *model, "--out", tmp_path / "check.txt")
+    assert res.returncode == 1
+    report = (tmp_path / "check.txt").read_text(encoding="utf-8")
+    assert "workplace_location" in report and "shadow pricing" in report and "can't run" in report
+    res = _run_cli("run", *model, "-o", tmp_path / "out")
+    assert res.returncode != 0 and "shadow pricing" in res.stderr
+    one = tmp_path / "configs_one"
+    one.mkdir()
+    (one / "settings.yaml").write_text("inherit_settings: True\nmultiprocess: False\n", encoding="utf-8")
+    res = _run_cli("check", "-w", MTC, "-c", one, *model[2:])
+    assert res.returncode == 0, res.stdout
+    assert "1.x (bridge)" in res.stdout
