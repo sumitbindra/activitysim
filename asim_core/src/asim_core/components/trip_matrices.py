@@ -32,7 +32,6 @@ Not supported yet (reported before the run): three-zone systems.
 
 from __future__ import annotations
 
-import os
 import shutil
 import tempfile
 from collections.abc import Mapping, Sequence
@@ -57,7 +56,7 @@ SKIMS = {"od_skims": ("orig", "dest", None), "odt_skims": ("orig", "dest", PERIO
 
 STEP = "write_trip_matrices"
 # processes that compress and write the OMX files while the main process adds up the next file's matrices
-# (matrix_writers: by default one fewer than the CPUs, at most 8; 0 or 1: all in the main process)
+# (matrix_writers: by default as many as the run's processes, at most 8; none in a one-process run)
 WRITERS_VARIABLE = "ASIM_CORE_MATRIX_WRITERS"
 
 
@@ -66,6 +65,9 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
     configs_dirs = [Path(d) for d in configs_dirs]
     settings = read_settings(configs_dirs, settings_file)
     top = load_top_settings(configs_dirs)
+    from ..cpus import run_processes
+
+    processes = run_processes(top)  # the most worker processes the files may be written by
     los = read_settings(configs_dirs, "network_los.yaml")
     zone_system = int(los.get("zone_system", 1))
     if zone_system not in (1, 2):
@@ -262,7 +264,7 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
             labels = pd.Index(zones, name=index_name)
         mapping = {labels.name or "ZONE": pd.Index(labels).to_numpy()}
         groups = ODGroups(trips, labels, weight_col, maz_taz)  # the trips grouped once, for every table
-        writers = matrix_writers(len(matrices)) if getattr(trips, "write_each_matrix", False) else 0
+        writers = matrix_writers(len(matrices), processes) if getattr(trips, "write_each_matrix", False) else 0
         if writers > 1:
             write_files_in_processes(groups, [(ctx.output_path(f), t) for f, t in matrices], mapping, writers)
         for file_name, tables in (matrices if writers <= 1 else ()):
@@ -464,16 +466,13 @@ class ODGroups:
                 yield name, data
 
 
-def matrix_writers(files: int) -> int:
-    """How many processes write the OMX files (``WRITERS_VARIABLE`` sets it): one fewer than the CPUs this
-    process may use, at most 8 and at most one a file; 0 (all in the main process) with 2 CPUs or fewer."""
-    if os.environ.get(WRITERS_VARIABLE):
-        return max(0, min(int(os.environ[WRITERS_VARIABLE]), files))
-    try:
-        cpus = len(os.sched_getaffinity(0))
-    except AttributeError:  # Windows, macOS
-        cpus = os.cpu_count() or 1
-    return 0 if cpus <= 2 else min(8, cpus - 1, files)
+def matrix_writers(files: int, processes: int = 1) -> int:
+    """How many processes write the OMX files (``cpus.helpers``): as many as the run's ``processes``, at most 8
+    and at most one a file; none (all in the main process) in a one-process run; ``WRITERS_VARIABLE`` decides
+    instead when set."""
+    from ..cpus import helpers
+
+    return helpers(WRITERS_VARIABLE, files, processes)
 
 
 def write_files_in_processes(groups: "ODGroups", files, mapping, writers: int) -> None:
