@@ -489,8 +489,22 @@ def _prepare_data(args, vol: Path, work: Path) -> int:
 # --- run ---------------------------------------------------------------------------------------------
 
 
-def settings_overlay(folder: Path, spec: dict, program: str, cache: Path | None) -> Path:
-    """Settings on top of SANDAG's configs/common and configs/resident."""
+# sharrow's compile run: households (SANDAG's own settings.yaml samples 100 for its test runs; more on the
+# full data, so that rarer segments' formulas are compiled there and not in the timed run)
+SHARROW_COMPILE_HOUSEHOLDS = {"example": 100, "full": 5000}
+
+
+def wants_sharrow(spec: dict) -> bool:
+    """1.x with sharrow on: ``sharrow: true`` in the spec, or ``sharrow`` among its patches (how a run asks
+    for it from an app deployed before the field existed; the runner, cloned at each run, knows it)."""
+    return bool(spec.get("sharrow")) or "sharrow" in (spec.get("patches") or [])
+
+
+def settings_overlay(folder: Path, spec: dict, program: str, cache: Path | None,
+                     sharrow_cache: Path | None = None) -> Path:
+    """Settings on top of SANDAG's configs/common and configs/resident. With ``sharrow_cache``, 1.x with
+    sharrow on as SANDAG's settings_mp_sharrow.yaml has it (``sharrow: require``, recoded pipeline columns),
+    its compiled code kept in that folder."""
     folder.mkdir(parents=True, exist_ok=True)
     lines = ["inherit_settings: True", f"households_sample_size: {spec['households']}"]
     if not spec.get("shadow_pricing"):
@@ -499,6 +513,9 @@ def settings_overlay(folder: Path, spec: dict, program: str, cache: Path | None)
         lines.append("memory_profile: False")  # the run is profiled by the harness and the memory watch
         if cache is not None:
             lines.append(f"cache_dir: {cache.as_posix()}")
+        if sharrow_cache is not None:
+            lines += ["sharrow: require", "recode_pipeline_columns: True",
+                      f"sharrow_cache_dir: {sharrow_cache.as_posix()}"]
         if spec.get("explicit_chunk"):
             lines.append("chunk_training_mode: explicit")
         if spec["processes"] > 1:
@@ -888,7 +905,10 @@ def _run(spec: dict, vol: Path, work: Path, log: Path, status: Status, summary: 
         package_record(src, summary["asim1_source"]["commit"])
         cache = work / "asim1_cache"
         cache.mkdir(parents=True, exist_ok=True)
-        overlay = settings_overlay(work / "overlay", spec, "asim1", cache)
+        sharrow = wants_sharrow(spec)
+        sharrow_cache = work / "sharrow_cache" if sharrow else None
+        overlay = settings_overlay(work / "overlay", spec, "asim1", cache, sharrow_cache)
+        patches = [p for p in spec.get("patches") or [] if p != "sharrow"]  # "sharrow" isn't a harness patch
         if spec.get("asim1_skims") == "flipped":  # 2. the memory-mapped skim files (the pull requests' build)
             status.set(phase="skims")
             script = work / "prepare_asim1.py"
@@ -899,6 +919,27 @@ def _run(spec: dict, vol: Path, work: Path, log: Path, status: Status, summary: 
             prepared = last_json(log, "PREPARED") or {}
             phases["skims_s"] = round(prepared.get("secs", float("nan")), 1)
             summary["skims"] = {"gb": round(folder_gb(cache), 1)}
+        if sharrow:  # 2b. sharrow's one-time compile: the model on a few households in one process
+            status.set(phase="sharrow_compile")
+            n = SHARROW_COMPILE_HOUSEHOLDS["example" if spec.get("data") == "example" else "full"]
+            compile_spec = {**spec, "households": n, "processes": 1}
+            compile_overlay = settings_overlay(work / "overlay_compile", compile_spec, "asim1", cache, sharrow_cache)
+            compile_out = run_dir / "asim1_sharrow_compile"
+            status.asim1 = Asim1Progress(compile_out)
+            t = time.perf_counter()
+            rc = run_logged([py, REPO / "asim_core" / "harness" / "run_asim1.py", "--example-dir", example,
+                             "--configs", compile_overlay, "configs/common", "configs/resident", "--data", data,
+                             "--ext", "extensions", "--households", n, "--out", compile_out, "--split-memory",
+                             *(["--patch", *patches] if patches else [])], log, env=env, cwd=REPO)
+            phases["sharrow_compile_s"] = round(time.perf_counter() - t, 1)
+            summary["sharrow"] = {"compile_households": n, "compile_processes": 1, "compile_exit": rc,
+                                  "compile_steps": asim1_steps(compile_out),
+                                  "cache_mb": round(folder_gb(sharrow_cache) * 1024, 1) if sharrow_cache.exists() else 0}
+            for f in compile_out.glob("asim_core_profile*.csv"):
+                shutil.copy2(f, run_vol / ("sharrow_compile." + f.name))
+            if rc:
+                return rc
+            shutil.rmtree(compile_out, ignore_errors=True)  # its pipeline: not needed, and the disk is shared
         # 3. the model
         status.set(phase="model")
         out = run_dir / "asim1"
@@ -907,10 +948,12 @@ def _run(spec: dict, vol: Path, work: Path, log: Path, status: Status, summary: 
         rc = run_logged([py, REPO / "asim_core" / "harness" / "run_asim1.py", "--example-dir", example,
                          "--configs", overlay, "configs/common", "configs/resident", "--data", data,
                          "--ext", "extensions", "--households", spec["households"], "--out", out, "--split-memory",
-                         *(["--patch", *spec["patches"]] if spec.get("patches") else []),
+                         *(["--patch", *patches] if patches else []),
                          *(["--spawn"] if spec["processes"] > 1 and spec.get("spawn", True) else [])],
                         log, env=env, cwd=REPO)
         phases["model_s"] = round(time.perf_counter() - t, 1)
+        if sharrow:
+            summary["sharrow"]["cache_mb_after_run"] = round(folder_gb(sharrow_cache) * 1024, 1)
         summary["steps"] = asim1_steps(out)
         for f in out.glob("asim_core_profile*.csv"):
             shutil.copy2(f, run_vol / f.name)

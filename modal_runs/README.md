@@ -94,6 +94,13 @@ volume storage.
      files;
    - 1.x as SANDAG runs it: nothing here, because 1.x reads the skims into
      memory in its first step.
+   - 1.x with sharrow (`--patch sharrow`, or `sharrow: true` once the app
+     knows the field): sharrow's one-time compile, timed apart
+     (`sharrow_compile_s`): the model on a few households (100 on the
+     example data, 5,000 on the full data) in one process, with
+     `sharrow: require` and `recode_pipeline_columns` as SANDAG's
+     `settings_mp_sharrow.yaml` has them. The run itself then reuses the
+     compiled code from the same folder.
 4. Runs every step of SANDAG's model list from the input files. Settings
    changed from SANDAG's:
    - the households;
