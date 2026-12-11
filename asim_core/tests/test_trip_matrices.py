@@ -82,8 +82,19 @@ def test_files_written_by_worker_processes_hold_the_same_matrices(tmp_path):
         assert {k: v.tolist() for k, v in a_map.items()} == {k: v.tolist() for k, v in b_map.items()}
 
 
-def test_how_many_writers(monkeypatch):
-    monkeypatch.setenv(tm.WRITERS_VARIABLE, "3")
-    assert tm.matrix_writers(25) == 3 and tm.matrix_writers(2) == 2
+def test_writers_follow_the_runs_processes(monkeypatch):
+    from asim_core import cpus
+
+    monkeypatch.delenv(tm.WRITERS_VARIABLE, raising=False)
+    monkeypatch.setattr(cpus, "available", lambda: 16)
+    assert tm.matrix_writers(25, processes=1) == 0  # a one-process run takes no more CPUs than it was given
+    assert tm.matrix_writers(25, processes=4) == 4 and tm.matrix_writers(25, processes=40) == 8
+    assert tm.matrix_writers(3, processes=40) == 3  # at most one a file
+    monkeypatch.setattr(cpus, "available", lambda: 2)
+    assert tm.matrix_writers(25, processes=4) == 2  # at most the CPUs there are
+    monkeypatch.setenv(tm.WRITERS_VARIABLE, "3")  # the setting decides
+    assert tm.matrix_writers(25, processes=1) == 3 and tm.matrix_writers(2, processes=1) == 2
     monkeypatch.setenv(tm.WRITERS_VARIABLE, "0")
-    assert tm.matrix_writers(25) == 0
+    assert tm.matrix_writers(25, processes=16) == 0
+    assert cpus.run_processes({"multiprocess": True, "num_processes": 16}) == 16
+    assert cpus.run_processes({"num_processes": 16}) == 1  # without multiprocess: one process
