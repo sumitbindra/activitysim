@@ -17,6 +17,11 @@ On the volume (``--vol``)::
                                   summary.json, log.txt.gz, memory.csv, the program's own profile files,
                                   and outputs/ (its output files, gzip'ed)
 
+``status.json`` is rewritten every 20 seconds while a run goes: its phase,
+memory, and where the model is: ``steps_done`` (each step's time) and
+``step_going`` for both programs; for 1.x also ``groups_done`` and
+``processes_on`` (each worker process's step), read from 1.x's own log files.
+
 A run, in order (each timed apart, so the model's own time isn't mixed with
 setting up):
 
@@ -49,6 +54,7 @@ import argparse
 import gzip
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -293,6 +299,8 @@ class Status:
         self.phases: dict[str, float] = {}
         self.extra: dict = {}
         self.events: Path | None = None  # asim_core's step records (run_scale.py's events), for the live status
+        self.asim1: Asim1Progress | None = None  # 1.x's logs and profiles, for the live status
+        self.lock = threading.Lock()  # the loop and set() both write
         self.stop = threading.Event()
         self.th = threading.Thread(target=self._loop, daemon=True)
 
@@ -327,6 +335,12 @@ class Status:
                     done.append([e.get("step") or e.get("group"), round(e.get("wall_s") or 0, 1)])
                     going = None if going in (e.get("step"), e.get("group")) else going
             steps = {"steps_done": done, "step_going": going}
+        if self.asim1 is not None:
+            try:
+                with self.lock:  # the loop and set() both write; the progress reads each log from where it stopped
+                    steps = self.asim1.update()
+            except Exception as err:  # noqa: BLE001 - the live status is a convenience; never stop the run for it
+                steps = {"progress_error": f"{type(err).__name__}: {err}"}
         write_json(self.run_vol / "status.json", {
             "run_id": self.spec.get("run_id"), "state": self.state, "phase": self.phase,
             "started": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(self.t0)) + " UTC",
@@ -599,6 +613,92 @@ def asim1_steps(out: Path) -> list[dict]:
     return rows
 
 
+class Asim1Progress:
+    """Where a 1.x run is, read as it goes, for the live status: the steps done (the harness's profiles, a row per
+    step as each process ends it) and the step each process is on (1.x's own log files: ``activitysim.log`` for
+    the main process, ``<process>-activitysim.log`` for each worker, each read from where the last look stopped,
+    so a look reads only what was written since)."""
+
+    LINE = re.compile(
+        rb"Time to execute run_sub_simulations step (?P<group_done>\S+) : (?P<group_s>[\d.]+) seconds"
+        rb"|run_sub_simulations step (?P<group>\S+) models"
+        rb"|Time to execute #run_model sub_process (?P<sub_done>\S+) : (?P<sub_s>[\d.]+) seconds"
+        rb"|#run_model running sub_process (?P<sub>\S+)"
+        rb"|#run_model running step (?P<step>\S+)"
+        rb"|start process (?P<started>\S+)"
+        rb"|Process (?P<ended>\S+) completed with exitcode")
+
+    def __init__(self, out: Path):
+        self.out = out
+        self.offsets: dict[Path, int] = {}
+        self.on: dict[str, str] = {}  # each process still running: the step it is on
+        self.ended: set[str] = set()
+        self.going: str | None = None  # the main process's group, sub-process or step
+        self.groups_done: list[list] = []
+
+    def _new_lines(self, path: Path) -> bytes:
+        start = self.offsets.get(path, 0)
+        with open(path, "rb") as f:
+            f.seek(start)
+            data = f.read(256 << 20)  # at most 256 MB a look; the rest the next time
+        end = data.rfind(b"\n") + 1  # whole lines only; the rest next time
+        self.offsets[path] = start + end
+        return data[:end]
+
+    def _read_logs(self) -> None:
+        # the workers' logs first, then the main process's, whose start and end of each process are the last word:
+        # a worker's last lines can be read in the same look as its end, or after it (``ended``)
+        paths = sorted(self.out.glob("*activitysim.log"), key=lambda p: (p.name == "activitysim.log", p.name))
+        for path in paths:
+            proc = "main" if path.name == "activitysim.log" else path.name[: -len("-activitysim.log")]
+            for m in self.LINE.finditer(self._new_lines(path)):
+                g = {k: v.decode(errors="replace") for k, v in m.groupdict().items() if v is not None}
+                if "group_done" in g:
+                    self.groups_done.append([g["group_done"], round(float(g["group_s"]), 1)])
+                    self.going = None
+                elif "group" in g:
+                    self.going = g["group"]
+                elif "sub_done" in g:  # a one-process piece: setting up skims, splitting, putting back together
+                    self.groups_done.append([g["sub_done"], round(float(g["sub_s"]), 1)])
+                    self.going = None
+                elif "sub" in g:
+                    self.going = g["sub"]
+                elif "started" in g:
+                    self.on.setdefault(g["started"], "starting")  # its own log may already have been read
+                elif "ended" in g:
+                    self.on.pop(g["ended"], None)
+                    self.ended.add(g["ended"])
+                elif "step" in g:
+                    if proc == "main":  # a run in one process
+                        self.going = g["step"]
+                    elif proc not in self.ended:
+                        self.on[proc] = g["step"]
+
+    def _steps_done(self) -> list[list]:
+        import csv
+
+        by_step: dict[str, list[float]] = {}
+        for f in sorted(self.out.glob("asim_core_profile*.csv")):
+            with open(f, newline="", encoding="utf-8", errors="replace") as fh:
+                for r in csv.DictReader(fh):
+                    try:
+                        secs = float(r["wall_s"])
+                    except (KeyError, TypeError, ValueError):  # a row still being written
+                        continue
+                    by_step.setdefault(r["step"], []).append(secs)
+        return [[step, round(max(secs), 1), len(secs)] for step, secs in by_step.items()]
+
+    def update(self) -> dict:
+        self._read_logs()
+        counts: dict[str, int] = {}
+        for step in self.on.values():
+            counts[step] = counts.get(step, 0) + 1
+        workers = ", ".join(f"{step} ×{n}" for step, n in counts.items())
+        going = (f"{self.going}: {workers}" if self.going and workers else self.going or workers) or None
+        return {"steps_done": self._steps_done(), "groups_done": self.groups_done, "step_going": going,
+                "processes_on": dict(sorted(self.on.items()))}
+
+
 def copy_outputs(src: Path, dest: Path) -> dict:
     """The run's output files, gzip'ed (CSV, TXT, YAML) or as they are (OMX, parquet); not 1.x's pipeline (every
     step's tables: tens of GB at full scale), traces or caches."""
@@ -802,6 +902,7 @@ def _run(spec: dict, vol: Path, work: Path, log: Path, status: Status, summary: 
         # 3. the model
         status.set(phase="model")
         out = run_dir / "asim1"
+        status.asim1 = Asim1Progress(out)
         t = time.perf_counter()
         rc = run_logged([py, REPO / "asim_core" / "harness" / "run_asim1.py", "--example-dir", example,
                          "--configs", overlay, "configs/common", "configs/resident", "--data", data,
