@@ -494,6 +494,14 @@ def _prepare_data(args, vol: Path, work: Path) -> int:
 SHARROW_COMPILE_HOUSEHOLDS = {"example": 100, "full": 5000}
 
 
+def keep_sharrow_cache(src: Path, dest: Path) -> None:
+    """Sharrow's compiled code to the volume, for later runs (the next run loads it before its compile)."""
+    try:
+        shutil.copytree(src, dest, dirs_exist_ok=True)
+    except OSError as err:  # a convenience for later runs; never this run's failure
+        say(f"could not keep sharrow's compiled code on the volume: {err}")
+
+
 def wants_sharrow(spec: dict) -> bool:
     """1.x with sharrow on: ``sharrow: true`` in the spec, or ``sharrow`` among its patches (how a run asks
     for it from an app deployed before the field existed; the runner, cloned at each run, knows it)."""
@@ -926,6 +934,11 @@ def _run(spec: dict, vol: Path, work: Path, log: Path, status: Status, summary: 
             compile_overlay = settings_overlay(work / "overlay_compile", compile_spec, "asim1", cache, sharrow_cache)
             compile_out = run_dir / "asim1_sharrow_compile"
             status.asim1 = Asim1Progress(compile_out)
+            kept = vol / "sharrow_cache"  # compiled code an earlier run left: sharrow uses what still matches
+            from_volume = 0
+            if kept.exists():
+                shutil.copytree(kept, sharrow_cache, dirs_exist_ok=True)
+                from_volume = sum(1 for f in sharrow_cache.rglob("*") if f.is_file())
             t = time.perf_counter()
             rc = run_logged([py, REPO / "asim_core" / "harness" / "run_asim1.py", "--example-dir", example,
                              "--configs", compile_overlay, "configs/common", "configs/resident", "--data", data,
@@ -933,12 +946,14 @@ def _run(spec: dict, vol: Path, work: Path, log: Path, status: Status, summary: 
                              *(["--patch", *patches] if patches else [])], log, env=env, cwd=REPO)
             phases["sharrow_compile_s"] = round(time.perf_counter() - t, 1)
             summary["sharrow"] = {"compile_households": n, "compile_processes": 1, "compile_exit": rc,
+                                  "cache_files_from_volume": from_volume,
                                   "compile_steps": asim1_steps(compile_out),
                                   "cache_mb": round(folder_gb(sharrow_cache) * 1024, 1) if sharrow_cache.exists() else 0}
             for f in compile_out.glob("asim_core_profile*.csv"):
                 shutil.copy2(f, run_vol / ("sharrow_compile." + f.name))
             if rc:
                 return rc
+            keep_sharrow_cache(sharrow_cache, kept)
             shutil.rmtree(compile_out, ignore_errors=True)  # its pipeline: not needed, and the disk is shared
         # 3. the model
         status.set(phase="model")
@@ -954,6 +969,7 @@ def _run(spec: dict, vol: Path, work: Path, log: Path, status: Status, summary: 
         phases["model_s"] = round(time.perf_counter() - t, 1)
         if sharrow:
             summary["sharrow"]["cache_mb_after_run"] = round(folder_gb(sharrow_cache) * 1024, 1)
+            keep_sharrow_cache(sharrow_cache, vol / "sharrow_cache")  # what the run itself compiled, too
         summary["steps"] = asim1_steps(out)
         for f in out.glob("asim_core_profile*.csv"):
             shutil.copy2(f, run_vol / f.name)
