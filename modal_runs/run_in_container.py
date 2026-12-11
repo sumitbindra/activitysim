@@ -494,6 +494,26 @@ def _prepare_data(args, vol: Path, work: Path) -> int:
 SHARROW_COMPILE_HOUSEHOLDS = {"example": 100, "full": 5000}
 
 
+def sharrow_compiles(log: Path, start: int) -> dict:
+    """Sharrow's compiles in the log from byte ``start`` on: each is a cache miss (``CacheMissWarning``) and a
+    ``Compile Time: <s> s`` line. In several processes each process compiles its own copy, at the same time,
+    so the seconds add up the processes' (the run's wall time loses about their sum / the processes)."""
+    misses, seconds, n = 0, 0.0, 0
+    try:
+        with open(log, "rb") as f:
+            f.seek(start)
+            for line in f:
+                if b"CacheMissWarning" in line:
+                    misses += 1
+                m = re.match(rb"\s*Compile Time: ([\d.]+) s", line)
+                if m:
+                    n += 1
+                    seconds += float(m.group(1))
+    except OSError:
+        pass
+    return {"cache_misses": misses, "compiles": n, "compile_s_summed": round(seconds, 1)}
+
+
 def keep_sharrow_cache(src: Path, dest: Path) -> None:
     """Sharrow's compiled code to the volume, for later runs (the next run loads it before its compile)."""
     try:
@@ -940,6 +960,7 @@ def _run(spec: dict, vol: Path, work: Path, log: Path, status: Status, summary: 
                 shutil.copytree(kept, sharrow_cache, dirs_exist_ok=True)
                 from_volume = sum(1 for f in sharrow_cache.rglob("*") if f.is_file())
             t = time.perf_counter()
+            log_at = log.stat().st_size if log.exists() else 0
             rc = run_logged([py, REPO / "asim_core" / "harness" / "run_asim1.py", "--example-dir", example,
                              "--configs", compile_overlay, "configs/common", "configs/resident", "--data", data,
                              "--ext", "extensions", "--households", n, "--out", compile_out, "--split-memory",
@@ -947,6 +968,7 @@ def _run(spec: dict, vol: Path, work: Path, log: Path, status: Status, summary: 
             phases["sharrow_compile_s"] = round(time.perf_counter() - t, 1)
             summary["sharrow"] = {"compile_households": n, "compile_processes": 1, "compile_exit": rc,
                                   "cache_files_from_volume": from_volume,
+                                  "compiled_in_compile_run": sharrow_compiles(log, log_at),
                                   "compile_steps": asim1_steps(compile_out),
                                   "cache_mb": round(folder_gb(sharrow_cache) * 1024, 1) if sharrow_cache.exists() else 0}
             for f in compile_out.glob("asim_core_profile*.csv"):
@@ -960,6 +982,7 @@ def _run(spec: dict, vol: Path, work: Path, log: Path, status: Status, summary: 
         out = run_dir / "asim1"
         status.asim1 = Asim1Progress(out)
         t = time.perf_counter()
+        log_at = log.stat().st_size if log.exists() else 0
         rc = run_logged([py, REPO / "asim_core" / "harness" / "run_asim1.py", "--example-dir", example,
                          "--configs", overlay, "configs/common", "configs/resident", "--data", data,
                          "--ext", "extensions", "--households", spec["households"], "--out", out, "--split-memory",
@@ -969,6 +992,8 @@ def _run(spec: dict, vol: Path, work: Path, log: Path, status: Status, summary: 
         phases["model_s"] = round(time.perf_counter() - t, 1)
         if sharrow:
             summary["sharrow"]["cache_mb_after_run"] = round(folder_gb(sharrow_cache) * 1024, 1)
+            # formulas the compile run didn't reach, compiled in the run itself (by each process that needs one)
+            summary["sharrow"]["compiled_in_run"] = sharrow_compiles(log, log_at)
             keep_sharrow_cache(sharrow_cache, vol / "sharrow_cache")  # what the run itself compiled, too
         summary["steps"] = asim1_steps(out)
         for f in out.glob("asim_core_profile*.csv"):
