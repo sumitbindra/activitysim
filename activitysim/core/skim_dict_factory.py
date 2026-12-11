@@ -9,11 +9,12 @@ import os
 import warnings
 from abc import ABC
 from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
 import openmatrix as omx
 
-from activitysim.core import skim_dictionary, util
+from activitysim.core import flipped_skims, skim_dictionary, util
 from activitysim.core.exceptions import TableTypeError
 from activitysim.core.skim_parquet import ParquetSkimFile, is_parquet_file
 
@@ -359,6 +360,13 @@ class AbstractSkimFactory(ABC):
         """
         assert False, "Not supported"
 
+    def build_skim_files(self, skim_tag, skim_info):
+        """
+        Build any files the skims are read from that aren't built yet. A multiprocess run
+        calls this in the main process before the worker processes start, so that they
+        don't each build them. Nothing to build here.
+        """
+
     def _skim_data_from_buffer(self, skim_info, skim_buffer):
         assert False, "Not supported"
 
@@ -655,8 +663,9 @@ class JitMemMapSkimData(SkimData):
     SkimData subclass for just-in-time memmap.
 
     Since opening a memmap is fast, open the memmap read the data on demand and immediately close it.
-    This essentially eliminates RAM usage, but it means we are loading the data every time we access the skim,
-    which may be significantly slower, depending on patterns of usage.
+    This keeps the pages read out of the process's resident memory (they stay in the operating
+    system's file cache), but it means mapping the file every time we access the skim, which is
+    slower. Used with ``memmap_skim_access: jit`` in ``network_los.yaml``.
     """
 
     def __init__(self, skim_cache_path, skim_info):
@@ -693,17 +702,76 @@ class MemMapSkimFactory(AbstractSkimFactory):
     The words "small segments" are not accidental, because, as you gradually access all the parts
     of the memmapped array, memory usage increases as all the memory is loaded into RAM.
 
-    Under this scenario, the MemMapSkimFactory operates as a just-in-time loader, with no net savings
-    in RAM footprint (other than potentially avoiding loading any unused skims).
+    But the pages a memmap has read are the operating system's file cache, not the process's own
+    memory: processes reading the same file share them, and the operating system gives them back
+    when memory is needed (reading them again if they are used again). Memory logs count them in
+    the process's resident memory all the same.
 
-    Alternatively, since opening a memmap is fast, you could just open the memmap read the data on demand,
-    and immediately close it. This essentially eliminates RAM usage, but it means you are loading the data
-    every time you access the skim, which, depending on you patterns of usage, may or may not be acceptable.
+    The ``memmap_skim_access`` setting in ``network_los.yaml`` chooses how the cache file is read:
+
+    * ``map_once`` (default): the file is mapped once for the run, and each lookup reads the
+      pages it needs.
+    * ``jit``: since opening a memmap is fast, open the memmap, read the data on demand and
+      immediately close it (``JitMemMapSkimData``). The reported resident memory stays lower,
+      but every lookup pays for mapping the file again.
+    * ``flipped``: the skims in files by time period, each holding all of a period's skims
+      side by side for each zone pair, built from the cache file the first time and mapped
+      once (``flipped_skims.FlippedSkims``). For skims bigger than the memory available: a
+      lookup's values for a zone pair are read from disk together.
 
     """
 
     def __init__(self, network_los):
         super().__init__(network_los)
+
+    def _flipped_folder(self, skim_tag):
+        return os.path.join(
+            self.network_los.state.filesystem.get_cache_dir(), f"flipped_{skim_tag}"
+        )
+
+    def _flipped_source(self, skim_tag, skim_info):
+        """
+        Where the flipped files not built yet (and skims read whole) are read from: the OMX
+        files; skims in parquet files go through the skim cache file, built again when the
+        parquet files have been rewritten since (a feedback loop's new skims).
+        """
+        skim_cache_path = self._memmap_skim_data_path(skim_tag)
+        version_path = f"{skim_cache_path}.version"  # the skim files it was built from
+
+        def open_source():
+            if not any(map(is_parquet_file, skim_info.omx_file_paths)):
+                return flipped_skims.OmxRows(skim_info)
+            sources = sorted(
+                str(Path(p).resolve()) for p in set(skim_info.omx_file_paths)
+            )
+            version = flipped_skims.files_version(sources)
+            built = None
+            if os.path.isfile(skim_cache_path) and os.path.isfile(version_path):
+                built = Path(version_path).read_text().strip()
+            if built != version:
+                self.copy_omx_to_mmap_file(skim_info)
+                Path(version_path).write_text(version)
+            cache = self._open_existing_readonly_memmap_skim_cache(skim_info)
+            if cache is None:
+                raise RuntimeError(f"cannot read skim cache {skim_cache_path}")
+            return flipped_skims.CacheRows(cache)
+
+        return open_source
+
+    def build_skim_files(self, skim_tag, skim_info):
+        """
+        Build the files the skims are read from, if they aren't built yet: the skim cache
+        file, or with ``memmap_skim_access: flipped`` the flipped files.
+        """
+        if self.network_los.setting("memmap_skim_access", "map_once") == "flipped":
+            built = flipped_skims.build_flipped_files(
+                skim_info,
+                self._flipped_folder(skim_tag),
+                self._flipped_source(skim_tag, skim_info),
+            )
+            logger.info(f"build_skim_files {skim_tag}: {built} flipped files built")
+        elif not os.path.isfile(self._memmap_skim_data_path(skim_tag)):
+            self.copy_omx_to_mmap_file(skim_info)
 
     def get_skim_data(self, skim_tag, skim_info):
         """
@@ -726,15 +794,34 @@ class MemMapSkimFactory(AbstractSkimFactory):
         )
 
         skim_cache_path = self._memmap_skim_data_path(skim_tag)
+        access = self.network_los.setting("memmap_skim_access", "map_once")
+
+        if access == "flipped":
+            if not skim_dictionary.ROW_MAJOR_LAYOUT:
+                raise RuntimeError("memmap_skim_access: flipped needs ROW_MAJOR_LAYOUT")
+            whole = self.network_los.setting("memmap_whole_skims", "private")
+            whole_mb = self.network_los.setting("memmap_whole_skims_mb", 2048)
+            return SkimData(
+                flipped_skims.FlippedSkims(
+                    skim_info,
+                    self._flipped_folder(skim_tag),
+                    self._flipped_source(skim_tag, skim_info),
+                    whole,
+                    int(whole_mb * 2**20),
+                )
+            )
+
         if not os.path.isfile(skim_cache_path):
             self.copy_omx_to_mmap_file(skim_info)
 
-        JIT = True  # FIXME - this should be a network_los setting, along with selection of the factory?
-        if JIT:
+        if access == "jit":
             skim_data = JitMemMapSkimData(skim_cache_path, skim_info)
         else:
-            # WARNING: memmap gobbles ram up to skim size - see note above
+            # mapped once for the run: the pages read are the operating system's file cache
+            # (counted in the process's resident memory, but shared and given back when needed)
             skim_data = self._open_existing_readonly_memmap_skim_cache(skim_info)
+            if skim_data is None:
+                raise RuntimeError(f"cannot read skim cache {skim_cache_path}")
             skim_data = SkimData(skim_data)
 
         logger.info(

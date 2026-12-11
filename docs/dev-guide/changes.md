@@ -13,6 +13,58 @@ This section describes changes that are implemented in current development
 branch (i.e., the main branch on GitHub), but not yet released in a stable version
 of ActivitySim.
 
+### Flipped Skims Read Whole, Shared by the Processes
+
+With `memmap_skim_access: flipped`, the skims read whole (for lookups of a
+skim for every destination of a set of origins) can be kept in files every
+process maps instead of in each process's memory: `memmap_whole_skims:
+shared` in `network_los.yaml` (the default, `private`, keeps them as before).
+Each is written, the first time, to a file of its own in the flipped files'
+`whole` folder, while 10 GB of the drive stays free; a multiprocess run's
+processes then share one copy. Like the flipped files, a skim's file is
+written again when its OMX (or parquet) file has been rewritten, and the
+earlier one deleted. Results are the same.
+
+### Memory-Mapped Skims by Time Period and Zone Pair
+
+For skims bigger than the memory available, `memmap_skim_access` in
+`network_los.yaml` has a new value, `flipped`, for the `MemMapSkimFactory`.
+The skims are copied from their OMX files, the first time, into a file for
+each time period that holds all of that period's skims side by side for each
+origin and destination, so the many skims a step looks up for a zone pair are
+read from disk together. Results are the same. The files are in the cache
+directory's `flipped_<skim tag>` folder and take as much disk as the skim
+cache file, which isn't made. Lookups of a skim for every destination of a
+set of origins, as accessibility makes, read that skim whole instead and keep
+it in memory, up to `memmap_whole_skims_mb` (2048 MB by default). A
+multiprocess run builds the `MemMapSkimFactory`'s files (the skim cache file,
+or the flipped files) in the main process before the worker processes start,
+so they don't each build them.
+
+When the skims' OMX (or parquet) files are rewritten, as a feedback loop's
+assignment rewrites them between runs, the next run builds new flipped files
+from them and deletes the ones built from their earlier versions: each
+file's name holds a fingerprint of the files its skims come from (paths,
+sizes and modification times). The skim cache file of `map_once` and `jit`
+is still used as it is once built, as before.
+
+### Memory-Mapped Skims Mapped Once
+
+With `skim_dict_factory: MemMapSkimFactory`, the skim cache file is now mapped
+once for the run, instead of again at every skim lookup, which made every
+lookup pay for mapping the file. Results are the same, and runs are faster. A
+new `network_los.yaml` setting, `memmap_skim_access`, chooses between
+`map_once` (the new default) and `jit` (the previous behavior). Models using
+the default `NumpyArraySkimFactory`, or sharrow, are not affected.
+
+With `map_once`, memory logs (`mem.csv`'s `rss`) and tools that show a
+process's resident memory or working set count the skim pages a run has read
+as the process's, up to the size of the skims it uses.
+These pages are the operating system's file cache, not a copy of the skims:
+processes reading the same file share them, and the operating system gives
+them back when memory is needed. Set `memmap_skim_access: jit` for the
+previous behavior.
+
 ### Skip Failed Choices Fixes
 
 This release fixes several failures in model runs with `skip_failed_choices`
