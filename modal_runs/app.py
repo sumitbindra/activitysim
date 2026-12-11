@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -100,9 +101,12 @@ NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,60}$")
 
 
 def _checkout(ref: str) -> str:
-    """This repository at ``ref`` (a branch or tag of the fork), in /code; its commit."""
+    """This repository at ``ref`` (a branch or tag of the fork), in /code; its commit. (Each run has a machine of
+    its own, single_use_containers; anything an earlier input left is cleared all the same.)"""
     if not REF_RE.match(ref) or ".." in ref:
         raise ValueError(f"not a branch name: {ref!r}")
+    for leftover in ("/code", "/work"):
+        shutil.rmtree(leftover, ignore_errors=True)
     subprocess.check_call(["git", "clone", "--quiet", "--depth", "1", "--single-branch", "--branch", ref,
                            FORK_URL, "/code"])
     return subprocess.check_output(["git", "-C", "/code", "rev-parse", "HEAD"], text=True).strip()
@@ -117,7 +121,7 @@ def _in_container(args: list[str]) -> int:
 
 
 @app.function(image=model_image, volumes={VOL: volume}, cpu=4, memory=16 * 1024, ephemeral_disk=DISK_GIB * 1024,
-              timeout=6 * 3600)
+              timeout=6 * 3600, single_use_containers=True)
 def prepare_data(code_ref: str = DEFAULT_CODE_REF, again: bool = False, run_id: str = "") -> int:
     print(f"code: {code_ref} at {_checkout(code_ref)}", flush=True)
     return _in_container(["prepare-data", *(["--again"] if again else []), *(["--run-id", run_id] if run_id else [])])
@@ -131,13 +135,13 @@ def _run_model(spec: dict) -> int:
 
 
 @app.function(image=model_image, volumes={VOL: volume}, cpu=2, memory=4096, ephemeral_disk=DISK_GIB * 1024,
-              timeout=MAX_HOURS * 3600)
+              timeout=MAX_HOURS * 3600, single_use_containers=True)
 def run_model(spec: dict) -> int:
     return _run_model(spec)
 
 
 @app.function(image=model_image, volumes={VOL: volume}, cpu=2, memory=4096, ephemeral_disk=DISK_GIB * 1024,
-              timeout=MAX_HOURS * 3600, nonpreemptible=True)
+              timeout=MAX_HOURS * 3600, nonpreemptible=True, single_use_containers=True)
 def run_model_np(spec: dict) -> int:
     return _run_model(spec)
 
