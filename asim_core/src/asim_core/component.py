@@ -86,6 +86,10 @@ class Component:
     # them before the run; once the step has run, the later steps' needs are
     # worked out again with those it made (e.g. write_tables writes them)
     optional: Mapping[str, Sequence[str] | None] = field(default_factory=dict)
+    # what the step writes is known only once it has run (a step run with ActivitySim 1.x's own code,
+    # bridge.py): it returns whole tables (and None for a table it dropped), and the runner checks the
+    # later steps' inputs again after it
+    dynamic: bool = False
 
     def is_optional(self, table: str, column: str) -> bool:
         cols = self.optional.get(table, ())

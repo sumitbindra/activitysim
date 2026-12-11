@@ -104,18 +104,29 @@ def step_name(make) -> str:
 
 def build_steps(configs: Sequence[str | Path], data_dirs: Sequence[str | Path],
                 households_sample_size: int | None = None,
-                not_built: dict[str, str] | None = None, only: Collection[str] | None = None) -> list[Component]:
+                not_built: dict[str, str] | None = None, only: Collection[str] | None = None,
+                bridge=None, models: Sequence[str] | None = None) -> list[Component]:
     """
     The steps asim_core can run for these configs (``only``: just these
     steps, e.g. a worker process's). A step whose configs use something
     asim_core doesn't support yet is left out, with the reason in
     ``not_built`` (factory name -> first line of the error).
+
+    With ``bridge`` (a ``bridge.BridgeSpec``), every step of ``models`` (or of
+    ``only``) asim_core doesn't build, and every step the spec names, is a
+    step run with ActivitySim 1.x's own code instead (``bridge.py``): a
+    region's own steps, 1.x steps asim_core doesn't have, and options it
+    doesn't support yet.
     """
     configs = [Path(c) for c in configs]
     data_dirs = [Path(d) for d in data_dirs]
+    not_built = {} if not_built is None else not_built
+    forced = set(bridge.steps) if bridge is not None else set()
     out = []
     for make in STEPS:
         if only is not None and step_name(make) not in only:
+            continue
+        if step_name(make) in forced:
             continue
         try:
             if make is initialize_households or make in SHADOW_PRICED:
@@ -125,6 +136,22 @@ def build_steps(configs: Sequence[str | Path], data_dirs: Sequence[str | Path],
             else:
                 out.append(make(configs))
         except (NotImplementedError, FormulaError, ValueError, FileNotFoundError) as err:
-            if not_built is not None:
-                not_built[make.__name__] = str(err)  # the whole message (e.g. every problem found)
+            not_built[make.__name__] = str(err)  # the whole message (e.g. every problem found)
+    if bridge is not None:
+        from .bridge import bridged_step
+
+        wanted = list(models) if models is not None else sorted(only or ())
+        built = {c.name for c in out}
+        factories = {step_name(make): make.__name__ for make in STEPS}
+        for name in wanted:
+            if name in built or (only is not None and name not in only):
+                continue
+            if name in forced:
+                reason = "named to run in 1.x"
+            elif name in factories:
+                reason = "asim_core can't build it: " + " ".join(not_built.get(factories[name], "").split())[:200]
+            else:
+                reason = "not in asim_core"
+            out.append(bridged_step(name, bridge, reason))
+            built.add(name)
     return out

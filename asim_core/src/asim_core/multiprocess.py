@@ -75,6 +75,7 @@ class ModelFiles:
     seams: tuple[tuple[str, str], ...] = ()
     base_seed: int = 0
     households_sample_size: int | None = None
+    bridge: object = None  # a bridge.BridgeSpec: steps run with ActivitySim 1.x's own code (bridge.py)
 
 
 @dataclass
@@ -255,7 +256,7 @@ def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: s
     from .skims import open_skims
 
     components = {c.name: c for c in build_steps(model.configs, model.data_dirs, model.households_sample_size,
-                                                 only=set(steps))}
+                                                 only=set(steps), bridge=model.bridge)}
     missing = [s for s in steps if s not in components]
     if missing:
         raise ValueError(f"process {k}: steps asim_core can't run for these configs: {missing}")
@@ -394,7 +395,7 @@ def group_record(name: str, store: Store) -> StepRecord:
 def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, store: Store, out_dir: Path,
                   skims=None, engine=None, profiler: Profiler | None = None,
                   threads_per_process: int | None = None, save_outputs: bool = True,
-                  on_group=None) -> tuple[Store, list[StepRecord], list[dict]]:
+                  on_group=None, output_dir: Path | None = None) -> tuple[Store, list[StepRecord], list[dict]]:
     """
     Run a model's groups in order, as 1.x's multiprocess run does; returns
     the final store, the checkpoints (as 1.x names them in multiprocess runs:
@@ -403,7 +404,8 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
     where it ran, how long it took and, in processes, each process's steps.
     ``save_outputs``: the main process's steps save the columns they write
     (``Runner``); ``on_group(group, timing)``: called as each group starts
-    (timing None) and ends.
+    (timing None) and ends. ``output_dir``: where the steps write their files
+    (default: ``<out_dir>/run/output``).
     """
     from .runner import Runner
 
@@ -427,7 +429,8 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
         t0 = time.perf_counter()
         own_peaks: list = []
         runner = Runner([components[s] for s in g.steps], out_dir / "run", base_seed=model.base_seed,
-                        skims=skims, engine=engine, declared_skims=declared, save_outputs=save_outputs)
+                        skims=skims, engine=engine, declared_skims=declared, save_outputs=save_outputs,
+                        output_dir=output_dir)
         process_steps: list = []
         if not g.sliced:  # in the main process, step by step
             # 1.x runs each group in a fresh process that reloads every table: the first checkpoint of

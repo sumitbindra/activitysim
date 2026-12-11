@@ -17,6 +17,11 @@ Example (SANDAG's example)::
         --configs configs/resident --data data --out check_sandag.md
 
 Exit status 0 when every step is ready, 1 otherwise.
+
+To run a region as it is, ``asim_core check`` (cli.py) is the better
+starting point: it reads the same arguments as ``activitysim run`` and says
+which steps run in asim_core and which run with 1.x's own code through the
+bridge. This script stays for planning ports (a markdown report).
 """
 
 from __future__ import annotations

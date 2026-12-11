@@ -131,22 +131,33 @@ class Runner:
         computed_cols: dict[str, set[str]] = defaultdict(set)
         resolved = {}
         problems = []
+        # after a step whose outputs are known only once it has run (``Component.dynamic``), the later steps'
+        # inputs can't be checked yet: they are checked again after it runs (see run)
+        deferred: list[str] = []
+        after_dynamic = False
         for step, mode in plan:
+            sink = deferred if after_dynamic else problems
             if mode == COMPUTED:
                 comp = self.components[step]
                 try:
                     needs = comp.needs_given(available)
                 except MissingInputError as err:
-                    problems.append(f"{step}: {err}")
+                    sink.append(f"{step}: {err}")
+                    needs = {}
+                except Exception as err:  # noqa: BLE001
+                    if not after_dynamic:
+                        raise
+                    # its inputs come from a step whose outputs aren't known yet: worked out after it runs
+                    sink.append(f"{step}: {type(err).__name__}: {err}")
                     needs = {}
                 for table, cols in needs.items():
                     missing = [c for c in cols if c not in available.get(table, set())]
                     if table == SKIMS and self.skims is None:
-                        problems.append(f"{step}: needs skims, but the runner was given no skim store")
+                        sink.append(f"{step}: needs skims, but the runner was given no skim store")
                     elif table not in available:
-                        problems.append(f"{step}: needs table '{table}', which does not exist yet")
+                        sink.append(f"{step}: needs table '{table}', which does not exist yet")
                     elif missing:
-                        problems.append(f"{step}: needs {table}.{missing}, not provided by any earlier step")
+                        sink.append(f"{step}: needs {table}.{missing}, not provided by any earlier step")
                 resolved[step] = needs
                 if comp.resolve_provides is not None:  # this run's columns (see Component)
                     comp.provides = comp.provides_given(available)
@@ -154,6 +165,7 @@ class Runner:
                     if comp.optional.get(table, ()) is not None:  # (no later step can need optional ones)
                         available.setdefault(table, set()).update(c for c in cols if not comp.is_optional(table, c))
                     computed_cols[table].update(cols)
+                after_dynamic = after_dynamic or comp.dynamic
             else:
                 cols_after = self.replay.columns_at(step)
                 for table in self.replay.written_at(step):
@@ -214,7 +226,8 @@ class Runner:
             logger.info("%s: done in %s%s", step,
                         log.step_summary(rec) if rec is not None else f"{time.perf_counter() - t0:,.1f} s",
                         f"; {rows}" if rows else "")
-            if mode == COMPUTED and self.components[step].optional and i + 1 < len(plan):
+            if (mode == COMPUTED and (self.components[step].optional or self.components[step].dynamic)
+                    and i + 1 < len(plan)):
                 # the optional tables and columns it made: the later steps' needs worked out again with
                 # them (e.g. write_tables writes every column there is)
                 resolved.update(self.check(plan[i + 1:], store))
@@ -271,9 +284,14 @@ class Runner:
         # a step can make a new table (e.g. 1.x's workplace_modeled_size): it
         # returns the whole Table, which replaces any table of that name
         for table, value in list(outputs.items()):
-            if isinstance(value, Table):
+            if value is None and comp.dynamic:  # a table the step dropped
+                store.tables.pop(table, None)
+                del outputs[table]
+            elif isinstance(value, Table):
                 store.add(value)
                 outputs[table] = {c: value[c] for c in value.column_names}
+        if comp.dynamic:  # what it wrote is what it provides
+            comp.provides = {t: list(cols) for t, cols in outputs.items()}
         # optional tables and columns the step didn't make are no longer among what it provides
         comp.provides = {t: [c for c in cols if c in outputs.get(t, {}) or not comp.is_optional(t, c)]
                          for t, cols in comp.provides.items()
