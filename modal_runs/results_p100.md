@@ -79,3 +79,46 @@ also differs slightly between 8 and 16 processes; not yet explained.
   336 GB) in workplace_location; cancelled.
 - 8 processes, the same: stopped by Modal (preempted); cancelled. The one
   retry planned after these runs was not started.
+
+## 1.x with sharrow: compiled, but no finished run
+
+Sharrow on as SANDAG's `settings_mp_sharrow.yaml` has it (`sharrow: require`,
+`recode_pipeline_columns`), skims in memory. Sharrow first compiles each
+model's formulas (cached, and reused while the formulas, coefficients and
+data layout stay the same), so each run's compile is timed apart from it:
+the model on a few households in one process (phase `sharrow_compile`).
+
+| Run | Compile | Then | Cost |
+|---|---|---|---|
+| SANDAG's example data (`1211-100520-asim1-smoke_sharrow-0e30`) | 76.7 min (100 households; peak 18 GB) | 500 households, 2 processes: 9.9 min, every step, peak 8 GB | $0.64 |
+| **Full data, 100%, 8 processes** (`1211-113307-asim1-p100_sharrow_p8-b36b`) | **91.6 min** (5,000 households; peak 297 GB) | ran out of memory 37.6 min into the run, in `mandatory_tour_scheduling` (22 steps done) | $6.61 |
+| Full data, 25%, 16 processes (`1211-150554-asim1-p25_sharrow-dd6b`) | stopped by Modal (preempted) 24 min into the compile, at 124 GB | not reached | about $1.40 |
+
+- **The one-time compile on the full data took 91.6 minutes.** asim_core
+  has no compile step; its skim file (11.9 min on these machines) is built
+  once per set of skims, as each feedback iteration's new skims need.
+- **Sharrow didn't fit in 336 GB at full scale in 8 processes.** Memory
+  reached 334 GB (2 GB free) in the location steps and the machine was lost
+  at 333 GB in mandatory tour scheduling, with the same chunking per process
+  as the 1.x run with the pull requests (which peaked at 239 GB, its skims
+  memory-mapped). 1.x's tour scheduling isn't chunked, so neither fewer
+  processes nor smaller chunks would lower that step's memory. asim_core ran
+  the whole model in 62.1 min with a 49 GB peak. (The run's status says
+  "preempted": Modal starts a run again after it runs out of memory too, and
+  the runner then took it for a preemption; it now tells the two apart.)
+- **The compile's own peak (297 GB) is one process with the whole
+  proto-population** of disaggregate accessibility (60,000 households,
+  whatever the household sample) in 160,000-chooser chunks; the run's 8
+  processes split it.
+- Sharrow's results are not 1.x's without sharrow: it computes in 32-bit,
+  so a few choices differ and the later steps follow (SANDAG's one-zone
+  example: 150 tours and 344 trips apart). asim_core reproduces 1.x without
+  sharrow.
+- Earlier measurements against sharrow, after its compile: SANDAG's
+  one-zone example, all its steps, 86 s for asim_core against 203 s for
+  sharrow (about 3 times since trip scheduling's rewrite), with less than
+  half its memory (`asim_core/docs/sandag.md`).
+- Lessons for another try: commit sharrow's compiled code to the volume as
+  soon as the compile ends (the full run's was lost with its machine, as
+  the app commits the volume when a run exits); and a machine with more than
+  336 GB, or skims that aren't held in memory, for sharrow at full scale.
