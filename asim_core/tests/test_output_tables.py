@@ -39,10 +39,12 @@ def _store(n=997, seed=2):
     return Store([land_use, trips])
 
 
+@pytest.mark.parametrize("threads", ["0", "3"])  # the pieces made one after another, or by threads
 @pytest.mark.parametrize("sort_by", [None, ["household_id", "person_id", "trip_id"], ["household_id", "person_id"]])
 @pytest.mark.parametrize("decode", [{}, {"origin": "land_use.zone_id", "destination": "nonnegative | land_use.zone_id",
                                          "depart": "time_period"}])
-def test_csv_in_pieces_is_the_whole_tables_csv(tmp_path, monkeypatch, sort_by, decode):
+def test_csv_in_pieces_is_the_whole_tables_csv(tmp_path, monkeypatch, sort_by, decode, threads):
+    monkeypatch.setenv(output.THREADS_VARIABLE, threads)
     store = _store()
     labels = ["EA", "AM", "MD", "PM"]
     written = {}
