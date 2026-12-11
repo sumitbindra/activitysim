@@ -32,6 +32,8 @@ Not supported yet (reported before the run): three-zone systems.
 
 from __future__ import annotations
 
+import shutil
+import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -53,6 +55,9 @@ PERIOD = "trip_period"
 SKIMS = {"od_skims": ("orig", "dest", None), "odt_skims": ("orig", "dest", PERIOD)}
 
 STEP = "write_trip_matrices"
+# processes that compress and write the OMX files while the main process adds up the next file's matrices
+# (matrix_writers: by default as many as the run's processes, at most 8; none in a one-process run)
+WRITERS_VARIABLE = "ASIM_CORE_MATRIX_WRITERS"
 
 
 def write_trip_matrices(configs_dirs: Sequence[str | Path],
@@ -60,6 +65,9 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
     configs_dirs = [Path(d) for d in configs_dirs]
     settings = read_settings(configs_dirs, settings_file)
     top = load_top_settings(configs_dirs)
+    from ..cpus import run_processes
+
+    processes = run_processes(top)  # the most worker processes the files may be written by
     los = read_settings(configs_dirs, "network_los.yaml")
     zone_system = int(los.get("zone_system", 1))
     if zone_system not in (1, 2):
@@ -255,16 +263,19 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
         else:
             labels = pd.Index(zones, name=index_name)
         mapping = {labels.name or "ZONE": pd.Index(labels).to_numpy()}
-        for file_name, tables in matrices:
+        groups = ODGroups(trips, labels, weight_col, maz_taz)  # the trips grouped once, for every table
+        writers = matrix_writers(len(matrices), processes) if getattr(trips, "write_each_matrix", False) else 0
+        if writers > 1:
+            write_files_in_processes(groups, [(ctx.output_path(f), t) for f, t in matrices], mapping, writers)
+        for file_name, tables in (matrices if writers <= 1 else ()):
             if getattr(trips, "write_each_matrix", False):  # one matrix in memory at a time
                 with OmxWriter(ctx.output_path(file_name)) as w:
-                    for name, data in _each_matrix(trips, tables, labels, weight_col, maz_taz):
+                    for name, data in groups.each_matrix(tables):
                         w.add_matrix(name, data)
                     for name, entries in mapping.items():
                         w.add_mapping(name, entries)
             else:  # 1.x: the file's matrices made, then written
-                write_omx(ctx.output_path(file_name), _matrices(trips, tables, labels, weight_col, maz_taz),
-                          mapping)
+                write_omx(ctx.output_path(file_name), groups.matrices(tables), mapping)
         if two_zone and "otaz" in resolved["saved"]:  # 1.x: the trips' TAZs, from their own zones
             taz = pd.Series(np.asarray(plain(ctx.column("land_use", "TAZ"))), index=zones)
             out["otaz"] = np.array(taz.reindex(true_od[0]).tolist())
@@ -350,3 +361,167 @@ def _matrices(trips, tables, labels, weight_col: str, maz_taz=None) -> dict[str,
             data = out[name] = np.zeros((n, n), dtype=float)
         data[oi[mask], di[mask]] += vals.to_numpy()[mask]
     return out
+
+
+class ODGroups:
+    """
+    The trips grouped by origin and destination once, for every table of every file. 1.x works the same out
+    again for each table (``_matrices``): its zones taken to the matrices' zones, the trips with both, the
+    groups (in order of first appearance) and each group's mean weight. A table's matrix is its column summed
+    by group, divided by the group's mean weight, added into the matrix: ``_matrices``' values, value for value
+    (the same pandas sums over the same rows, in the same order, divided by the same means), the tables of a
+    file summed together (one grouping of the rows for all of them). SANDAG at full scale: 205 tables of
+    12.9 million trips.
+    """
+
+    def __init__(self, trips, labels, weight_col: str, maz_taz=None):
+        self.trips = trips
+        self.weight = weight_col if weight_col and weight_col in trips.columns else None
+        self.maz_taz = maz_taz
+        pos_index = labels.index if isinstance(labels, pd.Series) else labels
+        self.pos_index = pd.Index(pos_index, name=pos_index.name or "ZONE")
+        self.n = len(self.pos_index)
+        self._pairs: dict[tuple[str, str], dict] = {}
+
+    def _pair(self, ocol: str, dcol: str) -> dict:
+        """The trips grouped by these origin and destination columns: the rows kept (both zones known), each
+        row's group, each group's matrix cell, and each group's mean weight."""
+        key = (ocol, dcol)
+        if key not in self._pairs:
+            work = self.trips.frame([ocol, dcol], self.weight)
+            o = _to_taz(work[ocol], self.pos_index, self.maz_taz)  # one-zone: the trips' zones as they are
+            d = _to_taz(work[dcol], self.pos_index, self.maz_taz)
+            keep = (o.notna() & d.notna()).to_numpy()
+            grouped = pd.DataFrame({"_o": o.to_numpy()[keep], "_d": d.to_numpy()[keep]}).groupby(["_o", "_d"],
+                                                                                                    sort=False)
+            codes = grouped.ngroup().to_numpy()  # numbered in order of first appearance, as the groups are
+            cells = grouped.size().index
+            oi = self.pos_index.get_indexer(cells.get_level_values(0))
+            di = self.pos_index.get_indexer(cells.get_level_values(1))
+            mask = (oi != -1) & (di != -1)
+            mean_w = None
+            if self.weight:
+                mean_w = pd.Series(work[self.weight].to_numpy()[keep]).groupby(codes, sort=False).mean()
+                mean_w = mean_w.replace(0, np.nan)
+            # each group's cell in the matrix (flat), in memory order: a group is one cell, so a table adds
+            # each cell once and the order of its adds doesn't change a value; in memory order they are fast
+            flat = oi[mask].astype(np.int64) * self.n + di[mask]
+            order = np.argsort(flat, kind="stable")
+            self._pairs[key] = {"keep": None if keep.all() else keep, "codes": codes, "groups": len(cells),
+                                "mask": mask, "cells": flat[order], "rows": np.flatnonzero(mask)[order],
+                                "mean_w": mean_w}
+        return self._pairs[key]
+
+    def _values(self, tables) -> dict[int, tuple[dict, np.ndarray]]:
+        """Each table's value by group (by its position in ``tables``), with its grouping: the file's tables of
+        one origin-destination pair summed in one pandas call."""
+        columns = self.trips.columns
+        by_pair: dict[tuple[str, str], list[int]] = {}
+        for i, (_, field, ocol, dcol) in enumerate(tables):
+            if field in columns and ocol in columns and dcol in columns:  # else 1.x skips it (reported before)
+                by_pair.setdefault((ocol, dcol), []).append(i)
+        out = {}
+        for (ocol, dcol), rows in by_pair.items():
+            pair = self._pair(ocol, dcol)
+            if not pair["groups"]:
+                continue
+            fields = list(dict.fromkeys(tables[i][1] for i in rows))
+            frame = self.trips.frame(fields, None)
+            if pair["keep"] is not None:
+                frame = frame[pair["keep"]]
+            sums = frame.groupby(pair["codes"], sort=False).sum()  # (an array: grouped by position)
+            del frame
+            for i in rows:
+                vals = sums[tables[i][1]]
+                if pair["mean_w"] is not None:
+                    vals = (vals / pair["mean_w"].to_numpy()).fillna(0.0)
+                out[i] = (pair, vals.to_numpy())
+        return out
+
+    def _add(self, data, pair, vals):
+        if data is None:
+            data = np.zeros((self.n, self.n), dtype=float)
+        flat = data.reshape(-1)  # a view
+        flat[pair["cells"]] += vals[pair["rows"]]
+        return data
+
+    def matrices(self, tables) -> dict[str, np.ndarray]:
+        """``_matrices``: a file's matrices, in the order they were first added to."""
+        values = self._values(tables)
+        out: dict[str, np.ndarray] = {}
+        for i, (name, *_) in enumerate(tables):
+            if i in values and values[i][0]["mask"].any():
+                out[name] = self._add(out.get(name), *values[i])
+        return out
+
+    def each_matrix(self, tables):
+        """``_each_matrix``: a file's matrices one at a time, in its tables' names' order."""
+        values = self._values(tables)
+        for name in dict.fromkeys(name for name, *_ in tables):
+            data = None
+            for i, (table_name, *_) in enumerate(tables):
+                if table_name == name and i in values and values[i][0]["mask"].any():
+                    data = self._add(data, *values[i])
+            if data is not None:  # 1.x writes a matrix only if some table added to it
+                yield name, data
+
+
+def matrix_writers(files: int, processes: int = 1) -> int:
+    """How many processes write the OMX files (``cpus.helpers``): as many as the run's ``processes``, at most 8
+    and at most one a file; none (all in the main process) in a one-process run; ``WRITERS_VARIABLE`` decides
+    instead when set."""
+    from ..cpus import helpers
+
+    return helpers(WRITERS_VARIABLE, files, processes)
+
+
+def write_files_in_processes(groups: "ODGroups", files, mapping, writers: int) -> None:
+    """
+    Each file's matrices added up here, one file after another, and written to a temporary ``.npy`` file
+    each; a worker process compresses them into the file's OMX (zlib, as ``OmxWriter`` does in the main
+    process: the same files). At most ``writers`` files are waiting at a time, so at most that many files'
+    matrices are on disk. The OMX files are written by the same code as in the main process.
+    """
+    import multiprocessing
+    from collections import deque
+    from concurrent.futures import ProcessPoolExecutor
+
+    from .. import log
+
+    work = Path(tempfile.mkdtemp(prefix="trip_matrices_", dir=Path(files[0][0]).parent)) if files else None
+    pending: deque = deque()
+    try:
+        with ProcessPoolExecutor(writers, mp_context=multiprocessing.get_context("spawn")) as pool:
+            log.logger.info("write_trip_matrices: %d files, written by %d processes", len(files), writers)
+            for k, (path, tables) in enumerate(files):
+                folder = work / f"file_{k}"
+                folder.mkdir()
+                entries = []
+                for name, data in groups.each_matrix(tables):
+                    npy = folder / f"{len(entries)}.npy"
+                    np.save(npy, data)
+                    entries.append((name, str(npy)))
+                    del data
+                pending.append((pool.submit(_write_file, str(path), entries, mapping), folder))
+                while len(pending) >= writers:  # the oldest file written before more are made
+                    future, done = pending.popleft()
+                    future.result()
+                    shutil.rmtree(done, ignore_errors=True)
+            while pending:
+                future, done = pending.popleft()
+                future.result()
+                shutil.rmtree(done, ignore_errors=True)
+    finally:
+        if work is not None:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def _write_file(path: str, entries, mapping) -> str:
+    """A worker process: one OMX file from its matrices' ``.npy`` files (memory-mapped), as the main process
+    writes it."""
+    with OmxWriter(path) as w:
+        for name, npy in entries:
+            w.add_matrix(name, np.load(npy, mmap_mode="r"))
+        for name, values in mapping.items():
+            w.add_mapping(name, values)
+    return path

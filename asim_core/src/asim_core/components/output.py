@@ -45,6 +45,9 @@ CHECKPOINTS = "checkpoints"
 def write_tables(configs_dirs: Sequence[str | Path]) -> Component:
     configs_dirs = [Path(d) for d in configs_dirs]
     top = load_top_settings(configs_dirs)
+    from ..cpus import run_processes
+
+    processes = run_processes(top)  # the most threads a table's CSV pieces may be made by
     out = top.get("output_tables")
     if out is None:  # 1.x writes nothing
         return Component(STEP, lambda ctx: {}, provides={}, description="no output_tables: nothing written")
@@ -108,7 +111,7 @@ def write_tables(configs_dirs: Sequence[str | Path]) -> Component:
             else:
                 frame = None
             write_table(ctx, table, frame, decode if recode else {}, prefix, file_type, period_labels,
-                        sort_by=traceable if table != CHECKPOINTS else None)
+                        sort_by=traceable if table != CHECKPOINTS else None, processes=processes)
         return {}
 
     return Component(STEP, run, provides={}, resolve_needs=resolve_needs,
@@ -164,21 +167,32 @@ def checkpoint_table(history) -> pd.DataFrame:
 
 # rows of a CSV written at a time: about this many bytes of values (8 per value)
 PIECE_BYTES = 64 << 20
+# threads that make a CSV's pieces (csv_threads: by default as many as the run's processes, at most 8; none
+# in a one-process run)
+THREADS_VARIABLE = "ASIM_CORE_CSV_THREADS"
+
+
+def csv_threads(pieces: int, processes: int = 1) -> int:
+    """Threads making a table's CSV pieces at once (``cpus.helpers``): as many as the run's ``processes``, at
+    most 8 and at most one a piece; none in a one-process run; ``THREADS_VARIABLE`` decides instead when set."""
+    from ..cpus import helpers
+
+    return helpers(THREADS_VARIABLE, pieces, processes)
 
 
 def write_table(ctx: StepContext, table: str, frame: pd.DataFrame | None, decode: Mapping[str, str], prefix: str,
-                file_type: str, period_labels, sort_by: list[str] | None = None) -> None:
+                file_type: str, period_labels, sort_by: list[str] | None = None, processes: int = 1) -> None:
     """``sort_by``: the traceable tables' row ID names (``traceable_indexes``), to sort as 1.x. A model
     table written as CSV goes in pieces (``_write_csv_in_pieces``), never whole; Parquet files and
     ``checkpoints`` are made whole."""
     if frame is None and file_type == "csv":
-        _write_csv_in_pieces(ctx, table, decode, prefix, period_labels, sort_by)
+        _write_csv_in_pieces(ctx, table, decode, prefix, period_labels, sort_by, processes)
         return
     _write_whole(ctx, table, frame, decode, prefix, file_type, period_labels, sort_by)
 
 
 def _write_csv_in_pieces(ctx: StepContext, table: str, decode: Mapping[str, str], prefix: str, period_labels,
-                         sort_by: list[str] | None) -> None:
+                         sort_by: list[str] | None, processes: int = 1) -> None:
     """
     ``_write_whole``'s CSV, the same bytes, without the table whole in memory (not in pandas, not in
     PyArrow, not sorted): each column's PyArrow type as pa.Table.from_pandas gives it (worked out a
@@ -256,14 +270,37 @@ def _write_csv_in_pieces(ctx: StepContext, table: str, decode: Mapping[str, str]
 
     schema = pa.schema([pa.field(e[1], e[2].type if e[0] == "made" else types[e[1]]) for e in out])
     step = max(1, PIECE_BYTES // (8 * max(1, len(out))))
-    with csv.CSVWriter(ctx.output_path(f"{prefix}{table}.csv"), schema) as writer:
-        for start in range(0, n, step):
-            rows = order[start:start + step] if order is not None else slice(start, start + step)
-            arrays = [e[2].slice(start, min(step, n - start)) if e[0] == "made"
-                      else arrow(e[1], rows, types[e[1]]) for e in out]
-            writer.write_table(pa.Table.from_arrays(arrays, schema=schema))
-        if n == 0:
-            writer.write_table(schema.empty_table())
+    starts = list(range(0, n, step))
+    no_header = csv.WriteOptions(include_header=False)
+
+    def piece(start: int) -> bytes:  # a piece's rows as CSV text (PyArrow formats it without Python's lock)
+        rows = order[start:start + step] if order is not None else slice(start, start + step)
+        arrays = [e[2].slice(start, min(step, n - start)) if e[0] == "made"
+                  else arrow(e[1], rows, types[e[1]]) for e in out]
+        sink = pa.BufferOutputStream()
+        csv.write_csv(pa.Table.from_arrays(arrays, schema=schema), sink, write_options=no_header)
+        return sink.getvalue().to_pybytes()
+
+    header = pa.BufferOutputStream()  # the header line, as CSVWriter writes it
+    csv.write_csv(schema.empty_table(), header)
+    threads = csv_threads(len(starts), processes)
+    with open(ctx.output_path(f"{prefix}{table}.csv"), "wb") as f:
+        f.write(header.getvalue().to_pybytes())
+        if threads <= 1:
+            for start in starts:
+                f.write(piece(start))
+        else:  # pieces made by threads, written in order; at most threads + 1 waiting
+            from collections import deque
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(threads) as executor:
+                waiting: deque = deque()
+                for start in starts:
+                    waiting.append(executor.submit(piece, start))
+                    if len(waiting) > threads:
+                        f.write(waiting.popleft().result())
+                while waiting:
+                    f.write(waiting.popleft().result())
 
 
 def _write_whole(ctx: StepContext, table: str, frame: pd.DataFrame | None, decode: Mapping[str, str], prefix: str,
