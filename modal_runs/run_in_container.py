@@ -746,7 +746,8 @@ def _run(spec: dict, vol: Path, work: Path, log: Path, status: Status, summary: 
         summary["asim_core"] = info
         if events.exists():
             shutil.copy2(events, run_vol / "events.jsonl")
-        outputs = run_dir / "output"
+        # one process: Runner(output_dir=<run>/output); several: run_in_groups' Runner, <run>/run/output
+        outputs = run_dir / "output" if (run_dir / "output").exists() else run_dir / "run" / "output"
     elif program == "asim1":
         src = asim1_source(spec, work, log)
         summary["asim1_source"] = {"ref": spec.get("asim1_ref") or "self",
