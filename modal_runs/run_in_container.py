@@ -783,11 +783,18 @@ def run(args) -> int:
             before = json.loads((run_vol / "status.json").read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             pass
+        # Modal also starts a run again after its machine ran out of memory: the first attempt's last memory
+        # reading tells the two apart (little left: out of memory, most likely)
+        now = before.get("memory_now_mb") or {}
+        total, free = now.get("cgroup_total_mb"), now.get("available_mb")
+        out_of_memory = free is not None and total is not None and free < 0.05 * (total + free)
+        why = (f"out of memory, most likely (last reading: {total / 1024:.0f} GB used, {free / 1024:.0f} GB free)"
+               if out_of_memory else "preempted")
         write_json(run_vol / "status.json", {
-            **before, "state": "failed", "phase": "preempted",
-            "error": f"stopped by Modal during attempt {attempt - 1}; not started again",
+            **before, "state": "failed", "phase": "out_of_memory" if out_of_memory else "preempted",
+            "error": f"stopped during attempt {attempt - 1}: {why}; not started again",
             "updated": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()) + " UTC"})
-        say(f"{spec['run_id']}: attempt {attempt - 1} was stopped by Modal (preempted); not started again")
+        say(f"{spec['run_id']}: attempt {attempt - 1} was stopped ({why}); not started again")
         return 1
     (run_vol / f"attempt{attempt}").mkdir(parents=True)
     write_json(run_vol / "spec.json", spec)
