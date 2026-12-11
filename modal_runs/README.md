@@ -63,7 +63,7 @@ again.
 | `MAX_MEMORY_GIB` | 336 | memory per run (Modal's most for a machine without a GPU) |
 | `MAX_HOURS` | 24 | a run's time limit (Modal's most) |
 | `MAX_RUNNING` | 3 | runs at once, the data download included |
-| `BUDGET_USD` | 100 | estimated spending, all runs together |
+| `BUDGET_USD` | 30 | estimated spending, all runs together |
 
 **How the budget is checked.** Each run's cost is estimated when it starts,
 at Modal's list prices:

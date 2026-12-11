@@ -59,7 +59,7 @@ MAX_CPU = 64             # physical cores a run may ask for (Modal's most for a 
 MAX_MEMORY_GIB = 336     # memory a run may ask for (Modal's most for a CPU-only container: 336 GiB)
 MAX_HOURS = 24           # a run's longest time (Modal's most: 24 hours)
 MAX_RUNNING = 3          # runs at once, preparing the data included
-BUDGET_USD = 100.0       # estimated spending, all runs together, at Modal's list prices
+BUDGET_USD = 30.0        # estimated spending, all runs together, at Modal's list prices
 DISK_GIB = 512           # each run's own disk (Modal's least: 512 GiB; data 31 GB, skim file 172 GB, outputs)
 # Modal's list prices (modal.com/pricing): per physical core and per GiB of memory, per second. Disk is billed
 # as memory at 20 GiB of disk to 1 GiB of memory; nonpreemptible machines cost 3 times as much.
