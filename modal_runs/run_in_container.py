@@ -515,6 +515,24 @@ def asim1_source(spec: dict, work: Path, log: Path) -> Path:
     return dest
 
 
+def package_record(src: Path, commit: str | None) -> None:
+    """1.x run from a checkout, not installed, finds no record of its package, and ``activitysim run`` asks for its
+    version (``importlib.metadata.version``, for its log): a minimal record next to the package, unless 1.x is
+    installed here."""
+    import importlib.metadata
+
+    try:
+        importlib.metadata.version("activitysim")
+        return
+    except importlib.metadata.PackageNotFoundError:
+        pass
+    version = f"0.0.0+g{(commit or 'unknown')[:10]}"
+    record = src / f"activitysim-{version}.dist-info"
+    record.mkdir(exist_ok=True)
+    (record / "METADATA").write_text(f"Metadata-Version: 2.1\nName: activitysim\nVersion: {version}\n",
+                                     encoding="utf-8")
+
+
 def asim_core_steps(events: Path) -> tuple[list[dict], dict]:
     rows, info = [], {}
     if not events.exists():
@@ -735,6 +753,7 @@ def _run(spec: dict, vol: Path, work: Path, log: Path, status: Status, summary: 
                                    "commit": (src / "ASIM1_COMMIT").read_text().strip()
                                    if (src / "ASIM1_COMMIT").exists() else summary["machine"].get("code_commit")}
         env["PYTHONPATH"] = str(src) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        package_record(src, summary["asim1_source"]["commit"])
         cache = work / "asim1_cache"
         cache.mkdir(parents=True, exist_ok=True)
         overlay = settings_overlay(work / "overlay", spec, "asim1", cache)
