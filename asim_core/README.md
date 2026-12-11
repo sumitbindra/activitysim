@@ -256,6 +256,18 @@ A failing step is named, with its error, before the error goes on.
 `ASIM_CORE_LOG` sets the level (`DEBUG`, `INFO`, the default, `WARNING`);
 `off` turns the log off.
 
+### The output steps' helpers
+
+The last steps run in the main process after the workers are done, so
+they may use the run's other CPUs (`cpus.py`). `write_trip_matrices` groups
+the trips once for all its tables, then hands each OMX file to a worker
+process; `write_tables` makes a large CSV's pieces in threads and writes
+them in order. Both use as many helpers as the run has processes
+(`num_processes`, at most 8), and none in a one-process run. The helpers
+only format and compress what the main process computed, so the files are
+the same with any number of them. `ASIM_CORE_MATRIX_WRITERS` and
+`ASIM_CORE_CSV_THREADS` set the numbers instead (0: none).
+
 ## How a model is read
 
 Today's files are read unchanged. For `auto_ownership` the loader reads
