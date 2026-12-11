@@ -292,6 +292,7 @@ class Status:
         self.phase = "start"
         self.phases: dict[str, float] = {}
         self.extra: dict = {}
+        self.events: Path | None = None  # asim_core's step records (run_scale.py's events), for the live status
         self.stop = threading.Event()
         self.th = threading.Thread(target=self._loop, daemon=True)
 
@@ -312,12 +313,26 @@ class Status:
 
     def write(self):
         now = self.mem.sample() if self.mem else {}
+        steps = {}
+        if self.events is not None and self.events.exists():  # the steps done so far, and the one going
+            done, going = [], None
+            for line in self.events.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    e = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if e.get("kind") == "start":
+                    going = e.get("step")
+                elif e.get("kind") in ("step", "group"):
+                    done.append([e.get("step") or e.get("group"), round(e.get("wall_s") or 0, 1)])
+                    going = None if going in (e.get("step"), e.get("group")) else going
+            steps = {"steps_done": done, "step_going": going}
         write_json(self.run_vol / "status.json", {
             "run_id": self.spec.get("run_id"), "state": self.state, "phase": self.phase,
             "started": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(self.t0)) + " UTC",
             "elapsed_s": round(time.time() - self.t0), "phases_s": self.phases,
             "memory_now_mb": now, "memory_peak_mb": dict(self.mem.peak) if self.mem else {},
-            "updated": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()) + " UTC", **self.extra})
+            "updated": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()) + " UTC", **steps, **self.extra})
         try:
             (self.run_vol / "log_tail.txt").write_text(tail_lines(self.log, 80), encoding="utf-8")
         except OSError:
@@ -734,6 +749,7 @@ def _run(spec: dict, vol: Path, work: Path, log: Path, status: Status, summary: 
         # 3. the model
         status.set(phase="model")
         events = run_dir / "events.jsonl"
+        status.events = events
         t = time.perf_counter()
         rc = run_logged([py, REPO / "probes" / "sandag_full" / "run_scale.py", "--child",
                          "--run-dir", run_dir, "--events", events, "--example-dir", example, "--data", data,
