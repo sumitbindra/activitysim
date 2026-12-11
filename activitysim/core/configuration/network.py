@@ -283,6 +283,69 @@ class NetworkSettings(PydanticReadable, extra="forbid"):
     The MemMapSkimFactory is strictly experimental.
     """
 
+    memmap_skim_access: Literal["map_once", "jit", "flipped"] = "map_once"
+    """How the MemMapSkimFactory reads its skim cache file.
+
+    * ``map_once`` - map the file once for the run. Each lookup reads the
+      pages it needs; they stay in the operating system's file cache, which
+      processes reading the same file share and which is given back when
+      memory is needed. Memory logs (``mem.csv``'s ``rss``) and tools that
+      show a process's resident memory or working set count these pages as
+      the process's, though they are that shared cache, not its own copy.
+    * ``jit`` - map the file again at every skim lookup and close it after.
+      The resident memory reported stays lower, but every lookup pays for
+      mapping the file again.
+    * ``flipped`` - for skims bigger than the memory available. The skims
+      are copied from their OMX files, the first time, into a file for each
+      time period (and one for skims without a period) that holds all of
+      that period's skims side by side for each origin and destination. A
+      trip's values for a period are then read from disk together, and each
+      batch of zone pairs' pages is asked of the operating system at once.
+      The files are in the cache directory's ``flipped_<skim tag>`` folder
+      and take as much disk as the skim cache file, which isn't made (skims
+      in parquet files still go through it). Lookups of a skim for every
+      destination of a set of origins (or every origin of a set of
+      destinations), as accessibility makes, read that skim whole instead
+      (``memmap_whole_skims_mb``). When the OMX (or parquet) files are
+      rewritten, as a feedback loop rewrites them, the next run builds new
+      flipped files from them and deletes the earlier ones.
+
+    Results are the same either way. Not used by the NumpyArraySkimFactory.
+    """
+
+    memmap_whole_skims_mb: float = 2048
+    """Memory (MB) for skims read whole, with ``memmap_skim_access: flipped``.
+
+    A lookup of a skim for every destination of a set of origins, or every
+    origin of a set of destinations (accessibility, or sampling from every
+    destination), would read each of those zone pairs' rows of the flipped
+    files, holding all of a period's skims, to use one value from each. It
+    reads the skim whole instead, from the OMX files (or the skim cache
+    file, for skims in parquet files), and keeps it for later lookups, up to
+    this much memory in each process: a skim takes zones x zones x 4 bytes
+    (98 MB at 4,947 zones). Set it to 0 to read those lookups from the
+    flipped files too.
+    Results are the same either way.
+    """
+
+    memmap_whole_skims: Literal["private", "shared"] = "private"
+    """Where skims read whole (``memmap_whole_skims_mb``) are kept.
+
+    * ``private`` - in each process's own memory, up to
+      ``memmap_whole_skims_mb``, the most recently used kept.
+    * ``shared`` - written, the first time, to a file of its own in the
+      flipped files' ``whole`` folder, which every process maps: the
+      operating system keeps one copy for all the processes of a
+      multiprocess run, given back when memory is needed, and later runs use
+      the files as they are, until the skims' OMX (or parquet) files are
+      rewritten: then new ones are written, and the earlier ones deleted. For runs in many processes, which would each
+      keep their own copies otherwise. A skim takes zones x zones x 4 bytes
+      of disk (98 MB at 4,947 zones). A file is written only if 10 GB of the
+      drive stays free; past that, skims are kept as ``private`` keeps them.
+
+    Results are the same either way.
+    """
+
     source_file_paths: list[Path] = None
     """
     A list of source files from which these settings were loaded.

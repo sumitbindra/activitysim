@@ -485,6 +485,16 @@ class Network_LOS(object):
                     self.skims_info[skim_tag], shared_data_buffers[skim_tag]
                 )
 
+    def build_skim_files(self):
+        """
+        Build any files the skims are read from that aren't built yet (the
+        MemMapSkimFactory's skim cache file or flipped files). Only called when
+        multiprocessing, by the main process before the worker processes start,
+        so that they don't each build them.
+        """
+        for skim_tag, skim_info in self.skims_info.items():
+            self.skim_dict_factory.build_skim_files(skim_tag, skim_info)
+
     def allocate_shared_skim_buffers(self):
         """
         Allocate multiprocessing.RawArray shared data buffers sized to hold data for the omx skims.
