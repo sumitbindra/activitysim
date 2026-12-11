@@ -71,8 +71,10 @@ class NotConstant(FormulaError):
 # numpy functions a formula may call as np.<name>(...)
 NP_FUNCTIONS = {
     "where", "minimum", "maximum", "clip", "isin",
-    "log", "log1p", "log10", "log2", "exp", "sqrt", "abs", "floor", "ceil",
+    "log", "log1p", "log10", "log2", "exp", "expm1", "sqrt", "abs", "floor", "ceil",
     "sin", "cos", "absolute", "isnan", "isfinite", "isinf", "nan_to_num", "power",
+    # np.argmin(np.stack((a, b, c), axis=1), axis=1): which of several columns is smallest, row by row
+    "argmin", "argmax", "stack", "asarray",
 }
 NP_VALUES = {"inf", "nan", "pi"}  # np.inf, np.nan, np.pi
 ASTYPE_NAMES = {"int", "float", "bool"}  # .astype(int) etc.
@@ -106,6 +108,8 @@ class Translated:
     coefficients: set[str] = field(default_factory=set)  # used as k['name']
     tables: set[tuple[str, str]] = field(default_factory=set)  # (table, column) looked up by ID
     random_draws: bool = False
+    # a whole column's total (.sum(), .max(), ...): right only when the formula sees every row at once
+    aggregates: bool = False
     # True: drawn with the spec's other draws, all at once (1.x: rng.lognormal_for_df(df, ...));
     # False: one draw per row per call (rng.lognormal_for_df(persons, ...), rng.random_for_df(...))
     random_broadcast: bool | None = None
@@ -369,6 +373,7 @@ class _Translator:
         self.coefficients: set[str] = set()
         self.tables: set[tuple[str, str]] = set()
         self.random_draws = False
+        self.aggregates = False
         self._lookup: tuple[str, str] | None = None  # (table, keys) inside reindex()
 
     def fail(self, node: ast.AST, why: str):
@@ -463,7 +468,8 @@ class _Translator:
                 return self.setting(node)
             if (isinstance(node.func, ast.Name) and node.func.id in ("float", "int", "str", "bool")
                     and node.func.id not in self.functions and len(node.args) == 1 and not node.keywords):
-                value = self.fold(node.args[0])  # Python's conversion of a constant: float(0.0)
+                # Python's conversion of a constant: float(0.0), int(10000 * INFLATION)
+                value = self.fold_arithmetic(node.args[0])
                 if value is _NOT_CONSTANT:
                     return value
                 return {"float": float, "int": int, "str": str, "bool": bool}[node.func.id](value)
@@ -475,6 +481,28 @@ class _Translator:
                 self.used_constants.add(node.func.id)
                 return self.constants[node.func.id](*args)
         return _NOT_CONSTANT
+
+    _ARITHMETIC = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b, ast.Mult: lambda a, b: a * b,
+                   ast.Div: lambda a, b: a / b, ast.FloorDiv: lambda a, b: a // b, ast.Mod: lambda a, b: a % b,
+                   ast.Pow: lambda a, b: a ** b}
+
+    def fold_arithmetic(self, node: ast.AST):
+        """As fold, and arithmetic on numbers too (Python's, as 1.x's eval), e.g. 10000 * INFLATION.
+        Only where the value is converted at once (int(...)): elsewhere numbers are left to run time."""
+        if isinstance(node, ast.BinOp) and type(node.op) in self._ARITHMETIC:
+            a, b = self.fold_arithmetic(node.left), self.fold_arithmetic(node.right)
+            if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (a, b)):
+                try:
+                    return self._ARITHMETIC[type(node.op)](a, b)
+                except (ArithmeticError, ValueError):
+                    return _NOT_CONSTANT
+            if a is _NOT_CONSTANT or b is _NOT_CONSTANT:
+                return _NOT_CONSTANT
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            v = self.fold_arithmetic(node.operand)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return -v if isinstance(node.op, ast.USub) else +v
+        return self.fold(node)
 
     def membership(self, node: ast.Compare):
         """``'x' in df.columns``, ``'x' in df``, ``'x' in land_use``: True/False, or None."""
@@ -629,6 +657,14 @@ class _Translator:
                 if isinstance(key, str):
                     self.names.add(node.value.id)
                     return f"_column_of({self.visit(node.value)}, {key!r})"
+            # np.array([0, 1, 2, 2, 3, 4])[codes]: a constant lookup table, an item per row (NumPy indexing)
+            base = node.value
+            if (isinstance(base, ast.Call) and isinstance(base.func, ast.Attribute)
+                    and isinstance(base.func.value, ast.Name) and base.func.value.id == "np"
+                    and base.func.attr in ("array", "asarray") and len(base.args) == 1 and not base.keywords
+                    and isinstance(self.fold(base.args[0]), list) and not isinstance(node.slice, ast.Slice)):
+                table = self.fold(base.args[0])
+                return f"np.asarray({table!r})[np.asarray({self.visit(node.slice)})]"
             self.fail(node, "unsupported subscript (only df['column'] and skim lookups are allowed)")
 
         if isinstance(node, ast.IfExp):
@@ -753,6 +789,12 @@ class _Translator:
             if value is _NOT_CONSTANT:
                 self.fail(node, f"{func.id}() of a column is not supported (use .astype({func.id}))")
             return _literal(value)
+        # Python's max()/min() of values, e.g. max(df.x.sum(), 1): one value each (on columns, Python
+        # raises, as it does in 1.x)
+        if isinstance(func, ast.Name) and func.id in ("max", "min") and func.id not in self.functions:
+            if len(node.args) < 2 or node.keywords:
+                self.fail(node, f"{func.id}() is supported with two or more values")
+            return f"{func.id}({', '.join(self.visit(a) for a in node.args)})"
         if isinstance(func, ast.Name) and func.id == "reindex":
             return self.reindex(node)
         if isinstance(func, ast.Name) and func.id == "reindex_i":
@@ -972,6 +1014,12 @@ class _Translator:
                 if node.args or kw:
                     self.fail(node, f"{method}() takes no arguments")
                 return f"{'~' if method.startswith('not') else ''}_isnull({target})"
+            if method in ("sum", "max", "min", "mean") and not node.args and not kw:
+                # a whole column's total (one value): NumPy's on an array 1.x's formula makes with NumPy
+                # (np.where(...).sum(): missing values count), pandas' on a column (missing values skipped)
+                how = "_np_agg" if self.numpy_array(func.value) else "_pd_agg"
+                self.aggregates = True
+                return f"{how}({target}, {method!r})"
             if method == "fillna":
                 if len(node.args) != 1 or kw:
                     self.fail(node, "fillna() takes one value")
@@ -1039,6 +1087,26 @@ class _Translator:
                 self.fail(node, f"astype() supports {sorted(ASTYPE_NAMES)} and {sorted(ASTYPE_STRINGS)}")
             self.fail(node, f"method .{method}() is not supported")
         self.fail(node, "unsupported function call")
+
+    _NUMPY_ARRAYS = {"where", "select", "array", "asarray", "stack", "argmin", "argmax", "zeros", "ones", "full"}
+
+    def numpy_array(self, node: ast.AST) -> bool:
+        """Whether 1.x's eval makes this value a NumPy array rather than a pandas column: NumPy's
+        functions that build a new array (np.where, ...), .values, and arithmetic on those only."""
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            f = node.func
+            if isinstance(f.value, ast.Name) and f.value.id == "np":
+                return f.attr in self._NUMPY_ARRAYS
+            return f.attr == "to_numpy"
+        if isinstance(node, ast.Attribute):
+            return node.attr == "values"
+        if isinstance(node, ast.BinOp):
+            sides = [node.left, node.right]
+            return any(self.numpy_array(x) for x in sides) and all(
+                self.numpy_array(x) or self.fold(x) is not _NOT_CONSTANT for x in sides)
+        if isinstance(node, ast.UnaryOp):
+            return self.numpy_array(node.operand)
+        return False
 
     def df_get(self, node: ast.Call) -> str:
         """df.get('column', default): the column, or the default when the table doesn't have it."""
@@ -1734,7 +1802,7 @@ def translate(
                       constants=t.used_constants, skims=t.skims, names=t.names,
                       skim_uses=t.skim_uses, coefficients=t.coefficients, tables=t.tables,
                       random_draws=t.random_draws, random_broadcast=t.random_broadcast,
-                      random_kind=t.random_kind)
+                      random_kind=t.random_kind, aggregates=t.aggregates)
 
 
 _ARITHMETIC = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)
@@ -1865,6 +1933,16 @@ def _map(x, mapping):
 def _cut(x, bins, labels):
     """pandas pd.cut (right-closed bins); returns labels as a pandas Categorical."""
     return pd.cut(np.asarray(x), bins=bins, labels=labels)
+
+
+def _np_agg(x, how):
+    """NumPy's total of an array (np.where(...).sum()): a missing value makes it missing."""
+    return getattr(np, how)(np.asarray(x))
+
+
+def _pd_agg(x, how):
+    """pandas' total of a column (df.x.sum()): missing values skipped."""
+    return getattr(pd.Series(np.asarray(x)), how)()
 
 
 def _astype(x, dtype):
@@ -2063,7 +2141,8 @@ RUNTIME_NAMESPACE = {"np": np, "_clip": _clip, "_fillna": _fillna, "_map": _map,
                      "_as_str": _as_str, "_astype_str": _astype_str, "_str_contains": _str_contains, "_str_len": _str_len, "_str_split_part": _str_split_part, "_textop": _textop,
                      "_replace": _replace,
                      "_group_size": _group_size, "pd": pd, "_group_transform": _group_transform, "_group_shift": _group_shift,
-                     "_keyed_reindex": _keyed_reindex, "_mode_first": _mode_first, "_apply": _apply, "_period_label": _period_label}
+                     "_keyed_reindex": _keyed_reindex, "_mode_first": _mode_first, "_apply": _apply, "_period_label": _period_label,
+                     "_np_agg": _np_agg, "_pd_agg": _pd_agg}
 
 
 def build_function(name: str, items: list[tuple[str, Translated]], doc: str = "") -> str:
