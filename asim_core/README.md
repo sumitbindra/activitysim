@@ -237,6 +237,25 @@ Tests:
 python -m pytest asim_core/tests
 ```
 
+### The progress log
+
+A run says what it is doing on standard error, as 1.x does (`log.py`):
+each step as it starts and as it ends, with its time, CPU, peak memory and
+the rows of the tables it wrote; each multiprocess group as it starts and
+ends; and each worker process's steps, under 1.x's names for the processes
+(`mp_households_3`). Times are since the run started, the same clock in
+every process:
+
+```
+[00:16.48] main INFO: group mp_households: av_ownership .. parking_location (43 steps) in 2 processes
+[00:32.11] mp_households_1 INFO: av_ownership: done in 0.0 s (cpu 0.0 s), peak 548 MB (own 477 MB); households 150 rows
+[00:48.15] main INFO: group mp_households: done in 31.7 s; processes 28.9 to 30.0 s, own memory 962 MB together
+```
+
+A failing step is named, with its error, before the error goes on.
+`ASIM_CORE_LOG` sets the level (`DEBUG`, `INFO`, the default, `WARNING`);
+`off` turns the log off.
+
 ## How a model is read
 
 Today's files are read unchanged. For `auto_ownership` the loader reads
