@@ -19,6 +19,7 @@ can't hold). Every step is profiled.
 from __future__ import annotations
 
 import json
+import time
 from collections import defaultdict
 from datetime import datetime
 from collections.abc import Iterable
@@ -30,6 +31,7 @@ import pandas as pd
 
 from .asim1 import Asim1State
 from .compare import ColumnComparison, compare_column
+from . import log
 from .component import SKIMS, Component, ContractError, MissingInputError, StepContext, StepRecord, Tracer
 from .profiler import Profiler
 from .seams import Engine
@@ -177,6 +179,7 @@ class Runner:
         starts a multiprocess group in a fresh process; the first step's
         checkpoint then saves every table again.
         """
+        logger = log.setup()
         plan = self.plan(steps)
         resolved = self.check(plan, store)
         if self.skims is not None:  # every skim this run's steps declare
@@ -188,14 +191,29 @@ class Runner:
         computed_cols: dict[str, dict[str, np.ndarray]] = defaultdict(dict)
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.history = list(history)
+        logger.info("run: %d step%s%s", len(plan), "" if len(plan) == 1 else "s", f" ({start_note})" if start_note else "")
+        run_t0 = time.perf_counter()
 
         for i, (step, mode) in enumerate(plan):
-            with profiler.step(step, mode):
-                if mode == COMPUTED:
-                    written = self._run_component(step, store, resolved[step], computed_cols, report.warnings)
-                else:
-                    report.carried_over += self._replay_step(step, store, computed_cols)
-                    written = [t for t in self.replay.written_at(step) if t in store]
+            logger.info("%s: started (step %d of %d)%s", step, i + 1, len(plan),
+                        "" if mode == COMPUTED else ", replayed from 1.x")
+            t0 = time.perf_counter()
+            try:
+                with profiler.step(step, mode):
+                    if mode == COMPUTED:
+                        written = self._run_component(step, store, resolved[step], computed_cols, report.warnings)
+                    else:
+                        report.carried_over += self._replay_step(step, store, computed_cols)
+                        written = [t for t in self.replay.written_at(step) if t in store]
+            except BaseException as err:
+                logger.error("%s: failed after %.1f s: %s: %s", step, time.perf_counter() - t0, type(err).__name__,
+                             err)
+                raise
+            rec = profiler.records[-1] if profiler.records and profiler.records[-1].step == step else None
+            rows = log.tables_rows(store, written)
+            logger.info("%s: done in %s%s", step,
+                        log.step_summary(rec) if rec is not None else f"{time.perf_counter() - t0:,.1f} s",
+                        f"; {rows}" if rows else "")
             if mode == COMPUTED and self.components[step].optional and i + 1 < len(plan):
                 # the optional tables and columns it made: the later steps' needs worked out again with
                 # them (e.g. write_tables writes every column there is)
@@ -222,6 +240,8 @@ class Runner:
         }
         (self.out_dir / "run_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         profiler.write_csv(self.out_dir / "profile.csv")
+        logger.info("run: %d step%s done in %s s", len(plan), "" if len(plan) == 1 else "s",
+                    f"{time.perf_counter() - run_t0:,.1f}")
         return report
 
     def _declared(self, resolved: dict) -> frozenset[str]:
