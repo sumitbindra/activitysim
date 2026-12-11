@@ -238,12 +238,16 @@ def _set_barrier(barrier) -> None:
 
 def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: str, names: list[str],
             declared: frozenset[str] | None = None, count: int = 1, sync_dir: str | None = None,
-            output_dir: str | None = None):
+            output_dir: str | None = None, name: str | None = None):
     """One process: rebuild the steps, read its tables, run the steps, write its tables. ``declared``: the
     skims the whole model declares (so the flipped files are the main process's). ``count``, ``sync_dir``:
     the group's processes and where they add up values (processes.py); ``output_dir``: the run's (the
-    first process writes there what 1.x's first process writes for the run)."""
+    first process writes there what 1.x's first process writes for the run); ``name``: the process's, in
+    the log (1.x's, e.g. mp_households_3)."""
     t0 = time.perf_counter()
+    from . import log
+
+    logger = log.setup(process=name or f"process_{k}")
     from .model import build_steps
     from .processes import ProcessGroup
     from .runner import Runner
@@ -257,6 +261,7 @@ def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: s
         raise ValueError(f"process {k}: steps asim_core can't run for these configs: {missing}")
     skims = open_skims(model.skims, model.configs, model.data_dirs) if model.skims else None  # as the main's
     store = read_tables(Path(in_dir), names)
+    logger.info("process %d of %d: %s", k + 1, count, log.tables_rows(store, names, most=2) or "no tables")
     profiler = Profiler(split_memory=True)
     group = ProcessGroup(k, count, _BARRIER, sync_dir) if count > 1 and _BARRIER is not None else None
     runner = Runner([components[s] for s in steps], Path(out_dir) / "run", base_seed=model.base_seed,
@@ -310,7 +315,7 @@ def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_d
                                  initargs=(barrier,)) as pool:
             futures = [pool.submit(_worker, k, model, group.steps, str(in_dirs[k]),
                                    str(work_dir / group.name / f"process_{k}"), names, declared, n, str(sync_dir),
-                                   str(output_dir) if output_dir else None) for k in range(n)]
+                                   str(output_dir) if output_dir else None, f"{group.name}_{k}") for k in range(n)]
             done, _ = wait(futures, return_when=FIRST_EXCEPTION)
             if any(f.exception() is not None for f in done):
                 barrier.abort()  # a process failed (or died): the others stop waiting for it
@@ -402,6 +407,9 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
     """
     from .runner import Runner
 
+    from . import log
+
+    logger = log.setup()
     profiler = profiler or Profiler(split_memory=True)
     use_system_arrow_allocator()  # this process merges the workers' tables (see the function)
     history: list[StepRecord] = [StepRecord("init", datetime.now(), {})]  # 1.x's first multiprocess checkpoint
@@ -411,6 +419,11 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
     for g in groups:
         if on_group is not None:
             on_group(g, None)
+        in_processes = g.sliced and g.slice_tables[0] in IN_PROCESSES and g.num_processes > 1
+        logger.info("group %s: %s (%d step%s) %s", g.name,
+                    g.steps[0] if len(g.steps) == 1 else f"{g.steps[0]} .. {g.steps[-1]}", len(g.steps),
+                    "" if len(g.steps) == 1 else "s",
+                    f"in {g.num_processes} processes" if in_processes else "in the main process")
         t0 = time.perf_counter()
         own_peaks: list = []
         runner = Runner([components[s] for s in g.steps], out_dir / "run", base_seed=model.base_seed,
@@ -441,6 +454,10 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
         timings.append({"group": g.name, "first_step": g.steps[0], "last_step": g.steps[-1], "where": where,
                         "wall_s": time.perf_counter() - t0, "process_wall_s": per_process,
                         "process_own_peak_mb": own_peaks, "process_steps": process_steps})
+        spread = (f"; processes {min(per_process):,.1f} to {max(per_process):,.1f} s" if per_process else "")
+        own = [m for m in own_peaks if m]
+        logger.info("group %s: done in %s s%s%s", g.name, f"{timings[-1]['wall_s']:,.1f}", spread,
+                    f", own memory {sum(own):,.0f} MB together" if own else "")
         if on_group is not None:
             on_group(g, timings[-1])
     return store, history, timings
