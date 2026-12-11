@@ -81,6 +81,17 @@ The new tour scheduling setting `SHARE_LOGSUMS_ACROSS_DURATIONS` (default
 `duration` (as `prototype_mtc`'s preprocessor does, for parking costs), are
 not affected.
 
+### Faster Time-of-Day Skim Lookups
+
+Every time-of-day skim lookup (for example `odt_skims['SOV_TIME']`) mapped
+each row's time period to its skim with a Python call per row, and trip
+destination's size terms did the same for each row's purpose. Each distinct
+label is now looked up once. The results are the same; models run without
+sharrow get faster wherever they look up time-of-day skims. In
+`prototype_mtc` with all 1,475 zones (50,000 households), the whole model
+took 454 s instead of 658 s: destination choice and mandatory tour
+scheduling were 36 to 44% faster.
+
 ### Skip Failed Choices Fixes
 
 This release fixes several failures in model runs with `skip_failed_choices`
