@@ -567,12 +567,15 @@ def asim1_steps(out: Path) -> list[dict]:
 
 
 def copy_outputs(src: Path, dest: Path) -> dict:
-    """The run's output files, gzip'ed (CSV, TXT, YAML) or as they are (OMX, parquet)."""
+    """The run's output files, gzip'ed (CSV, TXT, YAML) or as they are (OMX, parquet); not 1.x's pipeline (every
+    step's tables: tens of GB at full scale), traces or caches."""
     n, size = 0, 0
     for f in sorted(src.rglob("*")):
         if not f.is_file() or f.suffix in (".log", ".prof"):
             continue
         rel = f.relative_to(src)
+        if any("pipeline" in part or part in ("trace", "cache") for part in rel.parts):
+            continue
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         if f.suffix in (".csv", ".txt", ".yaml"):

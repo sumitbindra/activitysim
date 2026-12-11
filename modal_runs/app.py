@@ -251,8 +251,13 @@ class ModalBackend:
     def spawn_run(self, spec: dict) -> str:
         fn = run_model_np if spec["nonpreemptible"] else run_model
         mib = int(spec["memory_gib"] * 1024)
-        call = fn.with_options(cpu=(float(spec["cpu"]), float(spec["cpu"])), memory=(mib, mib),
-                               timeout=int(spec["max_hours"] * 3600)).spawn(spec)
+        cpu = float(spec["cpu"])
+        timeout = int(spec["max_hours"] * 3600)
+        try:  # limits equal to the requests: the run is billed for what it asked for, never more
+            call = fn.with_options(cpu=(cpu, cpu), memory=(mib, mib), timeout=timeout).spawn(spec)
+        except Exception as err:  # noqa: BLE001 - if Modal refuses a limit equal to the request
+            print(f"spawn with limits failed ({err}); with requests only", flush=True)
+            call = fn.with_options(cpu=cpu, memory=mib, timeout=timeout).spawn(spec)
         return call.object_id
 
     def spawn_prepare(self, code_ref: str, again: bool, run_id: str) -> str:
