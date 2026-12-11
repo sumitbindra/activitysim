@@ -67,7 +67,8 @@ MEM_USD_PER_GIB_S = 0.00000222
 NONPREEMPTIBLE_FACTOR = 3.0
 # -------------------------------------------------------------------------------------------------------
 
-# the versions this repository's tests ran with (Python 3.10)
+# the versions this repository's tests ran with (there on Python 3.10; Modal's client builds images for 3.11 and
+# newer only, and every one of these has a 3.11 wheel)
 PINS = [
     'annotated-types==0.7.0', 'blosc2==2.7.1', 'certifi==2025.8.3', 'charset-normalizer==3.4.3', 'click==8.3.0',
     'cloudpickle==3.1.1', 'cytoolz==1.0.1', 'dask==2023.11.0', 'exceptiongroup==1.3.0', 'filelock==3.25.2',
@@ -85,7 +86,7 @@ PINS = [
     'urllib3==2.5.0', 'xarray==2025.6.1', 'zipp==3.23.0', 'zstandard==0.25.0',
 ]
 
-model_image = modal.Image.debian_slim(python_version="3.10").apt_install("git").pip_install(*PINS)
+model_image = modal.Image.debian_slim(python_version="3.11").apt_install("git").pip_install(*PINS)
 web_image = modal.Image.debian_slim(python_version="3.11").pip_install("fastapi[standard]==0.115.12")
 
 app = modal.App(APP_NAME)
