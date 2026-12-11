@@ -59,7 +59,7 @@ MAX_MEMORY_GIB = 336     # memory a run may ask for (Modal's most for a CPU-only
 MAX_HOURS = 24           # a run's longest time (Modal's most: 24 hours)
 MAX_RUNNING = 3          # runs at once, preparing the data included
 BUDGET_USD = 100.0       # estimated spending, all runs together, at Modal's list prices
-DISK_GIB = 500           # each run's own disk (data 31 GB, asim_core's skim file 172 GB, outputs)
+DISK_GIB = 512           # each run's own disk (Modal's least: 512 GiB; data 31 GB, skim file 172 GB, outputs)
 # Modal's list prices (modal.com/pricing): per physical core and per GiB of memory, per second. Disk is billed
 # as memory at 20 GiB of disk to 1 GiB of memory; nonpreemptible machines cost 3 times as much.
 CPU_USD_PER_CORE_S = 0.0000131
@@ -116,7 +116,7 @@ def _in_container(args: list[str]) -> int:
     return rc
 
 
-@app.function(image=model_image, volumes={VOL: volume}, cpu=4, memory=16 * 1024, ephemeral_disk=200 * 1024,
+@app.function(image=model_image, volumes={VOL: volume}, cpu=4, memory=16 * 1024, ephemeral_disk=DISK_GIB * 1024,
               timeout=6 * 3600)
 def prepare_data(code_ref: str = DEFAULT_CODE_REF, again: bool = False, run_id: str = "") -> int:
     print(f"code: {code_ref} at {_checkout(code_ref)}", flush=True)
@@ -376,7 +376,7 @@ def make_api(backend):
         backend.reload()
         if not REF_RE.match(code_ref) or ".." in code_ref:
             raise HTTPException(400, "code_ref: a branch of the fork")
-        spec = {"cpu": 4, "memory_gib": 16, "max_hours": 6, "nonpreemptible": False, "disk_gib": 200,
+        spec = {"cpu": 4, "memory_gib": 16, "max_hours": 6, "nonpreemptible": False, "disk_gib": DISK_GIB,
                 "code_ref": code_ref, "label": "", "program": "prepare_data"}
         return start(spec, "prepare", lambda s: backend.spawn_prepare(code_ref, again, s["run_id"]))
 
