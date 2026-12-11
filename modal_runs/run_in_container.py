@@ -629,6 +629,21 @@ def run(args) -> int:
     attempt = 1
     while (run_vol / f"attempt{attempt}").exists():  # a run Modal started again (preempted)
         attempt += 1
+    if attempt > 1:
+        # Modal stopped this run (it takes preemptible machines back) and started it again from the beginning;
+        # not run again: a run of hours started over each time is time and money for nothing. The first
+        # attempt's status (its time) and summary (its error, KeyboardInterrupt) stay; the run is marked failed.
+        before = {}
+        try:
+            before = json.loads((run_vol / "status.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pass
+        write_json(run_vol / "status.json", {
+            **before, "state": "failed", "phase": "preempted",
+            "error": f"stopped by Modal during attempt {attempt - 1}; not started again",
+            "updated": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()) + " UTC"})
+        say(f"{spec['run_id']}: attempt {attempt - 1} was stopped by Modal (preempted); not started again")
+        return 1
     (run_vol / f"attempt{attempt}").mkdir(parents=True)
     write_json(run_vol / "spec.json", spec)
     work.mkdir(parents=True, exist_ok=True)
