@@ -100,7 +100,10 @@ volume storage.
      example data, 5,000 on the full data) in one process, with
      `sharrow: require` and `recode_pipeline_columns` as SANDAG's
      `settings_mp_sharrow.yaml` has them. The run itself then reuses the
-     compiled code from the same folder.
+     compiled code from the same folder. The compiled code is also kept on
+     the volume (`sharrow_cache/`) and loaded before a later run's compile,
+     where sharrow uses what still matches (`cache_files_from_volume` in the
+     summary says how much was there).
 4. Runs every step of SANDAG's model list from the input files. Settings
    changed from SANDAG's:
    - the households;
