@@ -205,6 +205,13 @@ taken from 1.x (then compared with 1.x's tables after the last step):
 python asim_core/harness/run_standalone.py --through trip_mode_choice
 ```
 
+To see which of a region's steps asim_core can run today, from its configs
+alone (ready, can't build and why, or not ported):
+
+```bash
+python asim_core/harness/check_region.py --example-dir path/to/model --configs configs_mp configs --data data
+```
+
 The milestone run checks the example's inputs first and stops on errors.
 To check a region's inputs on their own:
 
