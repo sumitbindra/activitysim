@@ -4,6 +4,9 @@ Runs SANDAG's full-scale model (ABM3: 4,947 TAZs, 24,333 MAZs, 1,276,883
 households, 172 GB of skims) in ActivitySim 1.x and in asim_core on Modal
 machines, side by side, and records each run's time and memory.
 
+**Results so far:** [RESULTS.md](RESULTS.md), the comparison of every run at
+full scale (December 11, 2026).
+
 It is controlled over HTTPS. Claude's cloud session can't run Modal's own
 client: Modal's client talks gRPC, and the session's network proxy doesn't
 carry it. So a small web app, deployed once from your computer, starts and
