@@ -8,6 +8,12 @@ asim1_patches.py) leaves results identical.
 
 Prints one line per table and exits with 0 only if every table has the same
 rows and every column is identical.
+
+A multiprocess run joins its processes' tables back together, so its rows can
+be in another order: rows are matched by their index, and the last line says
+how many tables had them in another order. A table without an index of its own
+(its rows numbered, which each process starts again) is compared as a set of
+rows.
 """
 
 from __future__ import annotations
@@ -45,6 +51,16 @@ def _equal(a: pd.Series, b: pd.Series) -> np.ndarray:
     return (x == y) | (a.isna().to_numpy() & b.isna().to_numpy())
 
 
+def _sorted_rows(df: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
+    """The rows (index dropped) in an order that depends only on their values in ``cols``."""
+    df = df.reset_index(drop=True)
+    keys = [tuple(str(v) for v in row) for row in df[cols].itertuples(index=False, name=None)]
+    return df.iloc[sorted(range(len(df)), key=keys.__getitem__)].reset_index(drop=True)
+
+
+REORDERED, AS_SET = "rows in another order", "no index: rows compared as a set"
+
+
 def compare_runs(run_a, run_b, step: str | None = None) -> pd.DataFrame:
     a, b = Asim1State(run_a), Asim1State(run_b)
     step_a = step or a.steps[-1]
@@ -58,12 +74,22 @@ def compare_runs(run_a, run_b, step: str | None = None) -> pd.DataFrame:
             continue
         da, db = a.read(t, step_a), b.read(t, step_b)
         note = ""
-        same_rows = len(da) == len(db) and da.index.equals(db.index)
-        if not same_rows:
-            note = "different rows"
-            common = da.index.intersection(db.index)
-            da, db = da.loc[common], db.loc[common]
         cols = sorted(set(da.columns) | set(db.columns))
+        unique = da.index.is_unique and db.index.is_unique
+        if len(da) == len(db) and da.index.equals(db.index):
+            pass
+        elif unique and len(da) == len(db) and da.index.sort_values().equals(db.index.sort_values()):
+            db, note = db.loc[da.index], REORDERED
+        elif da.index.name is None and db.index.name is None and len(da) == len(db):
+            common_cols = sorted(set(da.columns) & set(db.columns))
+            da, db, note = _sorted_rows(da, common_cols), _sorted_rows(db, common_cols), AS_SET
+        else:
+            note = "different rows"
+            if unique:
+                common = da.index.intersection(db.index)
+                da, db = da.loc[common], db.loc[common]
+            else:  # rows that can't be matched
+                da, db = da.iloc[:0], db.iloc[:0]
         different = []
         for c in cols:
             if c not in da or c not in db:
@@ -83,8 +109,19 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
     df = compare_runs(args.run_a, args.run_b, args.step)
     print(df.to_string(index=False))
-    identical = (df["columns_different"].fillna("x") == "").all() and (df["note"] == "").all()
-    print("IDENTICAL" if identical else "DIFFERENT")
+    identical = (df["columns_different"].fillna("x") == "").all() and df["note"].isin(["", REORDERED, AS_SET]).all()
+    order = [f"rows in another order in {n} tables" for n in [(df["note"] == REORDERED).sum()] if n] + \
+        [f"{n} tables without an index compared as sets of rows" for n in [(df["note"] == AS_SET).sum()] if n]
+    if identical:
+        print("IDENTICAL" + (f" ({'; '.join(order)})" if order else ""))
+    else:  # the tables and columns that differ, on the last line (the scripts that call this report it)
+        bad = df[(df["columns_different"].fillna("x") != "") | ~df["note"].isin(["", REORDERED, AS_SET])]
+        parts = []
+        for _, r in bad.iterrows():
+            cols = [c.split(" (")[0] for c in (r["columns_different"] or "").split(", ") if c]
+            what = ", ".join(cols[:3]) + (f" and {len(cols) - 3} more" if len(cols) > 3 else "")
+            parts.append(f"{r['table']} ({what or r['note'] or 'only in one run'})")
+        print(f"DIFFERENT in {len(bad)} tables: " + "; ".join(parts))
     return 0 if identical else 1
 
 

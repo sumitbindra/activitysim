@@ -34,7 +34,9 @@ from __future__ import annotations
 
 import inspect
 import logging
+import multiprocessing
 import os
+import sys
 
 import numpy as np
 
@@ -153,7 +155,10 @@ def _in_blocks(original, sample_arg: str, rows: int):
         choosers, counts = choosers[order], counts[order]
         ends = np.searchsorted(np.cumsum(counts), np.arange(rows, len(sample), rows), side="left") + 1
         blocks = np.split(choosers, np.unique(np.minimum(ends, len(choosers))))
-        logger.info(f"location_logsum_blocks: {len(sample)} rows, {len(choosers)} choosers, {len(blocks)} blocks")
+        # printed too: a model's logging settings can switch this module's logger off (SANDAG's do)
+        message = f"location_logsum_blocks: {len(sample)} rows, {len(choosers)} choosers, {len(blocks)} blocks"
+        logger.info(message)
+        print(f"{message} ({multiprocessing.current_process().name})", file=sys.stderr, flush=True)
         added = {}
         for block in filter(len, blocks):
             at = np.flatnonzero(np.isin(ids, block))

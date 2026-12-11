@@ -20,8 +20,8 @@ Elsewhere: the available memory (Linux counts the page cache in it).
 The child runs every step of SANDAG's model list from the input files
 (``Runner(save_outputs=False)``), on asim_core's skim cache built from the
 example's network_los.yaml (reused, never imported here: see --work).
-The only settings changed from SANDAG's: shadow pricing off and the sample
-size (an overlay settings.yaml with ``inherit_settings: True``). One thread
+The only settings changed from SANDAG's: shadow pricing off (kept with
+--shadow-pricing) and the sample size (an overlay settings.yaml with ``inherit_settings: True``). One thread
 per process. With ``--processes N``: SANDAG's own multiprocess groups
 (``configs/resident/settings_mp.yaml``), every group in N processes, run by
 asim_core's ``run_in_groups``.
@@ -134,6 +134,8 @@ def common_args(p):
     p.add_argument("--processes", type=int, default=1,
                    help="worker processes for SANDAG's multiprocess groups (1: the model in one process)")
     p.add_argument("--skims", choices=list(SKIM_SEAMS), default="default")
+    p.add_argument("--shadow-pricing", action="store_true",
+                   help="keep SANDAG's shadow pricing (its own settings); without it, shadow pricing is off")
 
 
 # --- the child: one run -------------------------------------------------------------------------
@@ -170,7 +172,9 @@ def child(args) -> int:
     example = Path(args.example_dir)
     overlay = run_dir / "overlay"
     overlay.mkdir(parents=True, exist_ok=True)
-    text = f"inherit_settings: True\nuse_shadow_pricing: False\nhouseholds_sample_size: {args.households}\n"
+    text = f"inherit_settings: True\nhouseholds_sample_size: {args.households}\n"
+    if not args.shadow_pricing:
+        text += "use_shadow_pricing: False\n"
     if args.processes > 1:  # SANDAG's own groups, every one in this many processes
         import yaml
 
@@ -463,7 +467,7 @@ def parent(args) -> int:
         cmd = [sys.executable, str(Path(__file__).resolve()), "--child", "--households", str(args.households),
                "--skims", args.skims, "--example-dir", args.example_dir, "--data", args.data, "--work", str(work),
                "--run-dir", str(run_dir), "--events", str(events), "--stack-every", str(args.stack_every),
-               "--processes", str(args.processes)]
+               "--processes", str(args.processes), *(["--shadow-pricing"] if args.shadow_pricing else [])]
         keep_awake(True)
         started = time.strftime("%Y-%m-%d %H:%M:%S")
         t0 = time.perf_counter()
