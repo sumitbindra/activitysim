@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 
 import csv
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -93,6 +93,9 @@ class Component:
     # bridge.py): it returns whole tables (and None for a table it dropped), and the runner checks the
     # later steps' inputs again after it
     dynamic: bool = False
+    # tables the step returns whole (``Table``s): after it, they have exactly the columns it provides, so a
+    # column it leaves out (e.g. trips' ``failed`` once failed trips are cleaned up) is gone for later steps
+    replaces: Collection[str] = ()
 
     def is_optional(self, table: str, column: str) -> bool:
         cols = self.optional.get(table, ())

@@ -460,7 +460,7 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
     info: dict = {}
     component = Component(
         STEP, run, provides={"trips": ["destination", "origin"] + ([logsum_column] if logsum_column else [])},
-        resolve_needs=resolve_needs, resolve_provides=resolve_provides,
+        resolve_needs=resolve_needs, resolve_provides=resolve_provides, replaces=("trips",),
         description=f"trip destinations: {sample_size} sampled {'TAZs (then a MAZ in each)' if presample else 'zones'}"
                     f" per stop, {len(spec_purposes)} purposes"
                     f"{', two mode choice logsums per sampled zone' if model else ''}",
