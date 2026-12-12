@@ -429,7 +429,7 @@ class TourModeChoiceModel:
                 extra.update(values)
             bound = self.preprocessor.bind(
                 df_columns, {t: tables.get(t, set()) for t in self.preprocessor_tables},
-                constants=extra,
+                constants=extra, skim_wrappers=True,  # skim lookups its rows build: see evaluate
             )
             if roles is not None and self.language == "asim_core":
                 check_roles("tour mode choice derived values", bound.translated, roles)
@@ -443,8 +443,9 @@ class TourModeChoiceModel:
         columns = (set(self._spec_columns) - pre_targets) | pre_columns | {orig, dest}
         skims: set[str] = set()
         period_columns: set[str] = set()
+        built = bound.wrappers if self.preprocessor is not None else {}
         for accessor, key, how in skim_uses:
-            period_col = self.skim_wrappers[accessor][2]
+            period_col = (built[accessor] if accessor in built else self.skim_wrappers[accessor])[2]
             if period_col is None:
                 skims.add(key)
             elif how != "get":
@@ -536,17 +537,26 @@ class TourModeChoiceModel:
             raise ValueError(f"tour mode choice: no coefficients for segment '{segment}' "
                              f"(template segments: {list(self.segments)})")
         seg = self.segments[segment]
-        period_cols = {w[2] for w in self.skim_wrappers.values() if w[2]}
+        wrappers = dict(self.skim_wrappers)
         zones = {"orig": ctx.skim_positions(c[bound.orig]), "dest": ctx.skim_positions(c[bound.dest])}
-        missing = None
+        missing = {}
         if bound.lots is not None:
             if LOT not in c:
                 raise ValueError(f"tour mode choice: the rows have no {LOT} (lots='{bound.lots}')")
-            zones["lot"], missing = lot_positions(ctx, c[LOT])
-            missing = {"lot": missing}
+            zones["lot"], missing["lot"] = lot_positions(ctx, c[LOT])
+        # skim lookups the preprocessor's rows build (1.x: skim_dict.wrap_3d(o, d, period).set_df(df)): the
+        # zones in the columns they name; a zone of -1 (none) gives NaN, as 1.x's lookups of zones not in the skims
+        built = bound.preprocessor.wrappers if bound.preprocessor is not None else {}
+        for name, (o_col, d_col, period_col) in built.items():
+            for col in (o_col, d_col):
+                role = f"column:{col}"
+                if role not in zones:
+                    zones[role], missing[role] = lot_positions(ctx, c[col])
+            wrappers[name] = (f"column:{o_col}", f"column:{d_col}", period_col)
+        period_cols = {w[2] for w in wrappers.values() if w[2]}
         s = SkimLookup(ctx, self.periods, zones["orig"], zones["dest"],
-                       {p: c[p] for p in sorted(period_cols) if p in c}, wrappers=self.skim_wrappers,
-                       zones=zones, missing=missing)
+                       {p: c[p] for p in sorted(period_cols) if p in c}, wrappers=wrappers,
+                       zones=zones, missing=missing or None)
         # the preprocessor and the formulas may share the skim values they read
         pre_fn = bound.preprocessor.function if bound.preprocessor is not None else None
         s = ctx.engine.skim_reuse(s, [getattr(pre_fn, "_asim_source", None),
