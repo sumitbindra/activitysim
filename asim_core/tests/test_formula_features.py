@@ -204,6 +204,12 @@ def test_a_model_using_them_gives_1x_files(tmp_path):
     add_rows("tour_scheduling_atwork.csv", ["util_mode_logsum,Mode choice logsum,mode_choice_logsum,coef_made_up_logsum"])
     add_rows("tour_scheduling_atwork_coefficients.csv", ["coef_made_up_logsum,0.8,F"])
 
+    # a trip matrices preprocessor that reads no skims (MTC's reads od_skims['DIST'])
+    pre = (src / "write_trip_matrices_annotate_trips_preprocessor.csv").read_text(encoding="utf-8")
+    assert "od_skims['DIST']" in pre
+    (overlay / "write_trip_matrices_annotate_trips_preprocessor.csv").write_text(
+        pre.replace("od_skims['DIST']", "df.depart * 0 + 1.5"), encoding="utf-8")
+
     # an annotation after trip mode choice using network_los, which 1.x gives every formula
     tmc = yaml.safe_load((src / "trip_mode_choice.yaml").read_text(encoding="utf-8"))
     tmc["annotate_trips"] = {"SPEC": "trip_mode_choice_annotate_trips_after", "DF": "df", "TABLES": ["land_use"]}

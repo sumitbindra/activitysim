@@ -187,7 +187,9 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
             c = {k: cols[k] for k in bound.columns_used() - {INDEX}}
             c[INDEX] = ids
             skims = None
-            if "origin" in cols and "destination" in cols:
+            # the skim lookups 1.x's annotate_trips gives the formulas, when they read skims (the step then
+            # declares them; a preprocessor reading none has none)
+            if bound.skim_uses() and "origin" in cols and "destination" in cols:
                 skims = SkimLookup(ctx, periods, ctx.skim_positions(cols["origin"]),
                                    ctx.skim_positions(cols["destination"]),
                                    {PERIOD: cols[PERIOD]} if PERIOD in cols else {}, wrappers=SKIMS)
