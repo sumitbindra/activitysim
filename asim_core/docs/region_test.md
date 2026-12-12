@@ -82,14 +82,14 @@ Rules:
 - Never change today's setup or its environments; work only in this folder.
 - Don't change the region's configs or extensions to suit asim_core. Settings for a test go
   in an extra configs folder placed first (a settings.yaml with inherit_settings: True).
-- asim_core changes only to do what 1.x does: a 1.x setting, formula feature or behaviour it
-  doesn't support yet, or a bug; never anything specific to this region (its names, columns
-  or special cases). Changes go on a new branch from claude/friendly-carson-cmkzsr, as small
-  commits, each tested on 1.x's examples or made-up data, never the region's files. Never
-  commit the region's configs, data, extensions or outputs: the repository is public. Don't
-  push unless I ask.
+- Don't change asim_core's code, not even to get past an error to see the next one. When
+  asim_core stops or its results differ from 1.x's, stop and report it in full: the step,
+  the complete message and traceback, the command and settings used, and the exact formulas
+  or settings of the region's files involved (quoted, in a report outside the repository).
+  The fixes are made in the repository, by its maintainers, in 1.x's terms and tested there.
+- Never commit the region's configs, data, extensions or outputs: the repository is public.
 - Match the region's 1.x exactly (sharrow off). Where asim_core and 1.x differ, asim_core
-  changes, never 1.x.
+  will change, never 1.x.
 - Run asim_core as `PY -m asim_core ...`, where PY is the Python found in phase 0.
 - Stop at the end of each phase and report: what you did, what you found, what's next.
   Wait for me before the next phase.
@@ -128,7 +128,8 @@ a) An extra configs folder first: sharrow: False, households_sample_size: 10000,
    multiprocess: False. Run the region's 1.x and asim_core on the same inputs, each to its
    own output folder, timing both and recording peak memory. Compare:
      PY activitysim/asim_core/harness/compare_outputs.py <asim_core's output> <1.x's output>
-   For each difference, find the first step whose results differ before changing anything.
+   For each difference, find the first step whose results differ, and report it (no code
+   changes).
 b) The same with multiprocess: True and num_processes: 2, both runs.
 Report, then stop.
 
