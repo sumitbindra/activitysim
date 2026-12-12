@@ -342,7 +342,8 @@ def test_trip_destination_spec_columns_are_checked_before_the_run(tmp_path, mtc_
     _spec_with_rows(configs, "trip_destination_sample.csv", [("df.shopping", ones)])
     (configs / "trip_destination.csv").unlink()
     comp = components.trip_destination([configs] + CONFIGS)
-    with pytest.raises(NotImplementedError, match=r"size columns \['shopping'\]"):
+    # (listed in the startup check with every other step's problems)
+    with pytest.raises(StartupCheckError, match=r"NotImplementedError: .*size columns \['shopping'\]"):
         Runner([comp], tmp_path / "run", skims=mtc_skims).run([comp.name], store)
 
 
