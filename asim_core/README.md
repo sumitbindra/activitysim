@@ -188,8 +188,10 @@ How a region's own steps fit in, and when to port one:
 * **Region-neutral.** asim_core changes only to do what 1.x does: a 1.x
   setting, formula feature or behaviour it doesn't support yet, or a bug.
   Each is named in 1.x's terms and tested on 1.x's examples or made-up
-  data, never on a region's files. A region's own steps and logic stay in
-  its `extensions` folder, run with 1.x's code through the bridge
+  data, never on a region's files. A test's formulas and constants are
+  made up too, not a region's formula with its names changed. A region's
+  own steps and logic stay in its `extensions` folder, run with 1.x's code
+  through the bridge
   ([docs/extensions.md](docs/extensions.md)); no region's names, columns or
   special cases go into asim_core.
 

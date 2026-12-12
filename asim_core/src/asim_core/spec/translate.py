@@ -681,7 +681,7 @@ class _Translator:
                 if isinstance(key, str):
                     self.names.add(node.value.id)
                     return f"_column_of({self.visit(node.value)}, {key!r})"
-            # np.array([0, 1, 2, 2, 3, 4])[codes]: a constant lookup table, an item per row (NumPy indexing)
+            # np.array([3, 0, 2])[codes]: a constant lookup table, an item per row (NumPy indexing)
             base = node.value
             if (isinstance(base, ast.Call) and isinstance(base.func, ast.Attribute)
                     and isinstance(base.func.value, ast.Name) and base.func.value.id == "np"

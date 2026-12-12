@@ -1,10 +1,10 @@
 """
-Formula features regions use beyond the examples: Python's max() of a column's
-sum, np.argmin over stacked columns, int() of constant arithmetic inside
-pd.cut, np.expm1, and a constant lookup table indexed per row. Each is checked
-against the same rows evaluated the way 1.x does (Python eval over pandas
-Series, earlier rows' results as locals). The formulas are made up, in the
-shapes a region's configs use.
+Formula features 1.x accepts that its examples don't use: Python's max() of a
+column's sum, np.argmin over stacked columns, int() of constant arithmetic
+inside pd.cut, np.expm1, and a constant lookup table indexed per row. Each is
+checked against the same rows evaluated the way 1.x does (Python eval over
+pandas Series, earlier rows' results as locals). The formulas and their
+constants are made up.
 """
 
 import numpy as np
@@ -14,26 +14,26 @@ import pytest
 from asim_core.spec.definition import Assignment, AssignmentSpec
 from asim_core.spec.translate import FormulaError, translate
 
-CONSTANTS = {"INFLATION": 1.2, "DISPERSION": 0.025, "MAX_MINUTES": 240}
+CONSTANTS = {"SCALE": 1.5, "RATE": 0.05, "CAP": 90}
 
 ROWS = [
     # a share of a total that may be zero: Python's max() of a column's sum
-    ("cbd_share", "np.where(df.cbd==1, df.jobs, 0) / max(np.where(df.cbd==1, df.jobs, 0).sum(), 1)"),
+    ("core_share", "np.where(df.core > 0, df.jobs, 0) / max(np.where(df.core > 0, df.jobs, 0).sum(), 1)"),
     # which of several times is smallest, row by row (ties: the first)
-    ("_bus", "df.bus"),
-    ("_rail", "df.rail"),
-    ("_ferry", "df.ferry"),
-    ("fastest", "np.argmin(np.stack((_bus,_rail,_ferry), axis=1), axis=1)"),
-    ("fastest_time", "np.where(fastest == 0, _bus, 0) + np.where(fastest == 1, _rail, 0) + "
-                     "np.where(fastest == 2, _ferry, 0)"),
+    ("_t1", "df.t1"),
+    ("_t2", "df.t2"),
+    ("_t3", "df.t3"),
+    ("fastest", "np.argmin(np.stack((_t1, _t2, _t3), axis=1), axis=1)"),
+    ("fastest_time", "np.where(fastest == 0, _t1, 0) + np.where(fastest == 1, _t2, 0) + "
+                     "np.where(fastest == 2, _t3, 0)"),
     # bins and labels from constants: int() of arithmetic on them
-    ("income_mid", "pd.cut(df.income_k, bins=[-np.inf, 20*INFLATION, 50*INFLATION, np.inf], "
-                   "labels=[int(10000*INFLATION), int(35000*INFLATION), int(75000*INFLATION)]).astype(np.float32)"),
+    ("income_mid", "pd.cut(df.income_k, bins=[-np.inf, 30*SCALE, 80*SCALE, np.inf], "
+                   "labels=[int(15000*SCALE), int(55000*SCALE), int(120000*SCALE)]).astype(np.float32)"),
     # back from an accessibility (a sum of exp(-d * t)) to minutes
-    ("minutes", "np.log1p(np.minimum(-np.log(np.expm1(df.acc)) / DISPERSION / 2, MAX_MINUTES)) - 4.64"),
+    ("minutes", "np.minimum(-np.log(np.expm1(df.acc)) / RATE, CAP)"),
     # a lookup table indexed by a code per row
-    ("_seg5", "np.where((df.income>=150000*INFLATION),5,df.income_segment)"),
-    ("vot_bin", "np.array([0, 1, 2, 2, 3, 4])[np.asarray(_seg5).astype(int)]"),
+    ("_band", "np.where(df.income >= 100000 * SCALE, 4, df.income_segment)"),
+    ("band_code", "np.array([2, 0, 1, 1, 3])[np.asarray(_band).astype(int)]"),
 ]
 
 
@@ -42,15 +42,15 @@ def _spec(rows):
                           constants=CONSTANTS)
 
 
-def _frame(n, cbd=True):
+def _frame(n, core=True):
     rng = np.random.default_rng(7)
-    bus = rng.integers(10, 60, n).astype(float)
-    rail = bus.copy()
-    rail[::3] = rng.integers(10, 60, len(rail[::3]))  # ties on the other rows
+    t1 = rng.integers(10, 60, n).astype(float)
+    t2 = t1.copy()
+    t2[::3] = rng.integers(10, 60, len(t2[::3]))  # ties on the other rows
     return pd.DataFrame({
-        "cbd": (rng.random(n) < 0.2).astype(int) if cbd else np.zeros(n, dtype=int),
+        "core": (rng.random(n) < 0.2).astype(int) if core else np.zeros(n, dtype=int),
         "jobs": rng.integers(0, 500, n),
-        "bus": bus, "rail": rail, "ferry": rng.integers(10, 60, n).astype(float),
+        "t1": t1, "t2": t2, "t3": rng.integers(10, 60, n).astype(float),
         "income_k": rng.random(n) * 250,
         "acc": rng.random(n) * 0.5 + 1e-6,
         "income": rng.integers(0, 300_000, n),
@@ -72,9 +72,9 @@ def _python_eval(rows, df):
     return out
 
 
-@pytest.mark.parametrize("cbd", [True, False], ids=["some cbd zones", "none (max picks 1)"])
-def test_values_match_python_eval(cbd):
-    df = _frame(60, cbd)
+@pytest.mark.parametrize("core", [True, False], ids=["some core zones", "none (max picks 1)"])
+def test_values_match_python_eval(core):
+    df = _frame(60, core)
     b = _spec(ROWS).bind(set(df.columns), whole_table=True)  # as annotations
     with np.errstate(all="ignore"):
         v = b.function({c: df[c].to_numpy() for c in df.columns}, None, len(df))
@@ -102,8 +102,7 @@ def test_a_lookup_table_needs_constants():
 
 
 def test_expm1_in_a_utility_formula():
-    tr = translate("@np.log1p(np.minimum(-np.log(np.expm1(df.acc)) / DISPERSION / 2, MAX_MINUTES)) - 4.64",
-                   CONSTANTS)
+    tr = translate("@np.minimum(-np.log(np.expm1(df.acc)) / RATE, CAP)", CONSTANTS)
     assert tr.columns == {"acc"} and "np.expm1" in tr.source
 
 
@@ -131,7 +130,7 @@ def test_totals_only_where_every_row_is_evaluated_at_once():
 
 
 def test_a_model_using_them_gives_1x_files(tmp_path):
-    """MTC's example with rows of these shapes added where a region has them (made up): a land use
+    """MTC's example with made-up rows of these kinds added: a land use
     annotation totalling a column, household income bins with int() labels, accessibility picking the
     fastest of three times with np.argmin, an auto ownership term with np.expm1, a trip mode choice
     preprocessor lookup table. Every step runs in asim_core; every output file is 1.x's."""
@@ -152,16 +151,16 @@ def test_a_model_using_them_gives_1x_files(tmp_path):
         text = (src / name).read_text(encoding="utf-8").rstrip("\n") + "\n" + "\n".join(rows) + "\n"
         (overlay / name).write_text(text, encoding="utf-8")
 
-    (overlay / "constants.yaml").write_text((src / "constants.yaml").read_text(encoding="utf-8") + "\nINFL: 1.2\n",
+    (overlay / "constants.yaml").write_text((src / "constants.yaml").read_text(encoding="utf-8") + "\nSCALE: 1.5\n",
                                             encoding="utf-8")
     add_rows("annotate_landuse.csv", [
-        ',cbd_share,"np.where(land_use.area_type<=1, land_use.TOTEMP, 0) / '
-        'max(np.where(land_use.area_type<=1, land_use.TOTEMP, 0).sum(), 1)"'])
+        ',core_share,"np.where(land_use.area_type <= 1, land_use.TOTEMP, 0) / '
+        'max(np.where(land_use.area_type <= 1, land_use.TOTEMP, 0).sum(), 1)"'])
     add_rows("annotate_households.csv", [
-        ',income_mid,"pd.cut(income_in_thousands, bins=[-np.inf, 20*INFL, 50*INFL, np.inf], '
-        'labels=[int(10000*INFL), int(35000*INFL), int(75000*INFL)]).astype(np.float32)"'])
+        ',income_mid,"pd.cut(income_in_thousands, bins=[-np.inf, 30*SCALE, 80*SCALE, np.inf], '
+        'labels=[int(15000*SCALE), int(55000*SCALE), int(120000*SCALE)]).astype(np.float32)"'])
     acc = yaml.safe_load((src / "accessibility.yaml").read_text(encoding="utf-8"))
-    acc["land_use_columns"] = [*acc["land_use_columns"], "cbd_share"]
+    acc["land_use_columns"] = [*acc["land_use_columns"], "core_share"]
     (overlay / "accessibility.yaml").write_text(yaml.safe_dump(acc), encoding="utf-8")
     add_rows("accessibility.csv", [
         ",_t1,\"skim_od[('SOV_TIME', 'AM')]\"",
@@ -169,18 +168,18 @@ def test_a_model_using_them_gives_1x_files(tmp_path):
         ",_t3,\"skim_od[('SOVTOLL_TIME', 'AM')]\"",
         ',_fastest,"np.argmin(np.stack((_t1,_t2,_t3), axis=1), axis=1)"',
         ',_tmin,"np.where(_fastest == 0, _t1, 0) + np.where(_fastest == 1, _t2, 0) + np.where(_fastest == 2, _t3, 0)"',
-        'cbd access,cbdAcc,"df.cbd_share * np.exp(-0.025 * _tmin)"',
+        'core access,coreAcc,"df.core_share * np.exp(-0.05 * _tmin)"',
         # an origin's total of -1 (one destination this near) gives -inf, below -1 NaN, as 1.x's log1p
         ",near_penalty,\"np.where(skim_od['DIST'] < 0.5, -1.0, 0.0)\"",
         ",near_small,\"np.where(skim_od['DIST'] < 0.5, -0.01, 0.0)\""])
     add_rows("auto_ownership.csv", [
-        'util_cbd_time,CBD time,"@np.log1p(np.minimum(-np.log(np.expm1(df.cbdAcc)) / 0.025 / 2, 240)) - 4.64",'
-        ',coef_cars1_cbd,coef_cars2_cbd,coef_cars3_cbd,coef_cars4_cbd'])
-    add_rows("auto_ownership_coefficients.csv", ["coef_cars1_cbd,-0.1,F", "coef_cars2_cbd,-0.2,F",
-                                                 "coef_cars3_cbd,-0.3,F", "coef_cars4_cbd,-0.3,F"])
+        'util_core_time,core time,"@np.minimum(-np.log(np.expm1(df.coreAcc)) / 0.05, 90) / 30",'
+        ',coef_cars1_core,coef_cars2_core,coef_cars3_core,coef_cars4_core'])
+    add_rows("auto_ownership_coefficients.csv", ["coef_cars1_core,-0.1,F", "coef_cars2_core,-0.2,F",
+                                                 "coef_cars3_core,-0.3,F", "coef_cars4_core,-0.3,F"])
     add_rows("trip_mode_choice_annotate_trips_preprocessor.csv", [
-        ',_seg5,"np.where(df.number_of_participants >= 3, 4, df.number_of_participants)"',
-        ',vot_bin_test,"np.array([0, 1, 2, 2, 3, 4])[np.asarray(_seg5).astype(int)]"',
+        ',_party,"np.where(df.number_of_participants >= 3, 4, df.number_of_participants)"',
+        ',party_code,"np.array([2, 0, 1, 1, 3])[np.asarray(_party).astype(int)]"',
         # skim lookups a preprocessor builds for its rows (1.x: skim_dict.wrap_3d / wrap with set_df),
         # read by later rows whose values the utilities use
         ',_MY_TRIP_ODT,"skim_dict.wrap_3d(\'origin\', \'destination\', \'trip_period\').set_df(df)"',
@@ -229,9 +228,9 @@ def test_a_model_using_them_gives_1x_files(tmp_path):
                             cwd=mtc, capture_output=True, text=True)
     assert theirs.returncode == 0, theirs.stderr[-3000:]
     land_use = pd.read_csv(tmp_path / "asim_core" / "final_land_use.csv")
-    assert land_use.cbd_share.gt(0).any() and abs(land_use.cbd_share.sum() - 1) < 1e-9
+    assert land_use.core_share.gt(0).any() and abs(land_use.core_share.sum() - 1) < 1e-9
     acc = pd.read_csv(tmp_path / "asim_core" / "final_accessibility.csv")
-    assert "cbdAcc" in acc.columns
+    assert "coreAcc" in acc.columns
     assert np.isneginf(acc.near_penalty).any() and acc.near_penalty.isna().any() and acc.near_small.notna().all()
     assert pd.read_csv(tmp_path / "asim_core" / "final_households.csv").income_mid.nunique() == 3
     assert set(pd.read_csv(tmp_path / "asim_core" / "final_trips.csv").time_period) <= {"EA", "AM", "MD", "PM", "EV"}
@@ -246,30 +245,30 @@ def test_a_model_using_them_gives_1x_files(tmp_path):
 # --- forms of the same things: column tests, NumPy's fill(), a draw per row, whole-table conditions
 
 WHOLE_TABLE_ROWS = [
-    ("has_pass_col", "'pass' in list(df.columns)"),
-    ("_CALC", "'lot_zone' in df.columns and not df.is_sub.any()"),
-    ("lot_part", "df.a * 2 if _CALC else 0"),
-    ("other_part", "0 if not _CALC else df.a + 1"),
-    ("_EITHER", "_CALC or df.flag.all()"),
+    ("has_choice_col", "'choice' in list(df.columns)"),
+    ("_USE_EXTRA", "'extra_zone' in df.columns and not df.is_child.any()"),
+    ("extra_part", "df.a * 2 if _USE_EXTRA else 0"),
+    ("other_part", "0 if not _USE_EXTRA else df.a + 1"),
+    ("_EITHER", "_USE_EXTRA or df.flag.all()"),
     ("either_part", "df.a if _EITHER else -1"),
-    ("pass_kind", "df.get('pass') if df.flag.any() else 'no_pass'"),
-    ("nothing", "np.empty(len(df), dtype='str').fill('none')"),
+    ("choice_kind", "df.get('choice') if df.flag.any() else 'unset'"),
+    ("nothing", "np.empty(len(df), dtype='str').fill('x')"),
 ]
 
 
-def _whole_table_frame(n=8, flag_varies=False, lot=True):
-    df = pd.DataFrame({"a": np.arange(n, dtype=np.int64), "is_sub": np.zeros(n, dtype=bool),
-                       "flag": np.ones(n, dtype=bool), "pass": np.arange(n) % 2})
+def _whole_table_frame(n=8, flag_varies=False, extra=True):
+    df = pd.DataFrame({"a": np.arange(n, dtype=np.int64), "is_child": np.zeros(n, dtype=bool),
+                       "flag": np.ones(n, dtype=bool), "choice": np.arange(n) % 2})
     if flag_varies:
         df.loc[0, "flag"] = False
-    if lot:
-        df["lot_zone"] = 5
+    if extra:
+        df["extra_zone"] = 5
     return df
 
 
-@pytest.mark.parametrize("lot", [True, False], ids=["column there", "column absent: decided when bound"])
-def test_whole_table_conditions_match_python_eval(lot):
-    df = _whole_table_frame(lot=lot)
+@pytest.mark.parametrize("extra", [True, False], ids=["column there", "column absent: decided when bound"])
+def test_whole_table_conditions_match_python_eval(extra):
+    df = _whole_table_frame(extra=extra)
     b = _spec(WHOLE_TABLE_ROWS).bind(set(df.columns))
     v = b.function({c: df[c].to_numpy() for c in df.columns}, None, len(df))
     expected = _python_eval(WHOLE_TABLE_ROWS, df)
@@ -278,9 +277,9 @@ def test_whole_table_conditions_match_python_eval(lot):
         want = np.asarray(pd.Series([want] * len(df)) if want is None or np.isscalar(want) else want)
         np.testing.assert_array_equal(got, want, err_msg=target)
     assert v["nothing"].dtype == object and all(x is None for x in v["nothing"])  # fill() returns None
-    if not lot:  # 'lot_zone' isn't there: _CALC is False when the model loads, its branches not read
+    if not extra:  # 'extra_zone' isn't there: _USE_EXTRA is False when the model loads, its branches not read
         code = "\n".join(line for line in b.source.splitlines() if not line.strip().startswith("#"))
-        assert "_CALC = False" in b.source and "c['a'] * 2" not in code
+        assert "_USE_EXTRA = False" in b.source and "c['a'] * 2" not in code
 
 
 def test_a_whole_table_test_on_a_column_that_differs_stops_in_batches_only():
@@ -291,7 +290,7 @@ def test_a_whole_table_test_on_a_column_that_differs_stops_in_batches_only():
     with pytest.raises(ValueError, match="evaluated on some of the rows at a time"):
         _spec(WHOLE_TABLE_ROWS).bind(set(df.columns)).function(cols, None, len(df))
     v = _spec(WHOLE_TABLE_ROWS).bind(set(df.columns), whole_table=True).function(cols, None, len(df))
-    assert list(v["pass_kind"]) == list(df["pass"])  # flag.any() is True over the whole table
+    assert list(v["choice_kind"]) == list(df["choice"])  # flag.any() is True over the whole table
 
 
 def test_a_draw_per_row_flattened_is_the_same_draw():
