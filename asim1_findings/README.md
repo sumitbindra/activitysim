@@ -54,7 +54,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 31 | Memory-mapped skims (`MemMapSkimFactory`): the default order takes a sixth of the memory for 30% more time; the other order (`ROW_MAJOR_LAYOUT = False`) makes the run three times slower, uses as much memory as skims in memory, and its cache file takes over 30 minutes to build | Speed and memory | Measured (MTC full zones, 10,000 households, whole model; results identical) | Not reported |
 | 32 | Memory-mapped skims: mapping the cache file once (1.x's own unused `JIT = False` branch) runs as fast as skims in memory with a seventh of the memory; with memory short, files by time period and zone pair keep that speed, where 1.x's order reads the file 30 times over and takes 2.2 times as long | Speed and memory | Measured (MTC full zones, 10,000 households, whole model, prototype; results identical, also on the shipped examples, two-zone and in two processes; SANDAG full scale on a 30 GB laptop: mapped once 4.8 h against 7.0 h, flipped files 1.09 h, identical, once skims looked up for every zone pair were read whole (before, accessibility alone took 3.8 h)); pull requests drafted, both ready; a third commit builds the files before a multiprocess run's workers start; a separate pull request 5, off by default, shares the skims read whole among the processes (SANDAG on the laptop: identical, no faster; 3 processes still the most that fit) | Not reported |
 | 33 | Location choice logsums: the join with the persons table and the logsum preprocessor run on every sampled (chooser, destination) row at once; `explicit_chunk` reaches only the utilities after them | Memory | From reading the code; seen at SANDAG's full scale (disaggregate accessibility: 5.5 million rows at once; on a 30 GB laptop, three runs ran out of memory there); patch tested (SANDAG example: results identical, that step's memory 6.0 to 2.2 GB; with it, SANDAG's full scale runs on the laptop) | Not reported |
-| 34 | `skip_failed_choices`: failed choices are put down to the wrong households (person IDs recorded as household IDs), so some failing households are never skipped and keep a made-up choice; a failure in nested-logit mode choice, or among joint tour participants, stops the run instead of skipping | Bug | Reproduced (MTC, 2,000 households, made-up rows that make some choices impossible: 43 of 112 recorded IDs not households; run stops in tour mode choice; participation stops after 5,001 rounds) | Not reported |
+| 34 | `skip_failed_choices`: failed choices are put down to the wrong households (person IDs recorded as household IDs), so some failing households are never skipped and keep a made-up choice; a failure in nested-logit mode choice, or among joint tour participants, stops the run instead of skipping | Bug | Reproduced (MTC, 2,000 households, made-up rows that make some choices impossible: 43 of 112 recorded IDs not households; run stops in tour mode choice; participation stops after 5,001 rounds) | Fix drafted ([sumitbindra/activitysim#6](https://github.com/sumitbindra/activitysim/pull/6)); not reported |
 
 ---
 
@@ -1622,6 +1622,15 @@ found rather than keep a clipped choice. Make the tracing re-run safe for
 nested logit (or skip it when it can't run). In
 `joint_tour_participation`, drop the recorded households' candidates
 before the next round.
+
+**Fix drafted** on the fork's main
+([sumitbindra/activitysim#6](https://github.com/sumitbindra/activitysim/pull/6)):
+the household found through the choosers' `person_id`, `tour_id` or
+`trip_id` when they have no `household_id`; the tracing re-run given the
+skims' own rows and the skims restored after it; participation's rounds
+stop choosing for skipped households' tours. With it, runs A and B finish,
+skip the same households as asim_core, and every output file is the same
+(40 of 40 in each).
 
 ---
 
