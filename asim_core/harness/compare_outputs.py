@@ -1,166 +1,27 @@
 """
-Comparing the files the output steps write with 1.x's (harness code; reads
-1.x's run folder):
+Comparing the files the output steps write with 1.x's, file by file (see
+``asim_core.output_compare``, where the comparison lives):
 
-* OMX trip matrices: every matrix (name, dtype, every cell), the zone
-  mappings and the file's shape and version;
-* CSV tables and the data dictionary: byte for byte, except the checkpoint
-  table's timestamps (each run's own) and the times in nothing else;
-* parquet tables (``file_type: parquet``): the same columns, types and
-  values (each file's own metadata, e.g. the writer's version, aside);
-* skim_usage.txt: the same lines (1.x writes them in Python set order,
-  which changes from run to run);
-* summarize/*.csv: byte for byte.
-
-``compare_output_files(ours, theirs)`` returns rows of (file, status, note),
-status exact / different / missing (1.x wrote it, we didn't) / extra.
+    python asim_core/harness/compare_outputs.py <asim_core's output folder> <1.x's output folder>
 """
 
 from __future__ import annotations
 
-import csv
-import io
+import sys
 from pathlib import Path
 
-import numpy as np
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-OUTPUT_PATTERNS = ("*.omx", "final_*.csv", "final_*.parquet", "data_dict.csv", "data_dict.txt", "skim_usage.txt", "summarize/*.csv")
-
-
-# the files each output step writes
-STEP_PATTERNS = {"write_trip_matrices": ["*.omx"], "write_tables": ["final_*.csv", "final_*.parquet"],
-                 "write_data_dictionary": ["data_dict.csv", "data_dict.txt"], "track_skim_usage": ["skim_usage.txt"],
-                 "summarize": ["summarize/*.csv"]}
-# files that depend on the steps run before (when each column first appeared, which skims were read):
-# only comparable in a run of the whole model, not for one step from 1.x's saved state
-HISTORY_FILES = {"final_checkpoints.csv", "data_dict.csv", "data_dict.txt", "skim_usage.txt"}
-
-
-def _files(folder: Path, patterns=OUTPUT_PATTERNS) -> dict[str, Path]:
-    folder = Path(folder)
-    return {str(p.relative_to(folder)): p for pattern in patterns for p in folder.glob(pattern)}
-
-
-def compare_output_files(ours: Path, theirs: Path, steps=None, skip=()) -> list[tuple[str, str, str]]:
-    """``steps``: only these output steps' files (default: every output file); ``skip``: file names left out."""
-    patterns = OUTPUT_PATTERNS if steps is None else [p for s in steps for p in STEP_PATTERNS.get(s, [])]
-    mine, ref = _files(ours, patterns), _files(theirs, patterns)
-    rows = []
-    for name in sorted(set(mine) | set(ref)):
-        if name in skip:
-            continue
-        if name not in mine:
-            rows.append((name, "missing", "1.x wrote it; this run didn't"))
-        elif name not in ref:
-            rows.append((name, "extra", "not in 1.x's run"))
-        else:
-            rows.append((name, *_compare(mine[name], ref[name])))
-    return rows
-
-
-def _compare(a: Path, b: Path) -> tuple[str, str]:
-    if a.suffix == ".omx":
-        return _compare_omx(a, b)
-    if a.suffix == ".parquet":
-        return _compare_parquet(a, b)
-    if a.name == "skim_usage.txt":
-        la = a.read_text(encoding="utf-8", errors="replace").splitlines()  # 1.x writes text files in the system encoding
-        lb = b.read_text(encoding="utf-8", errors="replace").splitlines()
-        if sorted(la) == sorted(lb):
-            return "exact", f"{len(la) - 2} skims, the same lines (1.x's order varies by run)"
-        return "different", f"lines only here: {sorted(set(la) - set(lb))[:4]}; only in 1.x: {sorted(set(lb) - set(la))[:4]}"
-    if a.name == "final_checkpoints.csv":
-        ra, rb = _without(a, "timestamp"), _without(b, "timestamp")
-        if ra == rb:
-            return "exact", f"{len(ra) - 1} steps (timestamps aside)"
-        return "different", _first_difference([",".join(r) for r in ra], [",".join(r) for r in rb])
-    da, db = a.read_bytes(), b.read_bytes()
-    if da == db:
-        return "exact", f"byte for byte ({len(da):,} bytes)"
-    return "different", _first_difference(da.decode().splitlines(), db.decode().splitlines())
-
-
-def _compare_parquet(a: Path, b: Path) -> tuple[str, str]:
-    """Two parquet tables: the same columns in the same order, types and values (NaN equal to NaN),
-    the pandas index included; the files' own metadata aside."""
-    import pyarrow.parquet as pq
-
-    ta, tb = pq.read_table(a), pq.read_table(b)
-    if ta.equals(tb, check_metadata=False):
-        return "exact", f"{ta.num_rows:,} rows, {ta.num_columns} columns, every value"
-    if ta.column_names != tb.column_names:
-        only_a = [c for c in ta.column_names if c not in tb.column_names]
-        only_b = [c for c in tb.column_names if c not in ta.column_names]
-        return "different", (f"columns differ: only here {only_a[:6]}, only in 1.x {only_b[:6]}"
-                             if only_a or only_b else "the same columns in another order")
-    if ta.num_rows != tb.num_rows:
-        return "different", f"{ta.num_rows:,} vs {tb.num_rows:,} rows"
-    notes = []
-    for name in ta.column_names:
-        ca, cb = ta.column(name), tb.column(name)
-        if ca.type != cb.type:
-            notes.append(f"{name}: type {ca.type} vs {cb.type}")
-        elif not ca.equals(cb):
-            va, vb = ca.to_pandas(), cb.to_pandas()
-            diff = ~((va == vb) | (va.isna() & vb.isna()))
-            if diff.any():
-                i = int(diff.to_numpy().argmax())
-                notes.append(f"{name}: {int(diff.sum()):,} values, first at row {i}: {va.iloc[i]!r} vs {vb.iloc[i]!r}")
-            else:
-                notes.append(f"{name}: the same values, stored differently (chunks or dictionary)")
-    if notes and all("stored differently" in n for n in notes):
-        return "exact", f"{ta.num_rows:,} rows, {ta.num_columns} columns, every value (stored differently)"
-    return "different", "; ".join(notes[:4]) + (f"; and {len(notes) - 4} more columns" if len(notes) > 4 else "")
-
-
-def _without(path: Path, column: str) -> list[list[str]]:
-    rows = list(csv.reader(io.StringIO(path.read_text(encoding="utf-8", errors="replace"))))
-    if not rows or column not in rows[0]:
-        return rows
-    i = rows[0].index(column)
-    return [r[:i] + r[i + 1:] for r in rows]
-
-
-def _first_difference(la: list[str], lb: list[str]) -> str:
-    first = next((i for i, (x, y) in enumerate(zip(la, lb)) if x != y), min(len(la), len(lb)))
-    ours = la[first][:160] if first < len(la) else "<end>"
-    theirs = lb[first][:160] if first < len(lb) else "<end>"
-    return f"{len(la)} vs {len(lb)} lines; first difference at line {first + 1}: ours {ours!r}, 1.x {theirs!r}"
-
-
-def _compare_omx(a: Path, b: Path) -> tuple[str, str]:
-    import sys
-
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-    from asim_core.omx import read_omx
-
-    ma, pa, aa = read_omx(a)
-    mb, pb, ab = read_omx(b)
-    problems = []
-    if sorted(ma) != sorted(mb):
-        problems.append(f"matrices only here {sorted(set(ma) - set(mb))[:3]}, only in 1.x {sorted(set(mb) - set(ma))[:3]}")
-    differ = [k for k in set(ma) & set(mb) if ma[k].dtype != mb[k].dtype or not np.array_equal(ma[k], mb[k])]
-    if differ:
-        k = sorted(differ)[0]
-        cells = int((ma[k] != mb[k]).sum()) if ma[k].shape == mb[k].shape else "shape"
-        problems.append(f"{len(differ)} matrices differ (e.g. {k}: {cells} cells)")
-    if sorted(pa) != sorted(pb) or any(pa[k].dtype != pb[k].dtype or not np.array_equal(pa[k], pb[k])
-                                       for k in set(pa) & set(pb)):
-        problems.append(f"zone mappings differ ({sorted(pa)} vs {sorted(pb)})")
-    if not np.array_equal(aa.get("SHAPE"), ab.get("SHAPE")) or aa.get("OMX_VERSION") != ab.get("OMX_VERSION"):
-        problems.append("shape or OMX version differ")
-    if problems:
-        return "different", "; ".join(problems)
-    total = sum(float(m.sum()) for m in mb.values())
-    return "exact", f"{len(mb)} matrices, every cell (total {total:,.2f}), mapping {sorted(pb)}"
-
+from asim_core.output_compare import (  # noqa: E402,F401  (this script's names, as before)
+    HISTORY_FILES,
+    OUTPUT_PATTERNS,
+    STEP_PATTERNS,
+    compare_output_files,
+)
 
 
 def as_comparisons(rows, step: str):
     """The rows as the harness's column comparisons (table '(file)', the file name as the column)."""
-    import sys
-
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
     from asim_core.compare import ColumnComparison
 
     return [ColumnComparison(step=step, table="(file)", column=name, rows=1, mismatched=int(status != "exact"),
@@ -169,8 +30,6 @@ def as_comparisons(rows, step: str):
 
 
 if __name__ == "__main__":
-    import sys
-
     if len(sys.argv) != 3:
         sys.exit("usage: python compare_outputs.py <asim_core's output folder> <1.x's output folder>")
     rows = compare_output_files(Path(sys.argv[1]), Path(sys.argv[2]))
