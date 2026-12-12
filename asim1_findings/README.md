@@ -23,7 +23,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 |---|---|---|---|---|
 | 1 | `mandatory_tour_frequency` crashes when a household's choice fails | Bug | Reproduced (MWCOG, all households) | Not reported |
 | 2 | Tour scheduling computes the same mode choice logsums many times | Speed and memory | Measured; patch tested (results identical); pull request drafted | Not reported |
-| 3 | Results depend on how many rows are evaluated at once (numexpr above 1M elements; padding width per chunk) | Reproducibility | Measured; one-line fix tested | Not reported |
+| 3 | Results depend on how many rows are evaluated at once (numexpr above 1M elements; padding width per chunk) | Reproducibility | Measured (ARC, MTC full zones, SANDAG, a region's model); one-line fix tested; asim_core uses NumPy's rules at any size and is checked against 1.x with the switch off | Not reported |
 | 4 | Tour mode choice's choice draw reuses random numbers already used | Random numbers | Measured | Not reported |
 | 5 | Building every tour × time option at once uses gigabytes | Memory | Measured | Not reported |
 | 6 | Numba functions are compiled again in every run | Speed | Measured | Not reported |
@@ -252,6 +252,28 @@ matches the numexpr-off run exactly (all three tables). The households
 inherit these accessibilities (up to 3.4e-7 apart between the two 1.x
 runs, 5,000 households); in this example no choice changed: the final
 persons, tours, trips and vehicles are identical.
+
+**Seen on a region's own model** (about 1,800 zones, 10,000 households, one
+process, sharrow off). Accessibility evaluates every zone pair at once (3.4
+million rows), so a formula such as `exp(_auPkTime * dispersion)` (a float32
+skim time times a constant) is computed in float64 by 1.x and in float32 by
+NumPy's rules: the decay of one zone pair differs by 6e-8 (relative), the
+accessibility columns by up to 1.4e-6, and the logsums that read them by
+about 1e-7. A recomputation from the skims with float32 times and float64
+arithmetic after them gives 1.x's values to every digit. The same 1.x model
+run in two processes doesn't match its one-process run either; one reason is
+that splitting the households changes which tables pass 1M rows (#23).
+
+**asim_core's choice: NumPy's rules at any size.** asim_core doesn't copy
+this switch. It would make asim_core's results depend on the household
+sample, the number of processes and, to match 1.x, 1.x's chunk settings,
+for differences in the 7th or 8th significant digit. So asim_core gives the
+same values whatever its batch size or number of processes, and exactness
+against 1.x is checked with the switch off in 1.x
+(`asim_core/harness/run_asim1.py --patch no_numexpr`, one process).
+Against 1.x as it runs by default, compare statistically: values differ in
+the last digits, and a near tie can occasionally go the other way. Runs with
+sharrow on differ from both anyway (it computes in float32).
 
 **A second way chunking changes results: the padding width.** When the
 alternatives differ per chooser (sampled destinations, a tour's departure
@@ -1013,6 +1035,13 @@ random numbers come from its own stream. Two things break that:
   change (measured). It isn't the only one: with asim_core's fixed-order sum
   (`utilities: accumulate`) the SANDAG joint tour differences remain. Not
   traced further yet.
+- **pandas' switch to numexpr above 1M rows (#3).** Splitting the
+  households changes how many rows a step evaluates at once, so a table that
+  passes 1M rows in one process may not in two: its `@` formulas then give
+  different last digits. Seen on a region's model at 10,000 households,
+  where 1.x's one- and two-process runs differ. asim_core doesn't copy this
+  one (see #3), so its results there are the same in any number of
+  processes.
 
 **How much.** SANDAG: 4 processes, 1 tour and 2 trips (416,699 → 416,697)
 and 20 logsums' last digits; 2 processes, no difference; 3, last digits of

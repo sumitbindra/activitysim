@@ -16,8 +16,9 @@ machine (15 GB of memory, 4 CPUs)?
   columns and 3 destination choice logsums) differ in the last bits, at most
   6.3e-7, and those differences are carried into later steps' tables (36
   table columns in all). They come from 1.x: above a million elements,
-  pandas hands arithmetic to numexpr, which adds up in a different order
-  (1.x findings, #3). With numexpr turned off in 1.x
+  pandas hands arithmetic to numexpr, whose type rules differ from NumPy's
+  (a float32 column times a constant is computed in float64; 1.x findings,
+  #3). With numexpr turned off in 1.x
   (`harness/asim1_patches.py`, `no_numexpr`), 1.x's choices are unchanged
   and every value matches asim_core's. (The patch now turns numexpr off for
   arithmetic only; its first version also took it away from `pandas.eval`,

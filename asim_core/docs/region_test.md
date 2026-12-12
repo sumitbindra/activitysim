@@ -53,6 +53,22 @@ slightly from both: exactness is checked against the region's 1.x with
 sharrow off, and the comparison with today's run is on time, memory and the
 usual summaries.
 
+One more thing decides 1.x's last digits: above 1,000,000 rows, pandas
+computes 1.x's formulas with numexpr, under which a 32-bit skim times a
+constant comes out in 64-bit. A model with a few thousand zones passes that
+in accessibility (every zone pair at once) even on a sample, and most steps
+pass it at full scale; it is also one reason 1.x's runs in one and in two
+processes differ slightly. asim_core keeps NumPy's rules at any size, on purpose
+([1.x findings, #3](../../asim1_findings/README.md)), so the exact check
+runs 1.x with that switch off as well, in one process:
+
+    PY activitysim/asim_core/harness/run_asim1.py --example-dir <model folder> \
+       --configs <the same config folders> --data <data folder> --ext extensions \
+       --out <output folder> --patch no_numexpr
+
+Against 1.x as it runs by default, values differ in the 7th or 8th
+significant digit and a near tie can occasionally go the other way.
+
 ## Setting up (the person running the test)
 
 1. **A separate copy of the model**, so the setup used today stays
