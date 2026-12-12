@@ -169,7 +169,10 @@ def test_a_model_using_them_gives_1x_files(tmp_path):
         ",_t3,\"skim_od[('SOVTOLL_TIME', 'AM')]\"",
         ',_fastest,"np.argmin(np.stack((_t1,_t2,_t3), axis=1), axis=1)"',
         ',_tmin,"np.where(_fastest == 0, _t1, 0) + np.where(_fastest == 1, _t2, 0) + np.where(_fastest == 2, _t3, 0)"',
-        'cbd access,cbdAcc,"df.cbd_share * np.exp(-0.025 * _tmin)"'])
+        'cbd access,cbdAcc,"df.cbd_share * np.exp(-0.025 * _tmin)"',
+        # an origin's total of -1 (one destination this near) gives -inf, below -1 NaN, as 1.x's log1p
+        ",near_penalty,\"np.where(skim_od['DIST'] < 0.5, -1.0, 0.0)\"",
+        ",near_small,\"np.where(skim_od['DIST'] < 0.5, -0.01, 0.0)\""])
     add_rows("auto_ownership.csv", [
         'util_cbd_time,CBD time,"@np.log1p(np.minimum(-np.log(np.expm1(df.cbdAcc)) / 0.025 / 2, 240)) - 4.64",'
         ',coef_cars1_cbd,coef_cars2_cbd,coef_cars3_cbd,coef_cars4_cbd'])
@@ -191,7 +194,9 @@ def test_a_model_using_them_gives_1x_files(tmp_path):
     assert theirs.returncode == 0, theirs.stderr[-3000:]
     land_use = pd.read_csv(tmp_path / "asim_core" / "final_land_use.csv")
     assert land_use.cbd_share.gt(0).any() and abs(land_use.cbd_share.sum() - 1) < 1e-9
-    assert "cbdAcc" in pd.read_csv(tmp_path / "asim_core" / "final_accessibility.csv", nrows=1).columns
+    acc = pd.read_csv(tmp_path / "asim_core" / "final_accessibility.csv")
+    assert "cbdAcc" in acc.columns
+    assert np.isneginf(acc.near_penalty).any() and acc.near_penalty.isna().any() and acc.near_small.notna().all()
     assert pd.read_csv(tmp_path / "asim_core" / "final_households.csv").income_mid.nunique() == 3
     sys.path.insert(0, str(repo / "asim_core" / "harness"))
     from compare_outputs import compare_output_files
@@ -270,3 +275,20 @@ def test_every_annotation_problem_of_a_step_is_reported_together():
     with pytest.raises(ValueError) as err:
         annotate.bind(bad, {"persons": {"age"}, "households": {"size"}}, {})
     assert "persons_rows" in str(err.value) and "household_rows" in str(err.value)
+
+
+
+def test_accessibility_totals_at_or_below_minus_one_as_1x():
+    """An origin's total of -1 gives -inf, below -1 (or -inf) NaN, as the C log1p 1.x's Numba code calls;
+    every other total Python's math.log1p, digit for digit."""
+    from asim_core.components.accessibility import log1p_c
+
+    totals = np.array([-1.0, -1.0000001, -2.0, -999.0, -np.inf, np.nan, np.inf, -0.9999999, -0.5, 0.0, 1e-300, 3.7])
+    ours = np.array([log1p_c(x) for x in totals])
+    try:
+        from activitysim.abm.models.accessibility import _accumulate_accessibility
+    except ImportError:
+        expected = np.log1p(totals)  # NumPy's, which C's agrees with at these edges
+    else:
+        expected = _accumulate_accessibility(totals, len(totals), 1)  # one destination per origin: its total
+    np.testing.assert_array_equal(ours, expected)
