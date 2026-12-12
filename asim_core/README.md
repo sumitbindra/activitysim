@@ -194,6 +194,14 @@ How a region's own steps fit in, and when to port one:
   through the bridge
   ([docs/extensions.md](docs/extensions.md)); no region's names, columns or
   special cases go into asim_core.
+* **The same numbers at any size.** asim_core computes formulas by NumPy's
+  rules whatever the number of rows, households or processes. It doesn't
+  copy pandas' switch to numexpr above 1,000,000 rows, under which 1.x
+  computes a 32-bit skim times a constant in 64-bit, so 1.x's last digits
+  depend on table size, chunking and the number of processes
+  ([1.x findings, #3](../asim1_findings/README.md)). Exactness is checked
+  against 1.x with that switch off (`harness/run_asim1.py --patch
+  no_numexpr`, one process).
 
 ## Layout
 
