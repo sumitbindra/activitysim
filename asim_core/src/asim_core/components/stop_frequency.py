@@ -195,11 +195,11 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
             with np.errstate(divide="ignore", invalid="ignore"):
                 utils = ctx.engine.utilities(FormulaValues(terms_fn, c), coef, len(rows))
             probs, bad = ctx.engine.probabilities(utils, shift=shift)
-            if bad.any():
-                raise ValueError(f"{STEP}: {int(bad.sum())} '{value}' tours have no usable probabilities, "
-                                 f"e.g. {ids[rows][bad][:5].tolist()}")
+            if bad.any():  # 1.x: skipped with their households, or the step stops
+                ctx.failed_choices(f"{STEP}: {int(bad.sum())} '{value}' tours have no usable probabilities, "
+                                   f"e.g. {ids[rows][bad][:5].tolist()}", table="tours", ids=ids[rows][bad])
             rands = ctx.random.uniform(CHANNEL, ids[rows])
-            chosen[rows] = np.asarray(alternatives, dtype=object)[ctx.engine.choose(probs, rands)]
+            chosen[rows] = np.asarray(alternatives, dtype=object)[np.where(bad, 0, ctx.engine.choose(probs, rands))]
 
         tours = ctx.table_frame("tours")
         tours["stop_frequency"] = pd.Categorical(chosen, categories=list(alternatives))

@@ -227,7 +227,10 @@ def choose_patterns(ctx, segment: pd.DataFrame, patterns: pd.DataFrame, terms, s
     padded = padded.reshape(-1, width)
     legs = choosers.index.unique()
     probs, bad = ctx.engine.probabilities(padded, shift=shift)
-    if bad.any():
-        raise ValueError(f"{STEP}: tour legs with no usable probabilities, e.g. {legs[bad][:5].tolist()}")
+    if bad.any():  # 1.x: skipped with their households, or the step stops
+        leg_tours = choosers["tour_id"].groupby(level=0, sort=False).first().reindex(legs).to_numpy()
+        ctx.failed_choices(f"{STEP}: tour legs with no usable probabilities, e.g. {legs[bad][:5].tolist()}",
+                           table="tours", ids=leg_tours[bad])
     positions = ctx.engine.choose(probs, ctx.random.uniform(CHANNEL, legs.to_numpy()))
+    positions = np.where(bad, 0, positions)  # 1.x clips failed choices to the first option
     return choosers["pattern_id"].take(positions + first_offsets)

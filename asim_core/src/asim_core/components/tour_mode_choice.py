@@ -85,7 +85,7 @@ from ..spec.model_file import (
     read_terms,
     validate,
 )
-from ..spec.translate import build_function, compile_function
+from ..spec.translate import INDEX, build_function, compile_function
 from .roles import TOUR_ROLES, check_roles
 from .runtime import TableLookup, plain
 from .simple_choice import ChooserView
@@ -540,6 +540,10 @@ class TourModeChoiceModel:
             raise ValueError(f"tour mode choice: no coefficients for segment '{segment}' "
                              f"(template segments: {list(self.segments)})")
         seg = self.segments[segment]
+        if INDEX not in c and draw_ids is not None:
+            # df.index in the formulas: the rows' IDs, which are their draw IDs (1.x's index of the choosers:
+            # tours, trips, or persons in location choice's logsums)
+            c[INDEX] = np.asarray(draw_ids)
         wrappers = dict(self.skim_wrappers)
         zones = {"orig": ctx.skim_positions(c[bound.orig]), "dest": ctx.skim_positions(c[bound.dest])}
         missing = {}
@@ -768,11 +772,12 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
                 c = {k: v[rows] for k, v in cols.items() if not (purpose is not None and k == "tour_purpose")}
                 utils, probs, bad, seg_logsums, pre_values = model.evaluate(
                     ctx, bound, c, len(rows), seg_purpose, seg_ids)
-                if bad.any():
-                    raise ValueError(f"{step}: {int(bad.sum())} '{seg_purpose}' tours have no usable "
-                                     f"probabilities, e.g. tour IDs {seg_ids[bad][:5].tolist()}")
+                if bad.any():  # 1.x: skipped with their households, or the step stops
+                    ctx.failed_choices(f"{step}: {int(bad.sum())} '{seg_purpose}' tours have no usable "
+                                       f"probabilities, e.g. tour IDs {seg_ids[bad][:5].tolist()}",
+                                       table="tours", ids=seg_ids[bad])
                 rands = ctx.random.uniform(CHANNEL, seg_ids)
-                seg_choices = ctx.engine.choose(probs, rands)
+                seg_choices = np.where(bad, 0, ctx.engine.choose(probs, rands))
                 choices[rows] = seg_choices
                 logsums[rows] = seg_logsums
                 local = np.flatnonzero(np.isin(rows, traced))

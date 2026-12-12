@@ -216,10 +216,10 @@ def joint_tour_frequency_composition(configs_dirs: Sequence[str | Path],
                 utils = ctx.engine.interaction_utilities(FormulaValues(terms_fn, inter, m), coefs, m)
             utils = np.asarray(utils, dtype=np.float64).reshape(len(batch), n_alts)
             probs, bad = ctx.engine.probabilities(utils, shift=shift)
-            if bad.any():
-                raise ValueError(f"{STEP}: {int(bad.sum())} households have no usable probabilities, "
-                                 f"e.g. {ids[batch][bad][:5].tolist()}")
-            chosen[batch] = ctx.engine.choose(probs, ctx.random.uniform("households", ids[batch]))
+            if bad.any():  # 1.x: skipped with their households, or the step stops
+                ctx.failed_choices(f"{STEP}: {int(bad.sum())} households have no usable probabilities, "
+                                   f"e.g. {ids[batch][bad][:5].tolist()}", household_ids=ids[batch][bad])
+            chosen[batch] = np.where(bad, 0, ctx.engine.choose(probs, ctx.random.uniform("households", ids[batch])))
         choices = pd.Series(alt_table.index.to_numpy()[chosen], index=pd.Index(ids, name="household_id"))
 
         # the point person: PNUM 1, or the lowest person ID, of each household in the model

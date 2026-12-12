@@ -176,11 +176,11 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
             c = {k: v[rows] for k, v in cols.items()}
             utils, probs, bad, seg_logsums, _ = model.evaluate(ctx, bound, c, len(rows), purpose, seg_ids,
                                                                 channel=CHANNEL)
-            if bad.any():
-                raise ValueError(f"{STEP}: {int(bad.sum())} '{purpose}' trips have no usable probabilities, "
-                                 f"e.g. {seg_ids[bad][:5].tolist()}")
+            if bad.any():  # 1.x: skipped with their households, or the step stops
+                ctx.failed_choices(f"{STEP}: {int(bad.sum())} '{purpose}' trips have no usable probabilities, "
+                                   f"e.g. {seg_ids[bad][:5].tolist()}", table="trips", ids=seg_ids[bad])
             rands = ctx.random.uniform(CHANNEL, seg_ids)
-            choices[rows] = ctx.engine.choose(probs, rands)
+            choices[rows] = np.where(bad, 0, ctx.engine.choose(probs, rands))
             logsums[rows] = seg_logsums
             if keep_cols:
                 kept.append(pd.DataFrame({k: (c[k] if np.ndim(c[k]) else np.full(len(rows), c[k]))

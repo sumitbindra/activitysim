@@ -168,9 +168,14 @@ def joint_tour_participation(configs_dirs: Sequence[str | Path],
         with np.errstate(divide="ignore", invalid="ignore"):
             utils = ctx.engine.utilities(FormulaValues(terms_fn, cols), coef, n)
         probs, bad = ctx.engine.probabilities(utils, shift=shift)
-        if bad.any():
-            raise ValueError(f"{STEP}: {int(bad.sum())} candidates have no usable probabilities, "
-                             f"e.g. {pid[bad][:5].tolist()}")
+        if bad.any():  # skipped with their households (1.x's skip_failed_choices), or the step stops
+            failed_hh = candidates.household_id.to_numpy()[bad]
+            ctx.failed_choices(f"{STEP}: {int(bad.sum())} candidates have no usable probabilities, "
+                               f"e.g. {pid[bad][:5].tolist()}", household_ids=failed_hh)
+            # their households' tours left out of the rounds (1.x keeps drawing for them until it gives up
+            # on the tours; the other tours' rounds are the same either way)
+            keep = ~np.isin(candidates.household_id.to_numpy(), failed_hh)
+            candidates, probs, pid = candidates[keep], probs[keep], pid[keep]
         sat_frame = pd.DataFrame({"tour_id": candidates.tour_id.to_numpy(),
                                   "composition": candidates.composition.to_numpy(),
                                   "adult": candidates.adult.to_numpy()}, index=candidates.index)

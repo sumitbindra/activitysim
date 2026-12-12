@@ -370,7 +370,8 @@ def simple_choice_component(
 
     def run(ctx: StepContext):
         ids = all_ids = ctx.ids(view.table)
-        cols = view.gather(ctx, resolved["view_needs"])
+        cols = dict(view.gather(ctx, resolved["view_needs"]))
+        cols.setdefault(INDEX, np.asarray(all_ids))  # the choosers' IDs, for formulas on df.index (as 1.x)
         bound_pre = resolved.get("pre")
         own_pre = bound_pre is not None and pre.on is None  # runs on the choosers' rows
         if own_pre and filter_after_preprocessor:  # on every row, then the choosers are picked
@@ -390,13 +391,13 @@ def simple_choice_component(
             cols.update(_joined_preprocessor(ctx, pre, bound_pre, np.asarray(cols[dict(view.joins)[pre.on]])))
         if target_share is None:
             utils, probs, bad = compute(cols, len(ids), ctx.engine)
-            if bad.any():
-                raise ValueError(
-                    f"{step}: {int(bad.sum())} choosers have no usable probabilities, "
-                    f"e.g. IDs {ids[bad][:5].tolist()}"
-                )
+            if bad.any():  # 1.x: skipped with their households (skip_failed_choices), or the step stops
+                ctx.failed_choices(f"{step}: {int(bad.sum())} choosers have no usable probabilities, "
+                                   f"e.g. IDs {ids[bad][:5].tolist()}", table=view.table, ids=ids[bad])
             rands = ctx.random.uniform(channel, ids)
             choices = ctx.engine.choose(probs, rands)
+            if bad.any() and output is not None:  # (their rows go: any alternative, so the mapping works)
+                choices = np.where(bad, 0, choices)
         else:
             utils, probs, rands, choices = _towards_share(ctx, cols, ids)
         rows = ctx.tracer.targets(view.table, ids)
@@ -431,10 +432,12 @@ def simple_choice_component(
             else:
                 probs, bad, _ = engine.nested_probabilities(utils, definition.alternatives, nests)
             if bad.any():
-                raise ValueError(f"{step}: {int(bad.sum())} choosers have no usable probabilities, "
-                                 f"e.g. IDs {ids[bad][:5].tolist()}")
+                ctx.failed_choices(f"{step}: {int(bad.sum())} choosers have no usable probabilities, "
+                                   f"e.g. IDs {ids[bad][:5].tolist()}", table=view.table, ids=ids[bad])
             rands = ctx.random.uniform(channel, ids)
             choices = engine.choose(probs, rands)
+            if bad.any() and output is not None:
+                choices = np.where(bad, 0, choices)
             share = (choices == ts.alternative).sum() / n
             if ts.target - ts.tolerance <= share <= ts.target + ts.tolerance:
                 break

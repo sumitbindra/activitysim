@@ -784,11 +784,11 @@ def _schedule_batch(ctx, batch, tour_ids, cols, person_rows, previous, tt, alts,
     padded = np.full((len(batch), width), PAD_UTILITY)
     padded[tour_ix, np.arange(n) - offsets[tour_ix]] = utils
     probs, bad = ctx.engine.probabilities(padded, shift=shift)
-    if bad.any():
-        raise ValueError(f"{ctx.step}: tours with no usable probabilities: "
-                         f"{tour_ids[batch][bad][:5].tolist()}")
+    if bad.any():  # 1.x: skipped with their households, or the step stops
+        ctx.failed_choices(f"{ctx.step}: tours with no usable probabilities: {tour_ids[batch][bad][:5].tolist()}",
+                           table="tours", ids=tour_ids[batch][bad])
     rands = ctx.random.uniform(CHANNEL, tour_ids[batch])
-    positions = ctx.engine.choose(probs, rands)
+    positions = np.where(bad, 0, ctx.engine.choose(probs, rands))  # 1.x clips failed choices to the first
     chosen = alt_ix[offsets + positions]
     if traced:
         _trace(ctx, batch, tour_ids, tour_ix, alt_ix, utils, c["mode_choice_logsum"], probs,

@@ -159,11 +159,14 @@ class StepContext:
         history: list | None = None,
         skim_names: tuple = (),
         processes=None,
+        skipped=None,
     ):
         # the processes running this step side by side (processes.py; default: this one alone)
         from .processes import ONE_PROCESS
 
         self.processes = processes if processes is not None else ONE_PROCESS
+        # 1.x's skip_failed_choices: households whose choices fail, set aside (skipped.py); None: off
+        self._skipped = skipped
         # where steps write their files (output steps: tables, trip matrices, ...)
         self.output_dir = Path(output_dir) if output_dir else None
         # the steps run before this one, in order (``StepRecord``s; read only)
@@ -199,6 +202,50 @@ class StepContext:
         """
         self._store.add(table)
         self._needs[table.name] = set(table.column_names)
+
+    @property
+    def skipping_failed_choices(self) -> bool:
+        """Whether a failed choice sets its household aside (1.x's skip_failed_choices) instead of stopping."""
+        return self._skipped is not None and self._skipped.enabled
+
+    @property
+    def skipped_households(self) -> set:
+        """The households set aside in this process so far (1.x's skipped_household_ids)."""
+        return set(self._skipped.ids) if self._skipped is not None else set()
+
+    def in_skipped_households(self, table: str, ids) -> np.ndarray:
+        """Whether each row (by ID) belongs to a household set aside so far."""
+        skipped = np.array(list(self.skipped_households))
+        t = self._store[table]
+        hh = np.asarray(ids) if t.index_name == "household_id" else np.asarray(t["household_id"])[t.positions(ids)]
+        return np.isin(hh, skipped) if len(skipped) else np.zeros(len(hh), dtype=bool)
+
+    def record_skipped(self, household_ids) -> None:
+        """Households set aside elsewhere (1.x's own code, through the bridge), recorded with this step's."""
+        if self._skipped is not None and len(household_ids):
+            self._skipped.record(list(household_ids), self.step)
+
+    def failed_choices(self, message: str, *, table: str | None = None, ids=None, household_ids=None) -> None:
+        """
+        Choices that failed (no alternative with a usable probability), as 1.x's
+        ``report_bad_choices``: with skip_failed_choices (1.x's default) their households
+        are recorded and the step goes on (the runner drops them from every table after
+        the step, skipped.py); otherwise the step stops with ``message``. The rows are
+        given by ``table`` and their ``ids`` (the household is looked up), or by
+        ``household_ids``.
+        """
+        if not self.skipping_failed_choices:
+            raise ValueError(message)
+        if household_ids is None:
+            t = self._store[table]
+            if t.index_name == "household_id":
+                household_ids = np.asarray(ids)
+            elif "household_id" in t.column_names:
+                household_ids = np.asarray(t["household_id"])[t.positions(ids)]
+            else:
+                raise ValueError(f"{message} (and table '{table}' has no household_id to skip them by)")
+        n = self._skipped.record(household_ids, self.step)
+        self.warn(f"{message}: their households are skipped (1.x's skip_failed_choices; {n} so far)")
 
     def warn(self, message: str) -> None:
         """Report something worth a look that doesn't stop the step: collected in the

@@ -83,6 +83,8 @@ class Runner:
         output_dir: str | Path | None = None,
         declared_skims: frozenset[str] | None = None,
         processes=None,
+        skip_failed_choices: bool = False,
+        fraction_of_failed_choices_allowed: float = 0.001,
     ):
         """
         ``engine`` picks the implementation of each swappable piece for all
@@ -94,8 +96,15 @@ class Runner:
         declares, when these steps are part of a bigger run (a multiprocess
         group); default: the skims these steps declare. ``processes``: the
         worker processes running these steps side by side (``processes.py``;
-        default: this one alone).
+        default: this one alone). ``skip_failed_choices``: a household with a
+        failed choice is set aside instead of stopping the run (1.x's setting,
+        on by default there; skipped.py), up to
+        ``fraction_of_failed_choices_allowed`` of the households.
         """
+        from .skipped import SkippedHouseholds
+
+        # the households set aside in this process (1.x: in a multiprocess run, each group's own)
+        self.skipped = SkippedHouseholds(skip_failed_choices, fraction_of_failed_choices_allowed)
         self.skims = skims
         self.declared_skims = declared_skims
         self.processes = processes
@@ -238,6 +247,11 @@ class Runner:
                 with profiler.step(step, mode):
                     if mode == COMPUTED:
                         written = self._run_component(step, store, resolved[step], computed_cols, report.warnings)
+                        if self.skipped.pending:  # 1.x: the step's add_table drops them from every table
+                            from .skipped import drop_skipped
+
+                            written = list(dict.fromkeys(written + drop_skipped(store, self.skipped)))
+                            logger.warning("%s: %s so far in this process", step, self.skipped.summary())
                     else:
                         report.carried_over += self._replay_step(step, store, computed_cols)
                         written = [t for t in self.replay.written_at(step) if t in store]
@@ -299,6 +313,7 @@ class Runner:
         # how the step holds its skims (swappable: memory-mapped, mapped up front, or in memory)
         skims = None if self.skims is None else engine.skim_access(self.skims, needs.get(SKIMS, ()))
         ctx = StepContext(comp, store, needs, engine, self.tracer, self.base_seed, skims=skims,
+                          skipped=self.skipped,
                           warnings=warnings, output_dir=self.output_dir, history=self.history,
                           skim_names=_skim_file_names(self.skims), processes=self.processes)
         try:

@@ -285,6 +285,10 @@ def tour_destination_component(
             else:
                 sample = _sample(ctx, sel, tour_ids, cols, orig_pos, alt_zones, alt_size,
                                  sample_fns[seg], sample_size, shift, max_rows, step=STEP)
+            if ctx.skipping_failed_choices:  # 1.x: those whose sampling failed get no logsums nor choice
+                sel = sel[np.isin(sel, sample["tour"])]
+                if not len(sel):
+                    continue
             # 3. logsums
             if model is not None:
                 sample["mode_choice_logsum"] = _logsums(
@@ -620,12 +624,18 @@ def _sample(ctx, sel, tour_ids, cols, orig_pos, alt_zones, alt_size, terms, samp
         with np.errstate(all="ignore"):
             utils = ctx.engine.interaction_utilities(FormulaValues(terms_fn, c, n, None, s), coefs, n)
         probs, bad = ctx.engine.probabilities(utils.reshape(n_b, n_alts), shift=shift)
-        if bad.any():
-            raise ValueError(f"{step}: choosers with no usable sampling probabilities: "
-                             f"{tour_ids[batch][bad][:5].tolist()}")
+        if bad.any():  # 1.x: left out of the sample before the draws, their households skipped; or it stops
+            ctx.failed_choices(f"{step}: choosers with no usable sampling probabilities: "
+                               f"{tour_ids[batch][bad][:5].tolist()}", table=channel, ids=tour_ids[batch][bad])
+            batch, probs = batch[~bad], probs[~bad]
+            if not len(batch):
+                continue
         rands = ctx.random.uniform(channel, tour_ids[batch], sample_size)
         picks, picked_probs = ctx.engine.sample(probs, rands)
         parts.append(_dedupe(batch, picks, picked_probs, alt_zones))
+    if not parts:  # every chooser's sampling failed (their households skipped)
+        return {"tour": np.zeros(0, dtype=np.int64), "zone": np.zeros(0, dtype=np.asarray(alt_zones).dtype),
+                "prob": np.zeros(0, dtype=np.float32), "pick_count": np.zeros(0, dtype=np.uint32)}
     return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
 
 
@@ -674,6 +684,9 @@ def _presample(ctx, sel, tour_ids, cols, orig_zones, alt_zones, alt_size, terms,
     orig_taz = ctx.taz_of(orig_zones)
     taz_sample = _sample(ctx, sel, tour_ids, cols, orig_taz, taz_ids, taz_table["size_term"].to_numpy(), terms,
                          sample_size, shift, max_rows, channel=channel, step=step, alt_values=taz_values, taz=True)
+    if not len(taz_sample["tour"]):  # every chooser's sampling failed (their households skipped)
+        return {"tour": taz_sample["tour"], "zone": maz["zone_id"].to_numpy()[:0],
+                "prob": np.zeros(0, dtype=np.float64), "pick_count": np.zeros(0, dtype=np.int64)}
 
     # a row per draw (pick_count repeats a TAZ drawn more than once), chooser by chooser
     reps = taz_sample["pick_count"].astype(np.int64)
@@ -848,13 +861,14 @@ def _choose(ctx, sel, tour_ids, cols, orig_pos, sample, zone_size, terms, shift,
         padded = np.full((len(batch_tours), width), PAD_UTILITY)
         padded[local, np.arange(n) - offsets[local]] = utils
         probs, bad, ls = ctx.engine.probabilities(padded, shift=shift, with_logsums=True)
-        if bad.any():
-            raise ValueError(f"{step}: choosers with no usable probabilities: "
-                             f"{tour_ids[batch_tours][bad][:5].tolist()}")
+        if bad.any():  # 1.x: skipped with their households (no zone for them), or the step stops
+            ctx.failed_choices(f"{step}: choosers with no usable probabilities: "
+                               f"{tour_ids[batch_tours][bad][:5].tolist()}", table=channel,
+                               ids=tour_ids[batch_tours][bad])
         if draw:
             rands = ctx.random.uniform(channel, tour_ids[batch_tours])
-            positions = ctx.engine.choose(probs, rands)
-            chosen[b:b + len(batch_tours)] = sample["zone"][rows][offsets + positions]
+            positions = np.where(bad, 0, ctx.engine.choose(probs, rands))
+            chosen[b:b + len(batch_tours)] = np.where(bad, np.nan, sample["zone"][rows][offsets + positions])
         logsums[b:b + len(batch_tours)] = ls
     return chosen, logsums
 

@@ -85,9 +85,10 @@ With all MWCOG households, 1.x stops in `mandatory_tour_frequency`:
   bounds`.
 
 The example's default 100-household sample never reaches these households.
-asim_core stops at this point by design, naming the households, instead of
-skipping them (see milestone1.md, "One deliberate difference"). This could
-be reported to the ActivitySim project.
+asim_core stopped at this point by design, naming the households (see
+milestone1.md, "One deliberate difference"); it now skips them, as 1.x means
+to, and carries on. This could be reported to the ActivitySim project
+(1.x findings, #1).
 
 ## Profiles
 

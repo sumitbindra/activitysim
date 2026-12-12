@@ -232,11 +232,11 @@ def cdap_simulate(configs_dirs: Sequence[str | Path], settings_file: str = "cdap
             if len(hh_ids) == 0:
                 continue
             probs, bad = ctx.engine.probabilities(utils, shift=shift)
-            if bad.any():
-                raise ValueError(f"{STEP}: {int(bad.sum())} households of size {k} have no usable "
-                                 f"probabilities, e.g. {hh_ids[bad][:5].tolist()}")
+            if bad.any():  # 1.x: skipped with their households, or the step stops
+                ctx.failed_choices(f"{STEP}: {int(bad.sum())} households of size {k} have no usable "
+                                   f"probabilities, e.g. {hh_ids[bad][:5].tolist()}", household_ids=hh_ids[bad])
             rands = ctx.random.uniform("households", hh_ids)
-            choice = ctx.engine.choose(probs, rands)
+            choice = np.where(bad, 0, ctx.engine.choose(probs, rands))
             patterns.append(pd.Series(np.asarray(alts, dtype=object)[choice], index=hh_ids))
             _trace(ctx, k, hh_ids, utils, probs, rands, choice, alts)
         pattern = pd.concat(patterns) if patterns else pd.Series(dtype=object)
