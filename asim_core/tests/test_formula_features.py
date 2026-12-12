@@ -193,6 +193,17 @@ def test_a_model_using_them_gives_1x_files(tmp_path):
         'else sov_available"',
         ',distance,"_MY_OD[\'DIST\'] if _DF_IS_TOUR else distance"'])
 
+    # at-work subtour scheduling with LOGSUM_SETTINGS, an ALTS_PREPROCESSOR and a term on the logsum: 1.x
+    # computes no logsums there (each option's is 0) and runs no options preprocessor
+    atwork = yaml.safe_load((src / "tour_scheduling_atwork.yaml").read_text(encoding="utf-8"))
+    atwork.update(LOGSUM_SETTINGS="tour_mode_choice.yaml", DESTINATION_FOR_TOUR_PURPOSE="destination",
+                  ALTS_PREPROCESSOR={"SPEC": "tour_scheduling_atwork_alts_made_up", "DF": "df"})
+    (overlay / "tour_scheduling_atwork.yaml").write_text(yaml.safe_dump(atwork, sort_keys=False), encoding="utf-8")
+    (overlay / "tour_scheduling_atwork_alts_made_up.csv").write_text(
+        "Description,Target,Expression\n,made_up,df.duration * 2\n", encoding="utf-8")
+    add_rows("tour_scheduling_atwork.csv", ["util_mode_logsum,Mode choice logsum,mode_choice_logsum,coef_made_up_logsum"])
+    add_rows("tour_scheduling_atwork_coefficients.csv", ["coef_made_up_logsum,0.8,F"])
+
     # an annotation after trip mode choice using network_los, which 1.x gives every formula
     tmc = yaml.safe_load((src / "trip_mode_choice.yaml").read_text(encoding="utf-8"))
     tmc["annotate_trips"] = {"SPEC": "trip_mode_choice_annotate_trips_after", "DF": "df", "TABLES": ["land_use"]}

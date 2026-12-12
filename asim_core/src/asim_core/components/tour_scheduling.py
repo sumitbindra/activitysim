@@ -641,14 +641,19 @@ def _load_legacy(configs_dirs, settings_file, step, category) -> _Config:
     pre_spec, pre_tables = load_preprocessor(configs_dirs, pre, constants, top, step, "preprocessor",
                                              skim_accessors=list(PREPROCESSOR_SKIMS) if category == "atwork" else ())
 
+    # 1.x's at-work subtour scheduling (vectorize_subtour_scheduling) computes no mode choice logsums
+    # ("FIXME logsums not currently supported": every option's is 0) and runs no ALTS_PREPROCESSOR,
+    # whatever the settings file says
+    with_logsums = bool(settings.get("LOGSUM_SETTINGS")) and category != "atwork"
+
     # alternatives' preprocessor: one, or one per segment
-    alts_pre = settings.get("ALTS_PREPROCESSOR") or {}
+    alts_pre = (settings.get("ALTS_PREPROCESSOR") or {}) if category != "atwork" else {}
     alts_specs = {}
     if alts_pre:
         if "SPEC" in alts_pre:  # one for every segment
             alts_specs = {seg: load_preprocessor(configs_dirs, alts_pre, constants, top, step, "alts")[0]
                           for seg in segments}
-        elif settings.get("LOGSUM_SETTINGS"):
+        elif with_logsums:
             # 1.x looks per-segment preprocessors up by the logsum purpose, so
             # without logsums it skips them (asim1_findings, smaller items)
             alts_specs = {seg: load_preprocessor(configs_dirs, s, constants, top, step, f"alts_{seg}")[0]
@@ -657,7 +662,7 @@ def _load_legacy(configs_dirs, settings_file, step, category) -> _Config:
     # logsums from tour mode choice, for each option's departure and return periods
     model = None
     tdd_segments = None
-    if settings.get("LOGSUM_SETTINGS"):
+    if with_logsums:
         model = TourModeChoiceModel(configs_dirs, str(settings["LOGSUM_SETTINGS"]))
         dest_setting = settings.get("DESTINATION_FOR_TOUR_PURPOSE")
         if dest_setting is None:
