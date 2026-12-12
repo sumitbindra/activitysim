@@ -77,6 +77,24 @@ def test_split_by_stride_and_put_back_in_process_order():
         pd.testing.assert_frame_equal(a, b)
 
 
+def test_put_back_in_1x_table_order():
+    """1.x reopens the pipeline to put the tables back: those there before the group keep their places,
+    the group's new tables follow (those taken whole first, then the split ones)."""
+    store = made_up_store()
+    before = list(store.tables)  # land_use, households, persons, tours
+    rules = slice_rules(store, ["households", "persons"])
+    parts = split_store(store, rules, 2)
+    stores = []
+    for k in range(2):
+        part = Store([take_rows(store[t], parts[k][t]) for t in rules])  # the worker's order: split tables first
+        hh = part["households"].index
+        part.add(Table("trips", hh * 10, "trip_id", {"household_id": hh}))  # new, split by household
+        part.add(Table("sizes", np.array([1, 2]), "zone_id", {"n": np.array([5, 6])}))  # new, whole
+        stores.append(part)
+    merged = coalesce(stores, slice_rules(stores[0], ["households", "persons"]), before=before)
+    assert list(merged.tables) == ["land_use", "households", "persons", "tours", "sizes", "trips"]
+
+
 def test_categories_survive_the_split():
     t = Table("households", np.array([1, 2, 3]), "household_id",
               {"kind": pd.Categorical(["a", "b", "a"], categories=["a", "b", "c"])})
@@ -214,6 +232,43 @@ def test_sandag_two_zone_in_two_processes_matches_1x_in_two_processes(tmp_path):
     summary = (tmp_path / "mp" / "summary.md").read_text(encoding="utf-8")
     assert rc == 0, summary
     assert "39 of 39 exact" in summary
+
+
+def test_two_processes_data_dictionary_and_skim_usage_as_1x(tmp_path):
+    """MTC in two processes with accessibility in the first group, track_skim_usage in the last and the data
+    dictionary of every table: its table order after the merge, and skim_usage.txt listing only the last
+    group's lookups (1.x runs each group in a new process), as 1.x's files."""
+    pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import yaml
+
+    mtc = Path(__file__).resolve().parents[2] / "activitysim" / "examples" / "prototype_mtc"
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    mp = yaml.safe_load((mtc / "configs_mp" / "settings.yaml").read_text(encoding="utf-8"))
+    models = list(mp["models"])
+    models.insert(models.index("write_data_dictionary") + 1, "track_skim_usage")
+    groups = [g for g in mp["multiprocess_steps"] if g["name"] != "mp_accessibility"]
+    (overlay / "settings.yaml").write_text(yaml.safe_dump(
+        {"inherit_settings": True, "households_sample_size": 500, "models": models,
+         "multiprocess_steps": groups}, sort_keys=False), encoding="utf-8")
+    (overlay / "write_data_dictionary.yaml").write_text("txt_format: data_dict.txt\ncsv_format: data_dict.csv\n",
+                                                         encoding="utf-8")
+    common = ["-c", str(overlay), "-c", "configs_mp", "-c", "configs", "-d", "data"]
+    ours = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(mtc), *common, "-o",
+                           str(tmp_path / "asim_core")], capture_output=True, text=True)
+    assert ours.returncode == 0, ours.stderr[-3000:]
+    theirs = subprocess.run([sys.executable, "-m", "activitysim", "run", *common, "-o", str(tmp_path / "asim1")],
+                            cwd=mtc, capture_output=True, text=True)
+    assert theirs.returncode == 0, theirs.stderr[-3000:]
+    for name in ("data_dict.txt", "data_dict.csv"):
+        assert (tmp_path / "asim_core" / name).read_bytes() == (tmp_path / "asim1" / name).read_bytes(), name
+    usage = [sorted((tmp_path / d / "skim_usage.txt").read_text().splitlines()) for d in ("asim_core", "asim1")]
+    assert usage[0] == usage[1]
+    assert not any(line.startswith("('SOVTOLL_TIME'") for line in usage[0])  # read by accessibility only
 
 
 def test_step_names_of_the_factories():

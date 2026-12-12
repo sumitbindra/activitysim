@@ -57,6 +57,9 @@ class StepRecord:
     finished: datetime
     tables: dict[str, list[str]]
     skims: tuple[str, ...] = ()  # the skims the step looked up, as 1.x records them (computed steps)
+    # the end of a multiprocess group: 1.x runs the next group in a new process, whose skims have looked
+    # nothing up yet (what track_skim_usage lists)
+    group_end: bool = False
 
 
 class MissingInputError(Exception):

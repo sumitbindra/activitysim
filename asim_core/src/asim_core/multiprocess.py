@@ -212,17 +212,30 @@ def read_tables(folder: Path, names: Sequence[str]) -> Store:
     return store
 
 
-def coalesce(parts: list[Store], rules_after: dict[str, tuple | None]) -> Store:
-    """1.x's coalesce_pipelines: split tables concatenated in process order, the others taken from process 0."""
+def coalesce(parts: list[Store], rules_after: dict[str, tuple | None], before: Sequence[str] = ()) -> Store:
+    """
+    1.x's coalesce_pipelines: split tables concatenated in process order, the others taken from process 0.
+    The tables' order is 1.x's: 1.x reopens the pipeline and adds the tables to it, so those there before
+    the group (``before``, in their order) keep their places, and the group's new tables follow, those
+    taken whole first, then the split ones (each in process 0's order). Later steps list tables in this
+    order (write_data_dictionary).
+    """
     out = Store()
     first = parts[0]
     mirrored = [t for t, r in rules_after.items() if r is None]
     omnibus = [t for t, r in rules_after.items() if r is not None]
+    tables: dict[str, Table] = {}
     for name in mirrored:
-        out.add(first[name])
+        tables[name] = first[name]
     for name in omnibus:
         frames = [p[name].to_pandas() for p in parts]
-        out.add(Table.from_pandas(name, pd.concat(frames, sort=False)))
+        tables[name] = Table.from_pandas(name, pd.concat(frames, sort=False))
+    order = [t for t in before if t in tables]
+    order += [t for t in first.tables if t in mirrored and t not in order]
+    order += [t for t in first.tables if t in omnibus and t not in order]
+    order += [t for t in tables if t not in order]
+    for name in order:
+        out.add(tables[name])
     return out
 
 
@@ -330,7 +343,7 @@ def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_d
     stores = [read_tables(work_dir / group.name / f"process_{k}" / "tables", r["tables"]) for k, r in enumerate(results)]
     # 1.x decides how to put the tables together from process 0's tables, with the group's slice rules
     rules_after = slice_rules(stores[0], group.slice_tables, group.exclude)
-    merged = coalesce(stores, rules_after)
+    merged = coalesce(stores, rules_after, before=list(store.tables))
     del stores
     release_arrow_memory()  # the workers' tables, read and now merged
     result = GroupResult(group.name, n, time.perf_counter() - t0, [r["wall_s"] for r in results],
@@ -389,7 +402,7 @@ def prepare_skims(skims, engine, declared) -> None:
 
 def group_record(name: str, store: Store) -> StepRecord:
     """The checkpoint 1.x adds after putting a group's tables back together: every table, re-saved."""
-    return StepRecord(name, datetime.now(), {t: list(store[t].column_names) for t in store.tables})
+    return StepRecord(name, datetime.now(), {t: list(store[t].column_names) for t in store.tables}, group_end=True)
 
 
 def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, store: Store, out_dir: Path,
@@ -414,7 +427,8 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
     logger = log.setup()
     profiler = profiler or Profiler(split_memory=True)
     use_system_arrow_allocator()  # this process merges the workers' tables (see the function)
-    history: list[StepRecord] = [StepRecord("init", datetime.now(), {})]  # 1.x's first multiprocess checkpoint
+    # 1.x's first multiprocess checkpoint; the first group runs in a new process
+    history: list[StepRecord] = [StepRecord("init", datetime.now(), {}, group_end=True)]
     timings = []
     declared = whole_model_skims(groups, components, store, skims, out_dir)
     prepared = False
@@ -436,7 +450,7 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
             # 1.x runs each group in a fresh process that reloads every table: the first checkpoint of
             # any group but the first saves them all again
             runner.run(g.steps, store, profiler, start_note=g.name, history=history, reloaded=bool(store.tables))
-            history = runner.history + [StepRecord(g.name, datetime.now(), {})]
+            history = runner.history + [StepRecord(g.name, datetime.now(), {}, group_end=True)]
             where, per_process = "main process", []
         elif g.slice_tables[0] in IN_PROCESSES and g.num_processes > 1:  # in worker processes
             if not prepared:
