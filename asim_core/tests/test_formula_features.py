@@ -199,3 +199,74 @@ def test_a_model_using_them_gives_1x_files(tmp_path):
     rows = compare_output_files(tmp_path / "asim_core", tmp_path / "asim1")
     different = [r for r in rows if r[1] != "exact"]
     assert len(rows) >= 39 and not different, different
+
+
+# --- forms of the same things: column tests, NumPy's fill(), a draw per row, whole-table conditions
+
+WHOLE_TABLE_ROWS = [
+    ("has_pass_col", "'pass' in list(df.columns)"),
+    ("_CALC", "'lot_zone' in df.columns and not df.is_sub.any()"),
+    ("lot_part", "df.a * 2 if _CALC else 0"),
+    ("other_part", "0 if not _CALC else df.a + 1"),
+    ("_EITHER", "_CALC or df.flag.all()"),
+    ("either_part", "df.a if _EITHER else -1"),
+    ("pass_kind", "df.get('pass') if df.flag.any() else 'no_pass'"),
+    ("nothing", "np.empty(len(df), dtype='str').fill('none')"),
+]
+
+
+def _whole_table_frame(n=8, flag_varies=False, lot=True):
+    df = pd.DataFrame({"a": np.arange(n, dtype=np.int64), "is_sub": np.zeros(n, dtype=bool),
+                       "flag": np.ones(n, dtype=bool), "pass": np.arange(n) % 2})
+    if flag_varies:
+        df.loc[0, "flag"] = False
+    if lot:
+        df["lot_zone"] = 5
+    return df
+
+
+@pytest.mark.parametrize("lot", [True, False], ids=["column there", "column absent: decided when bound"])
+def test_whole_table_conditions_match_python_eval(lot):
+    df = _whole_table_frame(lot=lot)
+    b = _spec(WHOLE_TABLE_ROWS).bind(set(df.columns))
+    v = b.function({c: df[c].to_numpy() for c in df.columns}, None, len(df))
+    expected = _python_eval(WHOLE_TABLE_ROWS, df)
+    for target, want in expected.items():
+        got = np.asarray(v[target])
+        want = np.asarray(pd.Series([want] * len(df)) if want is None or np.isscalar(want) else want)
+        np.testing.assert_array_equal(got, want, err_msg=target)
+    assert v["nothing"].dtype == object and all(x is None for x in v["nothing"])  # fill() returns None
+    if not lot:  # 'lot_zone' isn't there: _CALC is False when the model loads, its branches not read
+        code = "\n".join(line for line in b.source.splitlines() if not line.strip().startswith("#"))
+        assert "_CALC = False" in b.source and "c['a'] * 2" not in code
+
+
+def test_a_whole_table_test_on_a_column_that_differs_stops_in_batches_only():
+    """In batches (a step's preprocessor) the tested column must be the same on every row; annotations
+    see every row at once, so there it is 1.x's answer whatever the column."""
+    df = _whole_table_frame(flag_varies=True)
+    cols = {c: df[c].to_numpy() for c in df.columns}
+    with pytest.raises(ValueError, match="evaluated on some of the rows at a time"):
+        _spec(WHOLE_TABLE_ROWS).bind(set(df.columns)).function(cols, None, len(df))
+    v = _spec(WHOLE_TABLE_ROWS).bind(set(df.columns), whole_table=True).function(cols, None, len(df))
+    assert list(v["pass_kind"]) == list(df["pass"])  # flag.any() is True over the whole table
+
+
+def test_a_draw_per_row_flattened_is_the_same_draw():
+    flat = AssignmentSpec(name="r", assignments=[Assignment(target="u", formula="rng.random_for_df(df).flatten()")]).bind(set())
+    first = AssignmentSpec(name="r", assignments=[Assignment(target="u", formula="rng.random_for_df(df)[:, 0]")]).bind(set())
+    draws = np.array([[0.25], [0.75]])
+    assert flat.n_random == first.n_random == 1
+    np.testing.assert_array_equal(flat.function({}, None, 2, None, draws)["u"], first.function({}, None, 2, None, draws)["u"])
+
+
+def test_every_annotation_problem_of_a_step_is_reported_together():
+    from asim_core.components import annotate
+
+    bad = [annotate.Annotation("persons", AssignmentSpec(name="persons_rows", assignments=[
+               Assignment(target="x", formula="df.age.unknown_method() if 'age' in df.columns else 0")])),
+           annotate.Annotation("households", AssignmentSpec(name="household_rows", assignments=[
+               Assignment(target="y", formula="df.size.another_unknown() if 'size' in df.columns else 0")]))]
+    with pytest.raises(ValueError) as err:
+        annotate.bind(bad, {"persons": {"age"}, "households": {"size"}}, {})
+    assert "persons_rows" in str(err.value) and "household_rows" in str(err.value)

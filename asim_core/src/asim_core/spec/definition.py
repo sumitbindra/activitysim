@@ -774,7 +774,7 @@ class AssignmentSpec(BaseModel):
         Raises ValueError listing every problem.
         """
         problems: list[str] = []
-        bound = self._bind(df_columns, tables, problems, constants)
+        bound = self._bind(df_columns, tables, problems, constants, whole_table=whole_table)
         if not whole_table:
             problems += [f"{tr.formula!r}: a whole column's total (.sum(), .max(), ...) is only supported in "
                          f"annotations, which see every row at once" for tr in bound.translated if tr.aggregates]
@@ -784,7 +784,7 @@ class AssignmentSpec(BaseModel):
             )
         return bound
 
-    def _bind(self, df_columns, tables, problems, extra_constants=None) -> BoundAssignments:
+    def _bind(self, df_columns, tables, problems, extra_constants=None, whole_table=False) -> BoundAssignments:
         if self.language == "asim_core":
             return self._bind_new(tables, problems, extra_constants)
         table_columns = {t: None for t in self.tables}
@@ -794,6 +794,9 @@ class AssignmentSpec(BaseModel):
         kw = dict(functions=self.functions, skim_accessors=set(self.skim_accessors),
                   coefficients=set(self.coefficients), df_columns=df_columns,
                   tables=table_columns, settings=self.settings, df_names=set(self.df_names))
+        scalar_names: set[str] = set()  # earlier rows that are one True/False for the whole table
+        kw["scalar_names"] = scalar_names
+        kw["whole_table"] = whole_table
         assigned: set[str] = set()
         items: list[tuple[str, str, object]] = []
         n_random = 0
@@ -834,8 +837,16 @@ class AssignmentSpec(BaseModel):
             view_of = _view_of(a.formula, table_columns, views)
             try:
                 tr = translate(a.formula, constants, python_mode=True, assigned=assigned,
-                               random_index=random_index, text_logic=True, **kw)
+                               random_index=random_index, text_logic=True, fallback=True, **kw)
                 items.append((a.target, a.description, tr))
+                if tr.fallback:
+                    from .fallback import record
+
+                    record(self.name, i + 1, a.target, a.formula, tr.fallback)
+                if tr.scalar and a.target.startswith("_") and a.target.isupper():
+                    scalar_names.add(a.target)  # stays one value, as 1.x's temporaries in capitals
+                else:
+                    scalar_names.discard(a.target)
                 if view_of is not _NOT_A_VIEW and a.target.startswith("_"):
                     views[a.target] = view_of
             except NeedsColumns:

@@ -41,6 +41,13 @@ COMPUTED = "computed"
 REPLAYED = "replayed"
 
 
+class _AnyName(set):
+    """Every name is in it (skims not checked)."""
+
+    def __contains__(self, name) -> bool:
+        return True
+
+
 class StartupCheckError(Exception):
     pass
 
@@ -127,7 +134,9 @@ class Runner:
         """
         available = {t: set(cols) for t, cols in store.columns().items()}
         if self.skims is not None:
-            available[SKIMS] = set(self.skims.names)
+            names = getattr(self.skims, "names", None)
+            # names None: a check without the skims at hand (asim_core check): every skim taken as there
+            available[SKIMS] = _AnyName() if names is None else set(names)
         computed_cols: dict[str, set[str]] = defaultdict(set)
         resolved = {}
         problems = []
@@ -139,17 +148,18 @@ class Runner:
             sink = deferred if after_dynamic else problems
             if mode == COMPUTED:
                 comp = self.components[step]
+                needs_known = True
                 try:
                     needs = comp.needs_given(available)
                 except MissingInputError as err:
                     sink.append(f"{step}: {err}")
-                    needs = {}
+                    needs, needs_known = {}, False
                 except Exception as err:  # noqa: BLE001
                     if not after_dynamic:
                         raise
                     # its inputs come from a step whose outputs aren't known yet: worked out after it runs
                     sink.append(f"{step}: {type(err).__name__}: {err}")
-                    needs = {}
+                    needs, needs_known = {}, False
                 for table, cols in needs.items():
                     missing = [c for c in cols if c not in available.get(table, set())]
                     if table == SKIMS and self.skims is None:
@@ -159,8 +169,15 @@ class Runner:
                     elif missing:
                         sink.append(f"{step}: needs {table}.{missing}, not provided by any earlier step")
                 resolved[step] = needs
-                if comp.resolve_provides is not None:  # this run's columns (see Component)
-                    comp.provides = comp.provides_given(available)
+                # this run's columns (see Component): worked out with its inputs, so not when those
+                # couldn't be (what it declares stands until then)
+                if comp.resolve_provides is not None and needs_known:
+                    try:
+                        comp.provides = comp.provides_given(available)
+                    except Exception as err:  # noqa: BLE001
+                        if not after_dynamic:
+                            raise
+                        sink.append(f"{step}: {type(err).__name__}: {err}")
                 for table, cols in comp.provides.items():
                     if comp.optional.get(table, ()) is not None:  # (no later step can need optional ones)
                         available.setdefault(table, set()).update(c for c in cols if not comp.is_optional(table, c))

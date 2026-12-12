@@ -110,6 +110,11 @@ class Translated:
     random_draws: bool = False
     # a whole column's total (.sum(), .max(), ...): right only when the formula sees every row at once
     aggregates: bool = False
+    # one True/False (or value) for the whole table: any(), X.any(), and/or/not of them (a flag later
+    # rows' conditions can test)
+    scalar: bool = False
+    # why the translator didn't take it, when it's evaluated as 1.x does instead (fallback.py)
+    fallback: str | None = None
     # True: drawn with the spec's other draws, all at once (1.x: rng.lognormal_for_df(df, ...));
     # False: one draw per row per call (rng.lognormal_for_df(persons, ...), rng.random_for_df(...))
     random_broadcast: bool | None = None
@@ -336,8 +341,16 @@ class _Translator:
         df_get_reads: bool = False,
         text_logic: bool = False,
         df_absent: set[str] = frozenset(),
+        scalar_names: set[str] = frozenset(),
+        whole_table: bool = False,
     ):
         self.formula = formula
+        # earlier rows whose value is one True/False for the whole table (flags conditions can test)
+        self.scalar_names = scalar_names
+        # whole-column tests (any(), X.any()) see the rows evaluated together: when that isn't every row
+        # at once (batches), the tested column must be the same on every row, as then any set of rows
+        # gives 1.x's answer (_whole_test checks it)
+        self.guard = not whole_table
         # columns known not to be there: df.get('x', default) gives the default
         self.df_absent = set(df_absent)
         # assignment formulas: &, | and + as pandas does them when a side is text (_textop); utility
@@ -412,17 +425,16 @@ class _Translator:
                 return +v
             return _NOT_CONSTANT
         if isinstance(node, ast.BoolOp):
-            vals = [self.fold(v) for v in node.values]
-            if any(v is _NOT_CONSTANT for v in vals):
-                return _NOT_CONSTANT
-            if isinstance(node.op, ast.And):
-                out = True
-                for v in vals:
-                    out = out and v
-                return out
-            out = False
-            for v in vals:
-                out = out or v
+            # as Python: left to right, the first value that decides it (a constant False before a
+            # column test decides 'and' when the model loads)
+            out = None
+            for v in node.values:
+                f = self.fold(v)
+                if f is _NOT_CONSTANT:
+                    return _NOT_CONSTANT
+                out = f
+                if (not f) if isinstance(node.op, ast.And) else f:
+                    return f
             return out
         if isinstance(node, ast.Compare):
             member = self.membership(node)
@@ -509,6 +521,14 @@ class _Translator:
         if len(node.ops) != 1 or not isinstance(node.ops[0], (ast.In, ast.NotIn)):
             return None
         container = node.comparators[0]
+        # list(df.columns), set(df.columns), df.columns.tolist(): the same names
+        if (isinstance(container, ast.Call) and isinstance(container.func, ast.Name) and not container.keywords
+                and container.func.id in ("list", "set", "tuple", "sorted") and len(container.args) == 1
+                and container.func.id not in self.functions):
+            container = container.args[0]
+        elif (isinstance(container, ast.Call) and isinstance(container.func, ast.Attribute)
+                and container.func.attr == "tolist" and not container.args and not container.keywords):
+            container = container.func.value
         if isinstance(container, ast.Attribute) and container.attr == "columns":
             container = container.value
         if not isinstance(container, ast.Name):
@@ -676,14 +696,15 @@ class _Translator:
                 if names and names <= set(self.coefficient_names) | set(self.constants):
                     return (f"({self.visit(node.body)} if bool({self.visit(node.test)}) "
                             f"else {self.visit(node.orelse)})")
-                if self._whole_column_test(node.test):
-                    # a test of whole columns, e.g. all(_naics_code != 0): decided when the rows run,
-                    # as in 1.x; both branches' columns are read
-                    return (f"({self.visit(node.body)} if bool({self.visit(node.test)}) "
+                if self.scalar_test(node.test):
+                    # a test of whole columns, e.g. all(_naics_code != 0), X.any(), or an earlier row's
+                    # flag: decided when the rows run, as in 1.x; both branches' columns are read
+                    return (f"({self.visit(node.body)} if bool({self.scalar_code(node.test)}) "
                             f"else {self.visit(node.orelse)})")
                 self.fail(node, "the condition of 'x if condition else y' must be decided "
                                 "when the model loads (constants and column names only), depend "
-                                "on coefficients only, or test whole columns with all() or any()")
+                                "on coefficients only, or test whole columns (any(), all(), X.any(), "
+                                "X.all(), or an earlier row's such flag)")
             return self.visit(node.body if test else node.orelse)
 
         if isinstance(node, ast.BinOp):
@@ -699,6 +720,8 @@ class _Translator:
                 value = self.fold(node)
                 if value is not _NOT_CONSTANT:
                     return repr(value)
+                if self.python_mode and self.scalar_test(node):  # not of one value: Python's not
+                    return self.scalar_code(node)
                 return f"np.logical_not({self.visit(node.operand)})"
             return f"({_UNARY[type(node.op)]}{self.visit(node.operand)})"
 
@@ -707,6 +730,8 @@ class _Translator:
                 value = self.fold(node)
                 if value is not _NOT_CONSTANT:
                     return _literal(value)
+                if self.scalar_test(node):  # whole-table tests and flags: Python's and/or, as 1.x
+                    return self.scalar_code(node)
                 self.fail(node, "'and'/'or' do not work on columns; use & and |")
             op = " & " if isinstance(node.op, ast.And) else " | "
             return "(" + op.join(self.visit(v) for v in node.values) + ")"
@@ -719,16 +744,36 @@ class _Translator:
 
         self.fail(node, f"unsupported syntax ({type(node).__name__})")
 
-    @staticmethod
-    def _whole_column_test(node: ast.AST) -> bool:
-        """all(...) or any(...) (or not, and, or of them): one True or False for the whole table."""
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("all", "any"):
-            return True
+    def scalar_test(self, node: ast.AST) -> bool:
+        """Whether the node is one value for the whole table: any()/all() of a column, X.any()/X.all(),
+        an earlier row's such flag, or not/and/or of them (with constants)."""
+        if isinstance(node, ast.Call) and not node.keywords:
+            f = node.func
+            if (isinstance(f, ast.Name) and f.id in ("all", "any") and f.id not in self.functions
+                    and len(node.args) == 1):
+                return True
+            if isinstance(f, ast.Attribute) and f.attr in ("all", "any") and not node.args:
+                return True
+        if isinstance(node, ast.Name):
+            return node.id in self.scalar_names and node.id in self.assigned
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
-            return _Translator._whole_column_test(node.operand)
+            return self.scalar_test(node.operand)
         if isinstance(node, ast.BoolOp):
-            return all(_Translator._whole_column_test(v) for v in node.values)
+            tests = [self.scalar_test(v) for v in node.values]
+            return any(tests) and all(t or self.fold(v) is not _NOT_CONSTANT for t, v in zip(tests, node.values))
         return False
+
+    def scalar_code(self, node: ast.AST) -> str:
+        """Python code for a whole-table test (scalar_test): and/or/not as Python does them."""
+        value = self.fold(node)
+        if value is not _NOT_CONSTANT:
+            return repr(value)
+        if isinstance(node, ast.BoolOp):
+            op = " and " if isinstance(node.op, ast.And) else " or "
+            return "(" + op.join(self.scalar_code(v) for v in node.values) + ")"
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return f"(not {self.scalar_code(node.operand)})"
+        return self.visit(node)  # any()/all(), X.any()/X.all(), an earlier row's flag
 
     def compare(self, node: ast.Compare) -> str:
         member = self.membership(node)
@@ -782,6 +827,26 @@ class _Translator:
 
     def call(self, node: ast.Call) -> str:
         func = node.func
+        if isinstance(func, ast.Attribute) and not node.keywords:
+            base = func.value
+            # rng.random_for_df(df).flatten() (or .ravel()): a draw per row, as rng.random_for_df(df)[:, 0]
+            if (func.attr in ("flatten", "ravel") and not node.args and isinstance(base, ast.Call)
+                    and isinstance(base.func, ast.Attribute) and isinstance(base.func.value, ast.Name)
+                    and base.func.value.id == "rng" and base.func.attr == "random_for_df"):
+                first = ast.Subscript(value=base, slice=ast.Tuple(elts=[ast.Slice(), ast.Constant(0)], ctx=ast.Load()),
+                                      ctx=ast.Load())
+                return self.uniform(first)
+            # np.empty(n).fill(x) (np.zeros, np.ones, np.full): NumPy's fill() returns None, so the
+            # formula's value is None (1.x: a column of None)
+            if (func.attr == "fill" and len(node.args) == 1 and isinstance(base, ast.Call)
+                    and isinstance(base.func, ast.Attribute) and isinstance(base.func.value, ast.Name)
+                    and base.func.value.id == "np" and base.func.attr in ("empty", "zeros", "ones", "full")):
+                return "None"
+            # X.any(), X.all(): one True/False for the whole column; NumPy's on an array NumPy made,
+            # pandas' on a column (missing values skipped)
+            if func.attr in ("any", "all") and not node.args:
+                how = "numpy" if self.numpy_array(base) else "pandas"
+                return f"_whole_test({self.visit(base)}, {func.attr!r}, {how!r}, {self.guard!r})"
         if isinstance(func, ast.Name) and func.id == "setting":
             return _literal(self.setting(node))
         if isinstance(func, ast.Name) and func.id in ("float", "int", "str", "bool") and func.id not in self.functions:
@@ -852,7 +917,7 @@ class _Translator:
         if isinstance(func, ast.Name) and func.id in ("all", "any") and func.id not in self.functions:
             if len(node.args) != 1 or node.keywords:
                 self.fail(node, f"{func.id}() takes one column")
-            return f"{func.id}(np.asarray({self.visit(node.args[0])}).ravel())"
+            return f"_whole_test({self.visit(node.args[0])}, {func.id!r}, 'python', {self.guard!r})"
         # Python's abs() on a column is NumPy's absolute value (pandas Series.__abs__)
         if isinstance(func, ast.Name) and func.id == "abs" and func.id not in self.functions:
             if len(node.args) != 1 or node.keywords:
@@ -1747,6 +1812,9 @@ def translate(
     df_get_reads: bool = False,
     text_logic: bool = False,
     df_absent: set[str] = frozenset(),
+    scalar_names: set[str] = frozenset(),
+    whole_table: bool = False,
+    fallback: bool = False,
 ) -> Translated:
     """
     Translate one spec formula to a NumPy expression over column arrays ``c``.
@@ -1792,8 +1860,19 @@ def translate(
     t = _Translator(formula, constants or {}, python_mode, assigned, functions, skim_accessors,
                     coefficients, df_columns, tables, settings, random_index,
                     pandas_locals, df_names, objects, count_functions, views, df_get_reads, text_logic,
-                    df_absent)
-    source = t.visit(tree)
+                    df_absent, scalar_names=scalar_names, whole_table=whole_table)
+    try:
+        source = t.visit(tree)
+    except (NeedsColumns, NotConstant):
+        raise
+    except FormulaError as err:
+        if not (fallback and python_mode):
+            raise
+        # not one the translator recognises: evaluated as 1.x does it, for this formula only
+        from .fallback import plan
+
+        return plan(formula, tree, t, why=str(err))
+    scalar = bool(python_mode) and t.scalar_test(tree.body)
     if not python_mode and _has_arithmetic(tree):
         names = sorted({n.id for n in ast.walk(tree) if isinstance(n, ast.Name)})
         mapping = ", ".join(f"{n!r}: {t.visit(ast.Name(id=n, ctx=ast.Load()))}" for n in names)
@@ -1802,7 +1881,7 @@ def translate(
                       constants=t.used_constants, skims=t.skims, names=t.names,
                       skim_uses=t.skim_uses, coefficients=t.coefficients, tables=t.tables,
                       random_draws=t.random_draws, random_broadcast=t.random_broadcast,
-                      random_kind=t.random_kind, aggregates=t.aggregates)
+                      random_kind=t.random_kind, aggregates=t.aggregates, scalar=scalar)
 
 
 _ARITHMETIC = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)
@@ -1933,6 +2012,25 @@ def _map(x, mapping):
 def _cut(x, bins, labels):
     """pandas pd.cut (right-closed bins); returns labels as a pandas Categorical."""
     return pd.cut(np.asarray(x), bins=bins, labels=labels)
+
+
+def _whole_test(x, how, kind, guard):
+    """
+    any()/all() of a whole column: Python's (kind 'python': each value's truth), NumPy's or pandas'
+    (missing values skipped). ``guard``: the rows here may be some of the table's only (a batch), so
+    the tested column must be the same on every row; otherwise its answer could depend on which rows
+    are evaluated together (1.x: a segment, a chunk), and the run stops rather than differ from 1.x.
+    """
+    if guard and np.ndim(x) and len(x) > 1 and pd.Series(np.asarray(x).ravel()).nunique(dropna=False) > 1:
+        raise ValueError(f"{how}() of a column whose rows differ, evaluated on some of the rows at a time: "
+                         f"its answer could depend on which rows are evaluated together (1.x evaluates it on "
+                         f"a segment or a chunk), so asim_core supports it only where it evaluates every row "
+                         f"at once (annotations)")
+    if kind == "python":
+        return {"any": any, "all": all}[how](np.asarray(x).ravel())
+    if kind == "numpy":
+        return getattr(np, how)(np.asarray(x))
+    return getattr(pd.Series(np.asarray(x)), how)()
 
 
 def _np_agg(x, how):
@@ -2142,7 +2240,11 @@ RUNTIME_NAMESPACE = {"np": np, "_clip": _clip, "_fillna": _fillna, "_map": _map,
                      "_replace": _replace,
                      "_group_size": _group_size, "pd": pd, "_group_transform": _group_transform, "_group_shift": _group_shift,
                      "_keyed_reindex": _keyed_reindex, "_mode_first": _mode_first, "_apply": _apply, "_period_label": _period_label,
-                     "_np_agg": _np_agg, "_pd_agg": _pd_agg}
+                     "_np_agg": _np_agg, "_pd_agg": _pd_agg, "_whole_test": _whole_test}
+
+from .fallback import _eval_1x  # noqa: E402  (formulas evaluated as 1.x does: fallback.py)
+
+RUNTIME_NAMESPACE["_eval_1x"] = _eval_1x
 
 
 def build_function(name: str, items: list[tuple[str, Translated]], doc: str = "") -> str:

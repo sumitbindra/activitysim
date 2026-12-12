@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ..component import SKIMS, StepContext
+from ..component import MissingInputError, SKIMS, StepContext
 from ..spec.definition import AssignmentSpec, BoundAssignments, LanguageScope
 from ..spec.legacy import find_config_file, load_assignment_spec, load_global_constants
 from ..spec.translate import INDEX
@@ -99,38 +99,53 @@ def bind(annotations: Sequence[Annotation], available: Mapping[str, set[str]],
     needs: dict[str, set[str]] = {}
     provides: dict[str, list[str]] = {}
     out = []
+    problems: list[str] = []  # every annotation's, reported together
     for a in annotations:
-        cols = set(available.get(a.table, set())) | made.get(a.table, set())
-        if a.index_name:
-            cols.add(a.index_name)
-        from .simple_choice import table_columns, table_needs
-
-        tables = {t: c | made.get(t, set()) for t, c in table_columns(a.tables, available).items()}
-        if a.spec.language == "asim_core":
-            from .roles import check_roles
-
-            b = a.spec.bind(cols, tables, whole_table=True)
-            check_roles(a.spec.name, b.translated, {ROLE[a.table]: cols})
-        else:
-            b = a.spec.bind(cols, tables, whole_table=True)  # every row at once, as 1.x's annotate_tables
-        b.draws_per_call  # raises now, not mid-run, if the spec mixes how it draws
-        read = sorted(b.columns_used() - {INDEX})
-        needs.setdefault(a.table, set()).update(c for c in read if c not in made.get(a.table, set())
-                                                and c != a.index_name)
-        for t, c in table_needs([(t, c) for t, c in b.tables_used() if c not in made.get(t, set())],
-                                available).items():
-            needs.setdefault(t, set()).update(c)
-        skims = {name for _, name, _ in b.skim_uses()}
-        if skims:
-            needs.setdefault(SKIMS, set()).update(skims)
-        replaced = [t for t in b.targets if t in available.get(a.table, set()) and t not in made.get(a.table, set())]
-        needs.setdefault(a.table, set()).update(replaced)
-        for target in b.targets:
-            if target not in provides.setdefault(a.table, []):
-                provides[a.table].append(target)
-            made.setdefault(a.table, set()).add(target)
-        out.append(BoundAnnotation(a, b, read, replaced))
+        try:
+            _bind_one(a, available, made, needs, provides, out)
+        except MissingInputError:
+            raise
+        except ValueError as err:
+            problems.append(str(err))
+            for target in a.spec.targets:  # as if made, so the later annotations are checked too
+                made.setdefault(a.table, set()).add(target)
+    if problems:
+        raise ValueError("\n".join(problems))
     return out, needs, provides
+
+
+def _bind_one(a: Annotation, available, made, needs, provides, out) -> None:
+    """One annotation bound to the run's columns (see bind): adds to needs, provides and out."""
+    cols = set(available.get(a.table, set())) | made.get(a.table, set())
+    if a.index_name:
+        cols.add(a.index_name)
+    from .simple_choice import table_columns, table_needs
+
+    tables = {t: c | made.get(t, set()) for t, c in table_columns(a.tables, available).items()}
+    if a.spec.language == "asim_core":
+        from .roles import check_roles
+
+        b = a.spec.bind(cols, tables, whole_table=True)
+        check_roles(a.spec.name, b.translated, {ROLE[a.table]: cols})
+    else:
+        b = a.spec.bind(cols, tables, whole_table=True)  # every row at once, as 1.x's annotate_tables
+    b.draws_per_call  # raises now, not mid-run, if the spec mixes how it draws
+    read = sorted(b.columns_used() - {INDEX})
+    needs.setdefault(a.table, set()).update(c for c in read if c not in made.get(a.table, set())
+                                            and c != a.index_name)
+    for t, c in table_needs([(t, c) for t, c in b.tables_used() if c not in made.get(t, set())],
+                            available).items():
+        needs.setdefault(t, set()).update(c)
+    skims = {name for _, name, _ in b.skim_uses()}
+    if skims:
+        needs.setdefault(SKIMS, set()).update(skims)
+    replaced = [t for t in b.targets if t in available.get(a.table, set()) and t not in made.get(a.table, set())]
+    needs.setdefault(a.table, set()).update(replaced)
+    for target in b.targets:
+        if target not in provides.setdefault(a.table, []):
+            provides[a.table].append(target)
+        made.setdefault(a.table, set()).add(target)
+    out.append(BoundAnnotation(a, b, read, replaced))
 
 
 def run(ctx: StepContext, bound: Sequence[BoundAnnotation], made: dict[str, dict[str, np.ndarray]],
@@ -180,7 +195,8 @@ def _assigned(old, new):
     the old except where they are missing; other columns as ``_update``.
     """
     if old is None:
-        return pd.Categorical(new) if new.dtype == object else new
+        # text: object, or NumPy's own text type (np.where/np.select of texts), which 1.x's DataFrame makes object
+        return pd.Categorical(new.astype(object)) if new.dtype == object or new.dtype.kind in "US" else new
     if isinstance(old, pd.Categorical):
         from pandas.api.types import union_categoricals
 

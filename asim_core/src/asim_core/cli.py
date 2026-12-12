@@ -183,6 +183,9 @@ def check_model(args) -> int:
         lines.append("\nIn full:")
         lines += [f"\n{step}: {why}" for step, why in long]
     status = 1 if missing else 0
+    startup, status_startup = _startup_check(models, components)
+    lines += startup
+    status = max(status, status_startup)
     if bridged and not asim1_available():
         lines.append("\nActivitySim 1.x isn't installed here: the bridged steps need it (pip install activitysim, "
                      "or the region's own build)")
@@ -192,6 +195,61 @@ def check_model(args) -> int:
     if args.out:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
     return status
+
+
+def _startup_check(models, components) -> tuple[list[str], int]:
+    """
+    The run's startup check, without running: each step's formulas bound to the columns there will be
+    (from the input files on), so problems show now, and the formulas evaluated as 1.x does (slower)
+    are listed. Skims aren't checked (the run does that). Steps after one with 1.x's code are checked
+    when the run gets there: what that step writes is only known then.
+    """
+    import tempfile
+    from types import SimpleNamespace
+
+    from .runner import Runner, StartupCheckError
+    from .spec import fallback
+    from .store import Store
+
+    steps = [s for s in models if s in components]
+    before = len(fallback.FALLBACK_ROWS)
+    lines, status = ["", "Startup check (each step's formulas bound to the run's columns; skims not checked):"], 0
+    with tempfile.TemporaryDirectory() as tmp:
+        runner = Runner([components[s] for s in steps], tmp, save_outputs=False, skims=SimpleNamespace(names=None))
+        try:
+            runner.check(runner.plan(steps), Store())
+            lines.append("  no problems")
+        except StartupCheckError as err:
+            lines.append("  " + str(err).replace("\n", "\n  "))
+            status = 1
+        except Exception as err:  # noqa: BLE001  (a step that stops the check: reported, as a run would stop)
+            lines.append(f"  {type(err).__name__}: {err}")
+            status = 1
+    first_bridged = next((s for s in steps if components[s].info.get("bridged")), None)
+    if first_bridged and first_bridged != steps[-1]:
+        later = steps[steps.index(first_bridged) + 1:]
+        lines.append(f"  {len(later)} steps after {first_bridged} (1.x's code) are checked when the run gets there")
+    rows = fallback.FALLBACK_ROWS[before:]
+    if rows:
+        lines.append(f"\n{len(rows)} formulas the translator doesn't take, evaluated as 1.x does (slower):")
+        lines += [f"  {spec} row {row} ({target}): {formula}" for spec, row, target, formula, _ in rows]
+    return lines, status
+
+
+def _write_fallbacks(output_dir: Path) -> None:
+    """The formulas this run evaluated as 1.x does (log/formula_fallbacks.csv), if any."""
+    import csv
+
+    from .spec.fallback import FALLBACK_ROWS
+
+    if not FALLBACK_ROWS:
+        return
+    path = output_dir / "log" / "formula_fallbacks.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["spec", "row", "target", "formula", "translator"])
+        w.writerows(FALLBACK_ROWS)
 
 
 def run_model(args) -> int:
@@ -254,6 +312,7 @@ def run_model(args) -> int:
         runner.run(models, store, profiler, start_note="every step from the input files")
         timings = None
     _write_timing_log(output_dir, profiler, timings)
+    _write_fallbacks(output_dir)
     logger.info("run: done in %.1f s (%s)", time.perf_counter() - run_t0, log.tables_rows(
         store, [t for t in ("households", "persons", "tours", "trips") if t in store]) or "no tables")
     return 0
