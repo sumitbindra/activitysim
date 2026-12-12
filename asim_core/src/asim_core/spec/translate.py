@@ -2064,7 +2064,13 @@ def _lognormal(draws, mu, sigma, scale=False, c_exp=False):
         import math
 
         values = np.broadcast_to(mu + sigma * np.asarray(draws, dtype=np.float64), np.shape(draws))
-        return np.fromiter((math.exp(v) for v in values), dtype=np.float64, count=values.size).reshape(values.shape)
+        def c_exp(v):  # C's exp: inf past the largest float, where Python's math.exp raises
+            try:
+                return math.exp(v)
+            except OverflowError:
+                return float("inf")
+
+        return np.fromiter((c_exp(v) for v in values), dtype=np.float64, count=values.size).reshape(values.shape)
     return np.exp(draws * sigma + mu)
 
 

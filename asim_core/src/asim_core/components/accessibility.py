@@ -43,6 +43,19 @@ from ..spec.model_file import (
 )
 from .roles import check_roles
 
+
+def log1p_c(x: float) -> float:
+    """
+    C's log1p, as 1.x's Numba code calls it: Python's math.log1p (the same C
+    function, digit for digit) for every total above -1, and what C gives
+    where Python raises: -inf at -1, NaN below (e.g. sums of skims where a
+    path is unavailable, coded -999).
+    """
+    if x > -1 or x != x:  # (x != x: NaN)
+        return math.log1p(x)
+    return float("-inf") if x == -1 else float("nan")
+
+
 STEP = "compute_accessibility"  # 1.x step name
 SKIM_ACCESSORS = {"skim_od": "od", "skim_do": "do"}  # skim_do looks up destination -> origin
 # asim_core's language: dest_zone.<column> is the destination zone's land use
@@ -158,7 +171,7 @@ def compute_accessibility(
                 # log1p from the C library, as 1.x's Numba code uses. NumPy's
                 # vectorized log1p can differ in the last digit on some CPUs
                 # (seen with AVX-512). One call per zone, so the cost is small.
-                result = np.fromiter((math.log1p(x) for x in totals), np.float64, len(totals))
+                result = np.fromiter((log1p_c(x) for x in totals), np.float64, len(totals))
                 result = result.astype(values.dtype, copy=False)
                 if t not in out:
                     out[t] = np.empty(len(origins), dtype=result.dtype)
