@@ -203,3 +203,131 @@ def test_logsum_preprocessor_sees_the_lot_column_as_1x(tmp_path):
     rows = compare_output_files(tmp_path / "asim_core", tmp_path / "asim1")
     different = [r for r in rows if r[1] != "exact"]
     assert len(rows) >= 39 and not different, different
+
+
+# --- a region's own lot choice, written for asim_core (extensions/asim_core_steps) ------------------------
+
+# A made-up region step, as 1.x's extensions write it: 1.x's run_park_and_ride_lot_choice with the
+# step's own settings file and output column, and a land use column of the zones transit reaches from a lot
+_EXT_1X = '''
+import numpy as np
+import pandas as pd
+from activitysim.abm.models.park_and_ride_lot_choice import (
+    ParkAndRideLotChoiceSettings,
+    run_park_and_ride_lot_choice,
+)
+from activitysim.core import los, workflow
+
+
+def _settings(state):
+    return ParkAndRideLotChoiceSettings.read_settings_file(state.filesystem, "made_up_lot_choice.yaml")
+
+
+@workflow.step
+def made_up_lot_reach(state: workflow.State, land_use: pd.DataFrame, network_los: los.Network_LOS) -> None:
+    s = _settings(state)
+    skim_dict = network_los.get_default_skim_dict()
+    lots = land_use[land_use[s.LANDUSE_PNR_SPACES_COLUMN] > 0].index.values
+    reach = np.zeros(len(land_use), dtype=bool)
+    for name in s.TRANSIT_SKIMS_FOR_ELIGIBILITY:
+        key = tuple(name.split("__"))
+        for i, dest in enumerate(land_use.index.values):
+            reach[i] |= bool((skim_dict.lookup(lots, np.full(len(lots), dest), key) > 0).any())
+    land_use[s.LANDUSE_COL_FOR_PNR_ELIGIBLE_DEST] = reach
+    state.add_table("land_use", land_use)
+
+
+@workflow.step
+def made_up_lot_choice(state: workflow.State, tours: pd.DataFrame, tours_merged: pd.DataFrame,
+                       land_use: pd.DataFrame, network_los: los.Network_LOS) -> None:
+    choices = run_park_and_ride_lot_choice(state, choosers=tours_merged, land_use=land_use, network_los=network_los,
+                                           model_settings=_settings(state), trace_label="made_up_lot_choice")
+    tours["made_up_zone_id"] = choices.reindex(tours.index, fill_value=-1)
+    state.add_table("tours", tours)
+'''
+
+# the same steps written for asim_core: asim_core's lot choice under the step's name and column
+_EXT_ASIM_CORE = '''
+from asim_core.component import SKIMS, Component
+from asim_core.components.park_and_ride import LotChoice, park_and_ride_lot_choice
+from asim_core.extension import step
+
+
+@step("made_up_lot_reach")
+def made_up_lot_reach(model):
+    lc = LotChoice(model.configs, "made_up_lot_choice.yaml", name="made_up_lot_reach")
+
+    def run(ctx):
+        return {"land_use": {lc.eligible_col: lc.transit_reachable(ctx, ctx.ids("land_use"))}}
+
+    return Component(name="made_up_lot_reach", run=run,
+                     needs={"land_use": [lc.spaces], SKIMS: sorted(lc.eligibility_skims)},
+                     provides={"land_use": [lc.eligible_col]})
+
+
+@step("made_up_lot_choice")
+def made_up_lot_choice(model):
+    return park_and_ride_lot_choice(model.configs, "made_up_lot_choice.yaml", name="made_up_lot_choice",
+                                    column="made_up_zone_id")
+'''
+
+
+@pytest.mark.parametrize("lots", ["some lots", "no lots"])
+def test_region_lot_choice_under_its_own_name(lots, tmp_path):
+    """A region's step that runs 1.x's lot choice with its own settings and column, and one that marks the
+    zones transit reaches from a lot, written for asim_core with park_and_ride_lot_choice(name=, column=)
+    and LotChoice.transit_reachable: every output file the same as with the 1.x code (asim_core verify).
+    With no lots, no zone is reached, and every tour gets -1, as in 1.x."""
+    pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
+    if not (WORK / "configs" / "settings.yaml").exists():
+        pytest.skip("no park-and-ride test model (harness/make_pnr_example.py)")
+    import shutil
+
+    import yaml
+
+    from asim_core.extension import verify_steps
+
+    data = tmp_path / "data"
+    shutil.copytree(WORK / "data", data)
+    lu = pd.read_csv(data / "land_use.csv")
+    lu["made_up_spaces"] = lu.pnr_spaces if lots == "some lots" else 0
+    lu.to_csv(data / "land_use.csv", index=False)
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    settings = yaml.safe_load((WORK / "configs" / "settings.yaml").read_text(encoding="utf-8"))
+    for t in settings["input_table_list"]:
+        if t["tablename"] == "land_use":
+            t["keep_columns"].append("made_up_spaces")
+    models = settings["models"]
+    models.insert(models.index("initialize_landuse") + 1, "made_up_lot_reach")
+    models.insert(models.index("park_and_ride_lot_choice") + 1, "made_up_lot_choice")
+    (overlay / "settings.yaml").write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
+    lot_settings = yaml.safe_load((WORK / "configs" / "park_and_ride_lot_choice.yaml").read_text(encoding="utf-8"))
+    for key in ("ITERATE_WITH_TOUR_MODE_CHOICE", "PARK_AND_RIDE_MODES", "TRACE_PNR_CAPACITIES_PER_ITERATION"):
+        lot_settings.pop(key, None)
+    lot_settings.update(LANDUSE_PNR_SPACES_COLUMN="made_up_spaces", LANDUSE_COL_FOR_PNR_ELIGIBLE_DEST="made_up_reach",
+                        TRANSIT_SKIMS_FOR_ELIGIBILITY=["WLK_LOC_WLK_TOTIVT__AM", "WLK_LOC_WLK_TOTIVT__MD"],
+                        ALLOW_ZERO_PROBS=False)
+    (overlay / "made_up_lot_choice.yaml").write_text(yaml.safe_dump(lot_settings), encoding="utf-8")
+    ext = tmp_path / "extensions"
+    ext.mkdir()
+    (ext / "__init__.py").write_text(_EXT_1X, encoding="utf-8")
+    (ext / "asim_core_steps.py").write_text(_EXT_ASIM_CORE, encoding="utf-8")
+    mtc = REPO / "activitysim/examples/prototype_mtc"
+    result = verify_steps(["-w", str(mtc), "-c", str(overlay), "-c", str(WORK / "configs"), "-c", "configs",
+                           "-d", str(data), "-e", str(ext)], tmp_path / "verify", ext=[ext], models=models)
+    assert result.steps == ["made_up_lot_reach", "made_up_lot_choice"]
+    assert result.same, result.report()
+    tours = pd.read_csv(result.runs["asim_core_steps"] / "final_tours.csv")
+    chosen = tours.made_up_zone_id >= 0
+    assert chosen.any() if lots == "some lots" else not chosen.any()
+
+
+@pytest.mark.parametrize("step", ["park_and_ride_lot_choice", "workplace_location"])
+def test_lot_choice_in_small_blocks_matches_1x(step, monkeypatch, tmp_path):
+    """Lot choice evaluates its choosers a block at a time (LOT_ROWS chooser and lot pairs): one or two
+    choosers per block still give 1.x's choices, in the step and in location choice's logsums."""
+    import asim_core.components.park_and_ride as pr
+
+    monkeypatch.setattr(pr, "LOT_ROWS", 7)
+    test_steps_match_1x_exactly("latest", step, tmp_path)

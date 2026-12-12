@@ -132,6 +132,36 @@ external destination steps are asim_core's tour destination choice with
 SANDAG's settings files. `ExtensionModel` gives the configs and data folders,
 `settings(file)` and `find(file)`.
 
+**A 1.x model under another name.** Region steps often call one of 1.x's
+models with their own settings file and write their own column (e.g. a
+drop-off lot choice that calls 1.x's `run_park_and_ride_lot_choice` with
+`dropoff_lot_choice.yaml` and writes `dropoff_zone_id`). asim_core's
+step builders take the step's name, which decides its random numbers as the
+name does in 1.x, and where the result goes:
+
+```python
+from asim_core.components.park_and_ride import LotChoice, park_and_ride_lot_choice
+
+
+@step("dropoff_lot_choice")
+def dropoff_lot_choice(model: ExtensionModel) -> Component:
+    return park_and_ride_lot_choice(model.configs, "dropoff_lot_choice.yaml",
+                                    name="dropoff_lot_choice", column="dropoff_zone_id")
+```
+
+The pieces of a model are there too: `LotChoice(configs, settings_file)`
+reads a lot choice settings file, and `lot_choice.transit_reachable(ctx,
+zones)` says which zones transit reaches from a lot (the test that sets
+`LANDUSE_COL_FOR_PNR_ELIGIBLE_DEST`), for a step that writes that land use
+column. `tests/test_park_and_ride.py` has a made-up region step of each
+kind, checked with `verify_steps` against its 1.x version.
+
+**Memory.** Region code often batches its choosers by `explicit_chunk` to
+keep 1.x's memory down. asim_core's models bound their own memory (lot
+choice, for example, takes its choosers a block at a time), so a step built
+on them needs no batching of its own; a step written from scratch should
+work through very large tables in pieces the same way.
+
 A step that reshapes a whole table (adds rows, renumbers IDs) can keep the
 region's pandas code as it is: read the table with `ctx.table_frame(t)`,
 return `Table.from_pandas(t, df)`, and name the table in `replaces`, so the
@@ -153,7 +183,8 @@ region's own".
 **Check it with `asim_core verify`**, built in: the same arguments as `run`;
 it runs the model with the region's steps from `asim_core_steps`, again with
 those steps run by 1.x's code, and compares every output file, naming the
-table and columns that differ:
+table and columns that differ (the checkpoint table's timestamps, each run's
+own, aside):
 
 ```bash
 asim_core verify -w path/to/model -c configs -d data -e extensions --households_sample_size 2000

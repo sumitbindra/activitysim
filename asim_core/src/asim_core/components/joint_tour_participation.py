@@ -150,6 +150,19 @@ def joint_tour_participation(configs_dirs: Sequence[str | Path],
     def run(ctx: StepContext):
         tours_all = ctx.table_frame("tours")
         joint = tours_all[np.asarray(tours_all.tour_category) == "joint"]
+        if not len(joint):
+            # 1.x's add_null_results: an empty participants table (its columns as pandas makes them for a
+            # frame with no rows), the annotations, and the tours as they were (returned unchanged)
+            empty = pd.DataFrame(columns=["tour_id", "household_id", "person_id", "participant_num"])
+            empty.index.name = "participant_id"
+            participants_table = Table.from_pandas(CHANNEL, empty)
+            ctx.create_table(participants_table)
+            made = {"persons": {}}
+            annotate.run(ctx, resolved["annotations"], made)
+            out = {t: dict(v) for t, v in made.items() if v}
+            out[CHANNEL] = participants_table
+            out["tours"] = Table.from_pandas("tours", tours_all)
+            return out
         candidates = make_candidates(ctx, joint, resolved)
         n = len(candidates)
         pid = candidates.index.to_numpy()

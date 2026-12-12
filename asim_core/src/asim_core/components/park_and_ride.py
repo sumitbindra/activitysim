@@ -19,8 +19,22 @@ multinomial logit over every lot, as 1.x's ``run_park_and_ride_lot_choice``:
   ``olt_skims``, ``ldt_skims``, ``dlt_skims``, ``lot_skims``, ``ol_skims``,
   ``ld_skims`` besides tour mode choice's (see ``LOT_WRAPPERS``);
 * with ``ALLOW_ZERO_PROBS``, a chooser whose lots all have zero probability
-  gets -1 (1.x still draws its random number). With no lots at all, or every
-  lot full, every chooser gets -1 and nothing is drawn.
+  gets -1 (1.x still draws its random number). With every lot full, or with
+  no lots at all and ``ALLOW_ZERO_PROBS``, every chooser gets -1 and nothing
+  is drawn. With no lots and no ``ALLOW_ZERO_PROBS``, no destination is
+  reached from a lot, so every chooser gets -1 too, unless the land use
+  column says some are (or nothing decides eligibility): then the choice
+  stops, as 1.x has no lots to choose among.
+
+The choosers are evaluated a block at a time (about ``LOT_ROWS`` chooser and
+lot pairs), so memory stays bounded however many choosers there are (a
+logsum calculation's rows, a region's tours); each chooser's choice doesn't
+depend on the blocks.
+
+A region can run the same model under another step name and output column
+(``park_and_ride_lot_choice(..., name=, column=)``): its random numbers are
+then the step's own, as 1.x's for a step of that name that calls
+``run_park_and_ride_lot_choice``.
 
 Random draws: one per chooser that gets to the choice. Rows with the same ID
 (a logsum calculation's rows of one person or tour) draw, as in 1.x, from a
@@ -66,6 +80,7 @@ STEP = "park_and_ride_lot_choice"
 LOT = "pnr_zone_id"          # the chosen lot (1.x's pnr_lot_dest_col_name)
 LOT_FULL = "pnr_lot_full"    # 1 for a lot found full
 TEMP_CHANNEL = "pnr_lot_choice"
+LOT_ROWS = 500_000           # chooser and lot pairs evaluated at once
 OUT_TIME, IN_TIME = "start", "end"
 
 # settings 1.x's ParkAndRideLotChoiceSettings has that make no difference to the results here
@@ -129,8 +144,9 @@ class BoundLots:
 class LotChoice:
     """1.x's park-and-ride lot choice model, from today's park_and_ride_lot_choice.yaml."""
 
-    def __init__(self, configs_dirs: Sequence[str | Path], settings_file: str = SETTINGS_FILE):
+    def __init__(self, configs_dirs: Sequence[str | Path], settings_file: str = SETTINGS_FILE, name: str = STEP):
         self.configs_dirs = [Path(d) for d in configs_dirs]
+        self.name = name
         settings = read_settings(self.configs_dirs, settings_file)
         self.settings_file = settings_file
         unknown = sorted(set(settings) - _KNOWN)
@@ -175,7 +191,7 @@ class LotChoice:
             spec = str(pre["SPEC"])
             spec = spec if spec.endswith(".csv") else spec + ".csv"
             out.append((load_assignment_spec(self.configs_dirs, spec, {**self.constants, **names},
-                                             name=f"{STEP}_{key}_{i}", tables=list(pre.get("TABLES") or []),
+                                             name=f"{self.name}_{key}_{i}", tables=list(pre.get("TABLES") or []),
                                              settings=self.top),
                         list(pre.get("TABLES") or [])))
         return out
@@ -187,7 +203,7 @@ class LotChoice:
             names = lot_names(orig, dest)
             definition = load_interaction_model(
                 self.configs_dirs, str(self.settings["SPEC"]), self.settings.get("COEFFICIENTS"),
-                {**self.constants, **names}, name=STEP, skim_accessors=list(MODE_WRAPPERS))
+                {**self.constants, **names}, name=self.name, skim_accessors=list(MODE_WRAPPERS))
             self._models[key] = (definition, self._preprocessors("preprocessor", names),
                                  self._preprocessors("alts_preprocessor", names))
         return self._models[key]
@@ -311,6 +327,36 @@ class LotChoice:
         rows = np.flatnonzero(spaces > 0)
         return ctx.ids("land_use")[rows], rows
 
+    def transit_reachable(self, ctx: StepContext, zones, lots=None) -> np.ndarray:
+        """
+        For each zone, whether transit reaches it from a lot: a positive value, from any lot, of any
+        of ``TRANSIT_SKIMS_FOR_ELIGIBILITY`` (1.x's filter_chooser_to_transit_accessible_destinations;
+        with no lots, no zone). The skims are read for each distinct zone once.
+        """
+        zones = np.asarray(zones)
+        if lots is None:
+            lots = self.lots(ctx)[0]
+        uniq, inverse = np.unique(zones, return_inverse=True)
+        reach = np.zeros(len(uniq), dtype=bool)
+        if len(uniq):  # (with no lots too: 1.x looks the skims up, so skim_usage lists them)
+            o = np.repeat(ctx.skim_positions(lots), len(uniq))
+            d = np.tile(ctx.skim_positions(uniq), len(lots))
+            for name in self.eligibility_skims:
+                v = np.asarray(ctx.skim(name, o, d)).reshape(len(lots), len(uniq))
+                reach |= (v > 0).any(axis=0)
+        return reach[inverse.reshape(-1)]
+
+    def eligible(self, ctx: StepContext, dest, lots) -> np.ndarray:
+        """Whether each chooser's destination can be reached by transit from a lot: the land use column
+        ``LANDUSE_COL_FOR_PNR_ELIGIBLE_DEST`` if set, else the skims (``transit_reachable``), else all."""
+        dest = np.asarray(dest)
+        if self.eligible_col is not None:
+            ok = np.asarray(plain(ctx.column("land_use", self.eligible_col))).astype(bool)
+            return np.isin(dest, ctx.ids("land_use")[ok])
+        if self.eligibility_skims:
+            return self.transit_reachable(ctx, dest, lots)
+        return np.ones(len(dest), dtype=bool)
+
     def choose(self, ctx: StepContext, b: BoundLots, c: Mapping[str, object], ids, channel: str,
                full_zones=None, most: int | None = None, trace_label: str | None = None) -> np.ndarray:
         """
@@ -325,10 +371,8 @@ class LotChoice:
         n = len(ids)
         out = np.full(n, -1, dtype=np.int64)
         lots, lot_rows = self.lots(ctx)
-        if not len(lots):
-            if self.allow_zero_probs:
-                return out
-            raise ValueError(f"{ctx.step}: no park-and-ride lots ({self.spaces} > 0 nowhere)")
+        if not len(lots) and self.allow_zero_probs:
+            return out
         full = np.zeros(len(lots), dtype=np.int64)
         if full_zones is not None:
             full = np.isin(lots, np.asarray(full_zones)).astype(np.int64)
@@ -340,23 +384,12 @@ class LotChoice:
 
         # destinations transit reaches from a lot
         dest = np.asarray(plain(c[b.dest]))
-        if self.eligible_col is not None:
-            ok = np.asarray(plain(ctx.column("land_use", self.eligible_col))).astype(bool)
-            eligible = np.isin(dest, ctx.ids("land_use")[ok])
-        elif self.eligibility_skims:
-            uniq = np.unique(dest)
-            reach = np.zeros(len(uniq), dtype=bool)
-            o = np.repeat(ctx.skim_positions(lots), len(uniq))
-            d = np.tile(ctx.skim_positions(uniq), len(lots))
-            for name in self.eligibility_skims:
-                v = np.asarray(ctx.skim(name, o, d)).reshape(len(lots), len(uniq))
-                reach |= (v > 0).any(axis=0)
-            eligible = np.isin(dest, uniq[reach])
-        else:
-            eligible = np.ones(n, dtype=bool)
-        rows = np.flatnonzero(eligible)
+        rows = np.flatnonzero(self.eligible(ctx, dest, lots))
         if not len(rows):
             return out
+        if not len(lots):  # 1.x: choosers, but no lots to choose among
+            raise ValueError(f"{ctx.step}: no park-and-ride lots ({self.spaces} > 0 nowhere), but "
+                             f"{len(rows)} choosers whose destination is eligible")
 
         # the choosers' columns, then the preprocessor and the filter
         cc = {k: np.asarray(plain(c[k]))[rows] for k in b.columns}
@@ -387,27 +420,60 @@ class LotChoice:
                 alts[name] = np.broadcast_to(np.asarray(v[name]), (len(lots),)) if np.ndim(v[name]) == 0 \
                     else np.asarray(v[name])
 
-        # every chooser with every lot (chooser by chooser), as 1.x's interaction_simulate
+        # every chooser with every lot (chooser by chooser), as 1.x's interaction_simulate, a block of
+        # choosers at a time
         m, k = len(rows), len(lots)
-        size = m * k
-        ci = {name: np.repeat(cc[base], k) for name, base in b.chooser_terms.items()}
-        for name in b.alt_terms:
-            ci[name] = np.tile(alts[name], m)
         orig_zone = np.asarray(plain(c[b.orig]))[rows]
-        zones = {"orig": np.repeat(ctx.skim_positions(orig_zone), k),
-                 "dest": np.repeat(ctx.skim_positions(dest[rows]), k),
-                 "lot": np.tile(ctx.skim_positions(lots), m)}
-        period_labels = {p: np.repeat(np.asarray(cc[p], dtype=object), k) for p in ("out_period", "in_period")
-                         if p in cc}
+        orig_pos, dest_pos = ctx.skim_positions(orig_zone), ctx.skim_positions(dest[rows])
+        lot_pos = ctx.skim_positions(lots)
         terms_fn, coefs, _ = b.terms
-        s = SkimLookup(ctx, self.periods, zones["orig"], zones["dest"], period_labels, wrappers=MODE_WRAPPERS,
-                       zones=zones)
-        s = ctx.engine.skim_reuse(s, [getattr(terms_fn, "_asim_source", None)])
-        with np.errstate(all="ignore"):
-            utils = ctx.engine.interaction_utilities(FormulaValues(terms_fn, ci, size, None, s), coefs, size)
-        probs, bad = ctx.engine.probabilities(utils.reshape(m, k), shift=self.shift)
-        zero = probs.sum(axis=1) == 0
-        failing = (bad & ~zero) | (zero & (not self.allow_zero_probs))
+        rands = ctx.random.uniform(TEMP_CHANNEL if temp else channel, draw[rows])
+        if temp:
+            ctx.random.drop(TEMP_CHANNEL)
+        chosen = np.empty(m, dtype=np.int64)
+        failing = np.zeros(m, dtype=bool)
+        traced = None
+        if trace_label is not None and ctx.tracer is not None and channel == "tours":
+            traced = set(ctx.tracer.targets("tours", ids[rows]).tolist())
+        trace_rows: list = []
+        per_block = max(1, LOT_ROWS // k)
+        for start in range(0, m, per_block):
+            sl = slice(start, min(m, start + per_block))
+            mb = sl.stop - sl.start
+            size = mb * k
+            ci = {name: np.repeat(cc[base][sl], k) for name, base in b.chooser_terms.items()}
+            for name in b.alt_terms:
+                ci[name] = np.tile(alts[name], mb)
+            zones = {"orig": np.repeat(orig_pos[sl], k), "dest": np.repeat(dest_pos[sl], k),
+                     "lot": np.tile(lot_pos, mb)}
+            period_labels = {p: np.repeat(np.asarray(cc[p][sl], dtype=object), k)
+                             for p in ("out_period", "in_period") if p in cc}
+            s = SkimLookup(ctx, self.periods, zones["orig"], zones["dest"], period_labels, wrappers=MODE_WRAPPERS,
+                           zones=zones)
+            s = ctx.engine.skim_reuse(s, [getattr(terms_fn, "_asim_source", None)])
+            with np.errstate(all="ignore"):
+                utils = ctx.engine.interaction_utilities(FormulaValues(terms_fn, ci, size, None, s), coefs, size)
+            del ci, zones, s
+            probs, bad = ctx.engine.probabilities(utils.reshape(mb, k), shift=self.shift)
+            zero = probs.sum(axis=1) == 0
+            fail = (bad & ~zero) | (zero & (not self.allow_zero_probs))
+            failing[sl] = fail
+            probs[fail] = 0.0
+            probs[fail, 0] = 1.0  # (their rows go: any lot)
+            probs[zero, 0] = 1.0  # 1.x: a temporary choice, replaced by -1 below
+            pos = ctx.engine.choose(probs, rands[sl])
+            if (pos < 0).any():
+                raise ValueError(f"{ctx.step}: park-and-ride lot choice: probabilities that don't add up to 1")
+            block_chosen = lots[pos].astype(np.int64)
+            block_chosen[zero] = -1
+            chosen[sl] = block_chosen
+            if traced:
+                u = utils.reshape(mb, k)
+                for r in range(mb):
+                    if ids[rows][sl.start + r] in traced:
+                        trace_rows.append([ids[rows][sl.start + r]] + list(u[r]) + list(probs[r])
+                                          + [rands[sl.start + r, 0], block_chosen[r]])
+            del utils, probs
         if failing.any():  # 1.x: skipped with their households (skip_failed_choices), or the step stops
             message = (f"{ctx.step}: park-and-ride lot choice: choosers with no usable probabilities "
                        f"(IDs {draw[rows][failing][:5].tolist()}); ALLOW_ZERO_PROBS gives -1 to those with all zero")
@@ -415,27 +481,11 @@ class LotChoice:
                 ctx.failed_choices(message, household_ids=np.asarray(plain(c["household_id"]))[rows][failing])
             else:
                 ctx.failed_choices(message, table=channel, ids=ids[rows][failing])
-            probs[failing] = 0.0
-            probs[failing, 0] = 1.0  # (their rows go: any lot)
-        probs[zero, 0] = 1.0  # 1.x: a temporary choice, replaced by -1 below
-        rands = ctx.random.uniform(TEMP_CHANNEL if temp else channel, draw[rows])
-        if temp:
-            ctx.random.drop(TEMP_CHANNEL)
-        pos = ctx.engine.choose(probs, rands)
-        if (pos < 0).any():
-            raise ValueError(f"{ctx.step}: park-and-ride lot choice: probabilities that don't add up to 1")
-        chosen = lots[pos].astype(np.int64)
-        chosen[zero] = -1
         out[rows] = chosen
-        if trace_label is not None and ctx.tracer is not None:
-            traced = ctx.tracer.targets("tours", ids[rows]) if channel == "tours" else np.zeros(0, dtype=np.int64)
-            if len(traced):
-                header = ["id"] + [f"utility_{z}" for z in lots] + [f"probability_{z}" for z in lots] + \
-                         ["random_draw", "lot"]
-                u = utils.reshape(m, k)
-                ctx.tracer.write(ctx.step, trace_label, header,
-                                 [[ids[rows][r]] + list(u[r]) + list(probs[r]) + [rands[r, 0], chosen[r]]
-                                  for r in traced])
+        if trace_rows:
+            header = ["id"] + [f"utility_{z}" for z in lots] + [f"probability_{z}" for z in lots] + \
+                     ["random_draw", "lot"]
+            ctx.tracer.write(ctx.step, trace_label, header, trace_rows)
         return out
 
 
@@ -545,13 +595,19 @@ class ParkAndRideCapacity:
             self._snapshot.to_csv(trace_dir / f"pnr_capacity_snapshot_i{self.iteration}.csv")
 
 
-def park_and_ride_lot_choice(configs_dirs: Sequence[str | Path], settings_file: str = SETTINGS_FILE) -> Component:
+def park_and_ride_lot_choice(configs_dirs: Sequence[str | Path], settings_file: str = SETTINGS_FILE,
+                             name: str = STEP, column: str = LOT) -> Component:
     """
     1.x's park_and_ride_lot_choice step: a lot for every tour (tours merged
     with their person's columns), from the household's home zone to the
     tour's destination; ``pnr_zone_id`` on the tours, -1 for none.
+
+    ``name`` and ``column``: the same model as another step, e.g. a region's
+    drop-off lot choice that calls 1.x's ``run_park_and_ride_lot_choice``
+    with its own settings file and writes its own column. The step's name
+    decides its random numbers, as in 1.x.
     """
-    lc = LotChoice(configs_dirs, settings_file)
+    lc = LotChoice(configs_dirs, settings_file, name=name)
     resolved: dict = {}
 
     def resolve_needs(available: Mapping[str, set[str]]) -> Needs:
@@ -571,12 +627,12 @@ def park_and_ride_lot_choice(configs_dirs: Sequence[str | Path], settings_file: 
         ids = ctx.ids("tours")
         cols = VIEW.gather(ctx, resolved["view_needs"])
         lots = lc.choose(ctx, resolved["bound"], cols, ids, "tours", trace_label="choices")
-        return {"tours": {LOT: lots}}
+        return {"tours": {column: lots}}
 
     return Component(
-        name=STEP,
+        name=name,
         run=run,
-        provides={"tours": [LOT]},
+        provides={"tours": [column]},
         resolve_needs=resolve_needs,
         description="park-and-ride lot choice: a lot (land use zone with spaces) for every tour",
         info={"lot_choice": lc, "resolved": resolved, "chooser_table": "tours", "trace_table": "tours"},

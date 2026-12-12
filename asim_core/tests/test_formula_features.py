@@ -1,6 +1,6 @@
 """
 Formula features 1.x accepts that its examples don't use: Python's max() of a
-column's sum, np.argmin over stacked columns, int() of constant arithmetic
+column's sum, np.argmin over stacked columns, np.select, int() of constant arithmetic
 inside pd.cut, np.expm1, and a constant lookup table indexed per row. Each is
 checked against the same rows evaluated the way 1.x does (Python eval over
 pandas Series, earlier rows' results as locals). The formulas and their
@@ -34,6 +34,9 @@ ROWS = [
     # a lookup table indexed by a code per row
     ("_band", "np.where(df.income >= 100000 * SCALE, 4, df.income_segment)"),
     ("band_code", "np.array([2, 0, 1, 1, 3])[np.asarray(_band).astype(int)]"),
+    # the value of the first condition that holds, row by row (np.select), whole numbers and decimals
+    ("picked_count", "np.select([df.core > 0, df.jobs > 250], [df.jobs, df.income_segment], default=-1)"),
+    ("picked_time", "np.select([df.income_segment == 1, df.income_segment == 2], [df.t1, df.t2], default=-1)"),
 ]
 
 

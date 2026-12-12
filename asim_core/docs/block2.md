@@ -101,6 +101,14 @@ tour, its participants' windows combined participant by participant (1.x's
 previous joint tour, and each round's choices are booked in every
 participant's timetable.
 
+**No joint tours at all** (a small sample can have none): 1.x's
+`joint_tour_participation` writes an empty participants table (its columns
+as pandas makes them for a frame with no rows) and runs its annotations;
+asim_core does the same. Every table is then 1.x's; the data dictionary and
+the checkpoint table differ in when some tours columns were last written,
+because 1.x's three joint tour steps skip saving the tours table when there
+are none, while asim_core's write it unchanged.
+
 ### non_mandatory_tour_frequency
 
 `components/non_mandatory_tour_frequency.py`, as 1.x:

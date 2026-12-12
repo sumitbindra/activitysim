@@ -76,6 +76,30 @@ A check that the lots inside the logsums matter: with a wrong random draw ID
 rule (the multiplier 10 higher), school and workplace location, mandatory
 tour scheduling and both destination steps no longer match 1.x.
 
+## Memory, no lots, and the same model under other names
+
+- **Blocks of choosers.** Lot choice evaluates every chooser with every lot,
+  each pair through the whole spec. It now does so a block of choosers at a
+  time (about 500,000 chooser and lot pairs, `LOT_ROWS`), so its memory stays
+  bounded however many choosers there are, e.g. a region's every tour at a
+  hundred lots, or the location logsums' millions of rows. Each chooser's choice is
+  the same: with blocks of one or two choosers, the step and location
+  choice's logsums still match 1.x exactly
+  (`test_lot_choice_in_small_blocks_matches_1x`).
+- **No lots.** With no zone having spaces and no `ALLOW_ZERO_PROBS`, 1.x
+  doesn't stop: no destination is reached from a lot, so every chooser gets
+  -1 (it stops only if the land use column says some destinations are
+  eligible after all). asim_core stopped there; it now does as 1.x, and looks
+  the eligibility skims up all the same, so `skim_usage.txt` is 1.x's too.
+- **Under another name.** `park_and_ride_lot_choice(configs, settings_file,
+  name=, column=)` is the same model as another step, with that step's random
+  numbers and its own output column (a region's drop-off lot choice that
+  calls 1.x's `run_park_and_ride_lot_choice` with its own settings), and
+  `LotChoice.transit_reachable(ctx, zones)` is the test of which zones transit
+  reaches from a lot, for a step that writes it to land use. A made-up region
+  step of each kind gives 1.x's results exactly, with lots and with none
+  (`test_region_lot_choice_under_its_own_name`).
+
 ## What 1.x requires, found while building the test model
 
 - **Lot skims need the period columns.** 1.x's lot choice drops chooser

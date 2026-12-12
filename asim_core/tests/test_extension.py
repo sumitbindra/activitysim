@@ -197,3 +197,19 @@ def test_verify_checks_a_rewritten_step_against_its_1x_version(correct, tmp_path
     else:
         assert res.returncode == 1, res.stdout
         assert "final_land_use.csv" in res.stdout and "lot_min_dist" in res.stdout.split("final_land_use.csv")[1]
+
+
+def test_checkpoint_timestamps_are_each_runs_own(tmp_path):
+    """final_checkpoints.parquet: the same steps and tables with other times is the same file; another
+    table version is not."""
+    from asim_core.output_compare import compare_output_files
+
+    a, b, c = (tmp_path / x for x in "abc")
+    for folder, stamp, version in ((a, "2026-01-01", "x"), (b, "2026-02-02", "x"), (c, "2026-02-02", "y")):
+        folder.mkdir()
+        pd.DataFrame({"checkpoint_name": ["init", "step"], "timestamp": pd.to_datetime([stamp] * 2),
+                      "tours": ["", version]}).to_parquet(folder / "final_checkpoints.parquet")
+    (same,) = compare_output_files(a, b)
+    assert same[1] == "exact" and "timestamps aside" in same[2]
+    (other,) = compare_output_files(a, c)
+    assert other[1] == "different" and "tours" in other[2]

@@ -75,6 +75,8 @@ NP_FUNCTIONS = {
     "sin", "cos", "absolute", "isnan", "isfinite", "isinf", "nan_to_num", "power",
     # np.argmin(np.stack((a, b, c), axis=1), axis=1): which of several columns is smallest, row by row
     "argmin", "argmax", "stack", "asarray",
+    # np.select([cond1, cond2], [value1, value2], default=x): the value of the first condition true, row by row
+    "select",
 }
 NP_VALUES = {"inf", "nan", "pi"}  # np.inf, np.nan, np.pi
 ASTYPE_NAMES = {"int", "float", "bool"}  # .astype(int) etc.

@@ -5,7 +5,7 @@ runs):
 * OMX trip matrices: every matrix (name, dtype, every cell), the zone
   mappings and the file's shape and version;
 * CSV tables and the data dictionary: byte for byte, except the checkpoint
-  table's timestamps (each run's own);
+  table's timestamps (each run's own; in its parquet file too);
 * parquet tables (``file_type: parquet``): the same columns, types and
   values (each file's own metadata, e.g. the writer's version, aside);
 * skim_usage.txt: the same lines (1.x writes them in Python set order,
@@ -34,7 +34,8 @@ STEP_PATTERNS = {"write_trip_matrices": ["*.omx"], "write_tables": ["final_*.csv
                  "summarize": ["summarize/*.csv"]}
 # files that depend on the steps run before (when each column first appeared, which skims were read):
 # only comparable in a run of the whole model, not for one step from 1.x's saved state
-HISTORY_FILES = {"final_checkpoints.csv", "data_dict.csv", "data_dict.txt", "skim_usage.txt"}
+HISTORY_FILES = {"final_checkpoints.csv", "final_checkpoints.parquet", "data_dict.csv", "data_dict.txt",
+                 "skim_usage.txt"}
 
 
 def _files(folder: Path, patterns=OUTPUT_PATTERNS) -> dict[str, Path]:
@@ -118,8 +119,13 @@ def _compare_parquet(a: Path, b: Path) -> tuple[str, str]:
     import pyarrow.parquet as pq
 
     ta, tb = pq.read_table(a), pq.read_table(b)
+    aside = ""
+    if a.name == "final_checkpoints.parquet" and "timestamp" in ta.column_names and "timestamp" in tb.column_names:
+        # each run's own times, as in final_checkpoints.csv
+        ta, tb = ta.drop(["timestamp"]), tb.drop(["timestamp"])
+        aside = " (timestamps aside)"
     if ta.equals(tb, check_metadata=False):
-        return "exact", f"{ta.num_rows:,} rows, {ta.num_columns} columns, every value"
+        return "exact", f"{ta.num_rows:,} rows, {ta.num_columns} columns, every value{aside}"
     if ta.column_names != tb.column_names:
         only_a = [c for c in ta.column_names if c not in tb.column_names]
         only_b = [c for c in tb.column_names if c not in ta.column_names]
