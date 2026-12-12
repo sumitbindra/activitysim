@@ -49,7 +49,7 @@ from asim_core.spec.legacy import load_top_settings  # noqa: E402
 from asim_core.store import Store  # noqa: E402
 from compare_outputs import compare_output_files  # noqa: E402
 from asim_core.model import build_steps  # noqa: E402
-from run_milestone1 import NOT_BUILT, asim1_sample_size, md_table, skim_store  # noqa: E402
+from run_milestone1 import NOT_BUILT, asim1_sample_size, example_extensions, md_table, skim_store  # noqa: E402
 
 KEYS = {"households": "household_id", "persons": "person_id", "tours": "tour_id", "trips": "trip_id",
         "joint_tour_participants": "participant_id", "land_use": "zone_id", "accessibility": "zone_id"}
@@ -93,7 +93,8 @@ def main(argv=None) -> int:
         for g in groups:
             g.num_processes = args.processes
     sample = args.households if args.households is not None else asim1_sample_size(args.asim1_out)
-    components = {c.name: c for c in build_steps(configs, data_dirs, sample, NOT_BUILT)}
+    ext = [str(e) for e in example_extensions(configs)]
+    components = {c.name: c for c in build_steps(configs, data_dirs, sample, NOT_BUILT, ext=ext)}
     missing = [s for g in groups for s in g.steps if s not in components]
     if missing:
         print(f"these steps can't run in asim_core: { {s: NOT_BUILT.get(s, 'not ported') for s in missing} }")
@@ -105,7 +106,7 @@ def main(argv=None) -> int:
     seams = json.loads(args.seams)
     base_seed = int(settings.get("rng_base_seed") or 0)
     model = ModelFiles(tuple(str(c) for c in configs), tuple(str(d) for d in data_dirs), str(skims.path),
-                       tuple(sorted(seams.items())), base_seed, sample)
+                       tuple(sorted(seams.items())), base_seed, sample, ext=tuple(ext))
     engine = Engine(seams)
 
     t_run = time.perf_counter()

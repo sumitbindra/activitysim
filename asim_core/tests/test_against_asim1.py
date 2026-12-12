@@ -522,13 +522,19 @@ def sandag2_skims():
                                   "external_workplace_location", "external_non_mandatory_destination",
                                   "parking_location", "school_escorting"])
 def test_sandag_two_zone_steps_match_1x_exactly(step, tmp_path, sandag2_skims):
-    """SANDAG's ABM3 example (two zones, its own steps): each step from 1.x's saved state before it."""
+    """SANDAG's ABM3 example (two zones, its own steps): each step from 1.x's saved state before it. SANDAG's
+    own steps are its asim_core_steps (asim_core/example_extensions/sandag_abm3), the rest asim_core's."""
     from asim_core import components
+    from asim_core.extension import ExtensionModel, load_steps
 
     st = Asim1State(SANDAG2)
-    make = getattr(components, step)
-    comp = make(SANDAG2_CONFIGS, [SANDAG2_EXAMPLE / "data"]) if step == "initialize_proto_population" \
-        else make(SANDAG2_CONFIGS)
+    sandag_steps = load_steps([REPO / "asim_core" / "example_extensions" / "sandag_abm3"])
+    if step in sandag_steps:
+        comp = sandag_steps[step].factory(ExtensionModel(tuple(SANDAG2_CONFIGS)))
+    else:
+        make = getattr(components, step)
+        comp = make(SANDAG2_CONFIGS, [SANDAG2_EXAMPLE / "data"]) if step == "initialize_proto_population" \
+            else make(SANDAG2_CONFIGS)
     store = st.load_store(st.previous_step(comp.name))
     top = load_top_settings(SANDAG2_CONFIGS)
     Runner([comp], tmp_path / "run", skims=sandag2_skims, save_outputs=False,

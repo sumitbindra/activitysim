@@ -1,5 +1,5 @@
 """
-SANDAG's household and vehicle steps (its ``extensions`` folder):
+SANDAG's household and vehicle steps (its ``extensions`` folder), written for asim_core:
 
 * ``av_ownership``: whether each household owns an autonomous vehicle. A
   simple choice by 1.x's ``households_merged`` (the households with their
@@ -24,12 +24,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ..component import Component, StepContext
-from ..spec.legacy import load_choice_model, load_global_constants, load_top_settings, read_settings
-from .annotate import load_preprocessor
-from .auto_ownership import VIEW as HOUSEHOLDS_MERGED
-from .runtime import plain
-from .simple_choice import ChoiceOutput, TargetShare, simple_choice_component
+from asim_core.component import Component, StepContext
+from asim_core.spec.legacy import load_choice_model, load_global_constants, load_top_settings, read_settings
+from asim_core.components.annotate import load_preprocessor
+from asim_core.components.auto_ownership import VIEW as HOUSEHOLDS_MERGED
+from asim_core.components.runtime import plain
+from asim_core.components.simple_choice import ChoiceOutput, TargetShare, simple_choice_component
+from asim_core.extension import ExtensionModel, step
 
 
 def _household_choice(configs_dirs, settings_file: str, step: str):
@@ -110,3 +111,18 @@ def adjust_auto_operating_cost(configs_dirs: Sequence[str | Path]) -> Component:
     return Component(step, run, needs={"vehicles": ["auto_operating_cost"]},
                      provides={"vehicles": ["auto_operating_cost"]},
                      description=f"vehicles' auto operating costs scaled to average {target}")
+
+
+@step("av_ownership")
+def _av_ownership(model: ExtensionModel) -> Component:
+    return av_ownership(model.configs)
+
+
+@step("transponder_ownership")
+def _transponder_ownership(model: ExtensionModel) -> Component:
+    return transponder_ownership(model.configs)
+
+
+@step("adjust_auto_operating_cost")
+def _adjust_auto_operating_cost(model: ExtensionModel) -> Component:
+    return adjust_auto_operating_cost(model.configs)

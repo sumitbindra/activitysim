@@ -14,8 +14,6 @@ from pathlib import Path
 
 from .component import Component
 from .components import (
-    adjust_auto_operating_cost,
-    av_ownership,
     atwork_subtour_destination,
     atwork_subtour_frequency,
     atwork_subtour_mode_choice,
@@ -23,12 +21,6 @@ from .components import (
     auto_ownership,
     cdap_simulate,
     compute_accessibility,
-    external_joint_tour_destination,
-    external_joint_tour_identification,
-    external_non_mandatory_destination,
-    external_non_mandatory_identification,
-    external_worker_identification,
-    external_workplace_location,
     free_parking,
     initialize_households,
     initialize_landuse,
@@ -55,7 +47,6 @@ from .components import (
     tour_mode_choice,
     transit_pass_ownership,
     transit_pass_subsidy,
-    transponder_ownership,
     trip_departure_choice,
     trip_destination,
     trip_mode_choice,
@@ -74,14 +65,13 @@ from .components.trip_matrices import write_trip_matrices
 from .spec.translate import FormulaError
 
 # every step asim_core can run, as factories taking the example's configs folders
-STEPS = [initialize_proto_population, compute_disaggregate_accessibility, initialize_landuse, initialize_households, compute_accessibility, av_ownership, school_location,
-         workplace_location, work_from_home, external_worker_identification, external_workplace_location, transit_pass_subsidy, transit_pass_ownership, auto_ownership,
-         vehicle_type_choice, adjust_auto_operating_cost, transponder_ownership,
+STEPS = [initialize_proto_population, compute_disaggregate_accessibility, initialize_landuse, initialize_households, compute_accessibility, school_location,
+         workplace_location, work_from_home, transit_pass_subsidy, transit_pass_ownership, auto_ownership,
+         vehicle_type_choice,
          free_parking, telecommute_frequency, telecommute_status, cdap_simulate, mandatory_tour_frequency,
          mandatory_tour_scheduling, school_escorting, joint_tour_frequency, joint_tour_composition, joint_tour_frequency_composition,
-         external_joint_tour_identification, joint_tour_participation, joint_tour_destination, external_joint_tour_destination, joint_tour_scheduling,
-         non_mandatory_tour_frequency, external_non_mandatory_identification, non_mandatory_tour_destination,
-         external_non_mandatory_destination,
+         joint_tour_participation, joint_tour_destination, joint_tour_scheduling,
+         non_mandatory_tour_frequency, non_mandatory_tour_destination,
          non_mandatory_tour_scheduling, vehicle_allocation, park_and_ride_lot_choice, tour_mode_choice,
          atwork_subtour_frequency,
          atwork_subtour_destination, atwork_subtour_scheduling, atwork_subtour_mode_choice,
@@ -95,7 +85,7 @@ OUTPUT_STEPS = {"write_data_dictionary", "track_skim_usage", "write_trip_matrice
 # steps that read the input files: they also take the data folders (and the households sample size)
 READS_INPUTS = {initialize_proto_population, initialize_landuse, initialize_households}
 # shadow pricing: saved prices in the data folders; whether it's a full run
-SHADOW_PRICED = {school_location, workplace_location, external_workplace_location}
+SHADOW_PRICED = {school_location, workplace_location}
 
 
 def step_name(make) -> str:

@@ -30,7 +30,7 @@ from ..skims import time_periods_from_settings
 from ..spec.legacy import load_choice_model, load_global_constants, load_top_settings, read_settings
 from ..spec.translate import INDEX
 from . import annotate
-from .external_identification import TOURS_MERGED
+from .simple_choice import TOURS_MERGED
 from .runtime import TableLookup, plain
 from .tour_mode_choice import SkimLookup
 
