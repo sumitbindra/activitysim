@@ -154,6 +154,11 @@ class Runner:
                 except MissingInputError as err:
                     sink.append(f"{step}: {err}")
                     needs, needs_known = {}, False
+                except (ValueError, NotImplementedError) as err:
+                    # a formula or setting it can't take: reported with every other step's, not one at a
+                    # time (after a dynamic step: maybe its inputs, worked out once that step has run)
+                    sink.append(f"{step}: {type(err).__name__}: {err}")
+                    needs, needs_known = {}, False
                 except Exception as err:  # noqa: BLE001
                     if not after_dynamic:
                         raise
