@@ -1,0 +1,2 @@
+Description,Target,Expression
+Log of the lot's spaces,log_spaces,np.log(df.pnr_spaces)

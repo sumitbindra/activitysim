@@ -1,0 +1,199 @@
+"""
+A region's own steps written for asim_core (extension.py): found in the extensions folder's asim_core_steps,
+run in asim_core instead of through the bridge, in worker processes too, with the results of the same step
+run by 1.x. Made-up steps on MTC's example.
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from asim_core.extension import load_steps
+
+REPO = Path(__file__).resolve().parents[2]
+MTC = REPO / "activitysim" / "examples" / "prototype_mtc"
+
+# a region's step, written for 1.x: skims, a new land use column, a random draw per household
+ASIM1_STEP = '''
+import numpy as np
+import pandas as pd
+
+from activitysim.core import los, workflow
+
+
+@workflow.step
+def lot_connectivity_check(state: workflow.State, land_use: pd.DataFrame, households: pd.DataFrame,
+                           network_los: los.Network_LOS) -> None:
+    skim_dict = network_los.get_default_skim_dict()
+    lots = land_use.index.to_numpy()[:5]
+    dest = land_use.index.to_numpy()
+    dist = np.asarray(skim_dict.lookup(np.repeat(lots, len(dest)), np.tile(dest, len(lots)), "DIST"))
+    land_use = land_use.copy()
+    land_use["lot_min_dist"] = dist.reshape(len(lots), len(dest)).min(axis=0)
+    state.add_table("land_use", land_use)
+    households = households.copy()
+    households["lot_draw"] = state.get_rn_generator().random_for_df(households).ravel()
+    state.add_table("households", households)
+'''
+
+# the same step written for asim_core
+ASIM_CORE_STEP = '''
+import numpy as np
+
+from asim_core.component import SKIMS, Component
+from asim_core.extension import ExtensionModel, step
+
+
+@step("lot_connectivity_check")
+def lot_connectivity_check(model: ExtensionModel) -> Component:
+    def run(ctx):
+        zones = ctx.ids("land_use")
+        lots = zones[:5]
+        lot_pos, zone_pos = ctx.skim_positions(lots), ctx.skim_positions(zones)
+        dist = ctx.skim("DIST", np.repeat(lot_pos, len(zones)), np.tile(zone_pos, len(lots)))
+        hh = ctx.ids("households")
+        return {"land_use": {"lot_min_dist": np.asarray(dist).reshape(len(lots), len(zones)).min(axis=0)},
+                "households": {"lot_draw": ctx.random.uniform("households", hh).ravel()}}
+
+    return Component(name="lot_connectivity_check", run=run,
+                     needs={"land_use": [], "households": [], SKIMS: ["DIST"]},
+                     provides={"land_use": ["lot_min_dist"], "households": ["lot_draw"]})
+'''
+
+
+def _extensions(folder: Path, asim_core_version: bool = True) -> Path:
+    folder.mkdir(parents=True)
+    (folder / "__init__.py").write_text("from . import lot_connectivity  # noqa: F401\n", encoding="utf-8")
+    (folder / "lot_connectivity.py").write_text(ASIM1_STEP, encoding="utf-8")
+    if asim_core_version:
+        (folder / "asim_core_steps.py").write_text(ASIM_CORE_STEP, encoding="utf-8")
+    return folder
+
+
+def test_steps_are_found_in_asim_core_steps(tmp_path):
+    ext = _extensions(tmp_path / "ext")
+    steps = load_steps([ext])
+    assert list(steps) == ["lot_connectivity_check"] and steps["lot_connectivity_check"].source.endswith(
+        "asim_core_steps.py")
+    assert load_steps([_extensions(tmp_path / "ext_1x_only", asim_core_version=False)]) == {}
+
+
+def test_loading_needs_no_1x(tmp_path):
+    """asim_core_steps is loaded from its file: the extensions package itself (1.x's steps) isn't imported."""
+    ext = _extensions(tmp_path / "ext")
+    code = (f"import sys; from asim_core.extension import load_steps; s = load_steps([{str(ext)!r}]); "
+            "print(sorted(s), any(m == 'activitysim' or m.startswith('activitysim.') for m in sys.modules))")
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip() == "['lot_connectivity_check'] False"
+
+
+def test_a_package_of_steps_and_its_problems(tmp_path):
+    ext = tmp_path / "ext"
+    pkg = ext / "asim_core_steps"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("from . import lots  # noqa: F401\n", encoding="utf-8")
+    (pkg / "lots.py").write_text(ASIM_CORE_STEP, encoding="utf-8")
+    assert list(load_steps([ext])) == ["lot_connectivity_check"]
+    # the same step from two folders
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "asim_core_steps.py").write_text(ASIM_CORE_STEP, encoding="utf-8")
+    with pytest.raises(ValueError, match="defined in both"):
+        load_steps([ext, other])
+    # a module and a package of that name in one folder
+    (ext / "asim_core_steps.py").write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match="keep one"):
+        load_steps([ext])
+
+
+def test_a_step_must_build_the_component_it_names(tmp_path):
+    from asim_core.model import build_steps
+
+    ext = tmp_path / "ext"
+    ext.mkdir()
+    (ext / "asim_core_steps.py").write_text(ASIM_CORE_STEP.replace('@step("lot_connectivity_check")',
+                                                                   '@step("misnamed")'), encoding="utf-8")
+    with pytest.raises(ValueError, match="must return a Component named 'misnamed'"):
+        build_steps([MTC / "configs"], [MTC / "data"], ext=[ext], only={"misnamed"})
+
+
+def _run_cli(*args):
+    return subprocess.run([sys.executable, "-m", "asim_core", *map(str, args)], capture_output=True, text=True)
+
+
+def _compare(ours: Path, theirs: Path):
+    sys.path.insert(0, str(REPO / "asim_core" / "harness"))
+    from compare_outputs import compare_output_files
+
+    rows = compare_output_files(ours, theirs)
+    return [r for r in rows if r[1] != "exact"], len(rows)
+
+
+@pytest.mark.parametrize("processes", [1, 2], ids=["one process", "two processes, the step in the workers"])
+def test_a_regions_step_written_for_asim_core_gives_1x_files(processes, tmp_path):
+    """The region's step in asim_core (from asim_core_steps) and the same step in 1.x (from the package):
+    every output file the same. In two processes the step runs in the household workers, which load it
+    themselves."""
+    pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
+    import yaml
+
+    from asim_core.spec.legacy import load_top_settings
+
+    ext = _extensions(tmp_path / "extensions")
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    folders = ["configs_mp", "configs"] if processes > 1 else ["configs"]
+    models = list(load_top_settings([MTC / f for f in folders])["models"])
+    after = "school_location" if processes > 1 else "initialize_households"  # school_location: the workers' first
+    models.insert(models.index(after) + 1, "lot_connectivity_check")
+    (overlay / "settings.yaml").write_text(yaml.safe_dump(
+        {"inherit_settings": True, "households_sample_size": 1000, "models": models}, sort_keys=False),
+        encoding="utf-8")
+    common = ["-c", overlay, *[a for f in folders for a in ("-c", f)], "-d", "data", "-e", ext]
+    check = _run_cli("check", "-w", MTC, *common)
+    assert check.returncode == 0, check.stdout[-3000:]
+    assert "the region's own, from" in check.stdout and "0 with 1.x's code" in check.stdout, check.stdout
+    ours = _run_cli("run", "-w", MTC, *common, "-o", tmp_path / "asim_core")
+    assert ours.returncode == 0, ours.stderr[-3000:]
+    assert "bridge:" not in ours.stdout + ours.stderr  # 1.x was never started
+    theirs = subprocess.run([sys.executable, "-m", "activitysim", "run", *map(str, common), "-o",
+                             str(tmp_path / "asim1")], cwd=MTC, capture_output=True, text=True)
+    assert theirs.returncode == 0, theirs.stderr[-3000:]
+    assert "lot_min_dist" in pd.read_csv(tmp_path / "asim_core" / "final_land_use.csv", nrows=1).columns
+    assert "lot_draw" in pd.read_csv(tmp_path / "asim_core" / "final_households.csv", nrows=1).columns
+    different, n = _compare(tmp_path / "asim_core", tmp_path / "asim1")
+    assert n >= 39 and not different, different
+
+
+@pytest.mark.parametrize("correct", [True, False], ids=["a correct rewrite", "a wrong one (max for min)"])
+def test_verify_checks_a_rewritten_step_against_its_1x_version(correct, tmp_path):
+    """asim_core verify: the model run with the region's asim_core step and with its 1.x version; every
+    output file the same for a correct rewrite, the differing files named for a wrong one."""
+    pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
+    import yaml
+
+    from asim_core.spec.legacy import load_top_settings
+
+    ext = _extensions(tmp_path / "extensions")
+    if not correct:
+        step = (ext / "asim_core_steps.py").read_text(encoding="utf-8")
+        (ext / "asim_core_steps.py").write_text(step.replace(".min(axis=0)", ".max(axis=0)"), encoding="utf-8")
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    models = list(load_top_settings([MTC / "configs"])["models"])
+    models.insert(models.index("initialize_households") + 1, "lot_connectivity_check")
+    (overlay / "settings.yaml").write_text(yaml.safe_dump(
+        {"inherit_settings": True, "households_sample_size": 500, "models": models}, sort_keys=False),
+        encoding="utf-8")
+    res = _run_cli("verify", "-w", MTC, "-c", overlay, "-c", "configs", "-d", "data", "-e", ext,
+                   "-o", tmp_path / "verify")
+    assert "Steps checked (asim_core_steps against 1.x's code): lot_connectivity_check" in res.stdout, res.stderr
+    if correct:
+        assert res.returncode == 0 and "the steps give 1.x's results" in res.stdout, res.stdout
+    else:
+        assert res.returncode == 1, res.stdout
+        assert "final_land_use.csv" in res.stdout and "lot_min_dist" in res.stdout.split("final_land_use.csv")[1]
