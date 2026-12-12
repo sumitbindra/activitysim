@@ -146,8 +146,19 @@ steps need 1.x installed (the `asim1` extra, or the region's own build) and
 run at 1.x's speed. `--bridge STEP` runs a step in 1.x even where asim_core
 has it, e.g. a step a region's own build of 1.x changes.
 
-To see which steps asim_core runs and which run with 1.x's code, without
-running anything:
+**Every formula runs too.** asim_core translates a model's formulas (the
+spec files' expressions) to NumPy when the model loads. A formula it doesn't
+recognise is evaluated as 1.x evaluates it instead, with Python over pandas,
+for that formula only and at about 1.x's speed (`spec/fallback.py`). What it
+reads is still worked out when the model loads, so the startup check stays
+exact. Each run lists these formulas in `log/formula_fallbacks.csv`: the ones
+worth translating. Not this way: random draws (they follow 1.x's streams, so
+only the translator makes them), and operations across rows (a column's total,
+`groupby`) where a step evaluates its rows in batches.
+
+To see which steps asim_core runs and which run with 1.x's code, and to bind
+every step's formulas to the run's columns (problems, and formulas evaluated
+as 1.x does), without running anything:
 
 ```bash
 asim_core check -w path/to/model -c configs -d data -e extensions

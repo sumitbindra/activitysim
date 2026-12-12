@@ -136,10 +136,13 @@ def test_lognormal_one_call_at_a_time_is_numpys():
 def test_whole_column_condition_is_decided_when_the_rows_run():
     s = AssignmentSpec(name="r", assignments=[Assignment(target="_code", formula="df.code"),
                                               Assignment(target="code", formula="_code.astype('int') if all(_code!=0) else 0")])
-    b = s.bind({"code"})
+    b = s.bind({"code"}, whole_table=True)  # an annotation (SANDAG's households): every row at once
     for codes, want in [(np.array([3, "42"], dtype=object), [3, 42]), (np.array([3, 0], dtype=object), [0, 0])]:
         v = b.function({"code": codes}, None, 2)
         assert np.asarray(v["code"]).tolist() == want
+    # in batches, a column that differs between rows could give another answer than 1.x's: it stops
+    with pytest.raises(ValueError, match="some of the rows at a time"):
+        s.bind({"code"}).function({"code": np.array([3, 0], dtype=object)}, None, 2)
 
 
 def test_constant_items_and_mapping_by_a_tables_column_match_python_eval():

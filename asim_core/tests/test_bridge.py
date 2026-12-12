@@ -62,6 +62,26 @@ def test_inputs_after_a_dynamic_step_are_checked_once_it_has_run(tmp_path):
     assert list(store["households"]["twice"]) == [20, 40, 60]
 
 
+def test_a_step_whose_outputs_depend_on_its_inputs_waits_for_a_dynamic_step(tmp_path):
+    """A later step that works out what it writes from its inputs (resolve_provides after resolve_needs,
+    as write_trip_matrices) isn't asked before the dynamic step has made those inputs."""
+    from asim_core.component import MissingInputError
+
+    state = {}
+
+    def needs(available):
+        if "made" not in available.get("households", set()):
+            raise MissingInputError("households need 'made'")
+        state["writes"] = ["twice"]
+        return {"households": ["made"]}
+
+    later = Component(name="reader", resolve_needs=needs, resolve_provides=lambda available: {"households": state["writes"]},
+                      run=lambda ctx: {"households": {"twice": ctx.column("households", "made") * 2}})
+    store = _store()
+    Runner([_dynamic(["made"]), later], tmp_path, save_outputs=False).run(["ext_step", "reader"], store)
+    assert list(store["households"]["twice"]) == [20, 40, 60]
+
+
 def test_a_missing_input_after_a_dynamic_step_still_stops_the_run(tmp_path):
     runner = Runner([_dynamic(["other"]), _reader("made")], tmp_path, save_outputs=False)
     with pytest.raises(StartupCheckError, match="households..'made'"):
