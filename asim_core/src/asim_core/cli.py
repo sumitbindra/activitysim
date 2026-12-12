@@ -120,7 +120,7 @@ def _plan(args, configs, data_dirs, ext, output_dir):
         households_sample_size=households)
     not_built: dict[str, str] = {}
     components = {c.name: c for c in build_steps(configs, data_dirs, households, not_built, bridge=spec,
-                                                 models=models)}
+                                                 models=models, ext=ext)}
     return settings, models, households, spec, components, not_built
 
 
@@ -170,14 +170,18 @@ def check_model(args) -> int:
             rows.append((step, "can't run", _cross_process_message(step, blocked[step], comp.info.get("reason"))))
         elif comp.info.get("bridged"):
             rows.append((step, "1.x (bridge)", comp.info.get("reason", "")))
+        elif comp.info.get("extension"):
+            rows.append((step, "asim_core", f"the region's own, from {comp.info['extension']}"))
         else:
             rows.append((step, "asim_core", ""))
     width = max(len(s) for s, _, _ in rows)
     lines = [f"{step:<{width}}  {who:<12}  {why if len(why) <= 100 else why[:99] + '…'}" for step, who, why in rows]
     bridged = sum(w == "1.x (bridge)" for _, w, _ in rows)
     missing = sum(w == "can't run" for _, w, _ in rows)
-    lines.append(f"\n{len(rows)} steps: {len(rows) - bridged - missing} in asim_core, {bridged} with 1.x's code"
-                 + (f", {missing} can't run" if missing else ""))
+    own = sum(w == "asim_core" and why.startswith("the region's own") for _, w, why in rows)
+    lines.append(f"\n{len(rows)} steps: {len(rows) - bridged - missing} in asim_core"
+                 + (f" ({own} the region's own, from its extensions)" if own else "")
+                 + f", {bridged} with 1.x's code" + (f", {missing} can't run" if missing else ""))
     long = [(step, why) for step, _, why in rows if len(why) > 100]
     if long:
         lines.append("\nIn full:")
@@ -302,7 +306,7 @@ def run_model(args) -> int:
             for g in groups:  # 1.x's -m N: every group's processes
                 g.num_processes = args.multiprocess
         model = ModelFiles(tuple(str(c) for c in configs), tuple(str(d) for d in data_dirs), str(skims.path),
-                           (), base_seed, households, bridge=spec)
+                           (), base_seed, households, bridge=spec, ext=tuple(ext))
         store, history, timings = run_in_groups(groups, components, model, store, run_dir, skims, engine,
                                                 profiler, args.threads_per_process, save_outputs=False,
                                                 output_dir=output_dir)

@@ -41,8 +41,9 @@ of the households, as 1.x's workers do.
 
 **Costs:** a bridged step runs at 1.x's speed, plus handing the tables over
 both ways. Each process that runs a bridged step reading skims loads 1.x's
-skims itself (in a 16-process run, 16 copies: small for a model with a few
-GB of skims, large for SANDAG's 163 GB).
+skims itself (in a 16-process run, 16 copies: 3.5 GB each for a model with
+a few GB of skims, far more for SANDAG's 163 GB). Where that matters, write
+the step for asim_core, in the region's own folder (section 3).
 
 **Limits:**
 - 1.x must be installed in the same environment (the `asim1` extra, or the
@@ -62,20 +63,84 @@ the region's own code (whatever 1.x is installed), and the rest of the model
 in asim_core. Comparing a run with and without `--bridge STEP` shows whether
 the build's change matters for the region's settings.
 
-## 3. Port a step for speed (optional)
+## 3. Write a step for asim_core, in the region's own folder
 
-Port a step to asim_core when it takes a noticeable share of the run, or
-when a bridged step's memory matters. A ported step is a `Component`
-(`src/asim_core/component.py`): its name (1.x's step name, so its random
-streams are 1.x's), what it reads and writes, and a function; see "Adding a
-component" in the README, and `components/park_and_ride.py` for a
-lot choice with skims. It is done when:
+A bridged step runs at 1.x's speed and memory. To run at asim_core's, the
+region rewrites the step for asim_core and keeps it in its own `extensions`
+folder, next to the 1.x version: nothing of the region's goes into asim_core.
 
-- its results are the bridged step's, exactly (run the model with the step
-  bridged and ported, and compare the output files; `harness/compare_outputs.py`);
-- its tests use small made-up data (`harness/make_pnr_example.py` shows how),
-  never a region's files;
-- `asim_core check` lists it as asim_core's.
+```
+extensions/
+    __init__.py            1.x's steps: activitysim run, and asim_core's bridge
+    lot_choice.py
+    asim_core_steps.py     steps written for asim_core (or a folder asim_core_steps/)
+```
 
-Until it is ported, the model still runs: the bridge is the fallback, never
-a blocker.
+`asim_core run -e extensions` (the same arguments as `activitysim run`)
+finds `asim_core_steps` and runs the steps it defines in asim_core instead of
+through the bridge, in the main process and in worker processes alike. It
+loads the file by itself, without importing the extensions package, so it
+needs no 1.x and worker processes don't start 1.x for it. 1.x never imports
+it, so the folder still runs in `activitysim run` as before.
+
+A step is registered with `@step`: a function that gets the model's folders
+and returns a `Component` (`src/asim_core/component.py`), as asim_core's own
+steps do:
+
+```python
+import numpy as np
+
+from asim_core.component import SKIMS, Component
+from asim_core.extension import ExtensionModel, step
+
+
+@step("lot_connectivity_check")              # 1.x's step name: its random streams are 1.x's
+def lot_connectivity_check(model: ExtensionModel) -> Component:
+    settings = model.settings("lot_connectivity_check.yaml", mandatory=False)  # read as 1.x reads it
+
+    def run(ctx):
+        zones = ctx.ids("land_use")
+        lots = zones[:5]
+        lot_pos, zone_pos = ctx.skim_positions(lots), ctx.skim_positions(zones)
+        dist = ctx.skim("DIST", np.repeat(lot_pos, len(zones)), np.tile(zone_pos, len(lots)))
+        households = ctx.ids("households")
+        return {"land_use": {"lot_min_dist": dist.reshape(len(lots), len(zones)).min(axis=0)},
+                "households": {"lot_draw": ctx.random.uniform("households", households).ravel()}}
+
+    return Component(name="lot_connectivity_check", run=run,
+                     needs={"land_use": [], "households": [], SKIMS: ["DIST"]},
+                     provides={"land_use": ["lot_min_dist"], "households": ["lot_draw"]})
+```
+
+Written this way, the step gets what asim_core's own steps get:
+
+- **the run's skims**, one copy shared by every process (`ctx.skim`), not
+  a copy of 1.x's per process;
+- **the run's columns** as they are, without handing whole tables to 1.x and
+  back;
+- **1.x's random numbers**: `ctx.random` draws each row's numbers from the
+  stream 1.x uses for that step and table, so the results can be 1.x's
+  exactly;
+- **the checks before the run**: what it reads and writes is declared, so a
+  missing column stops the run at the start, not halfway;
+- **profiling**: its time and memory are reported like every other step's.
+
+For a choice model, asim_core's builders and spec readers do most of the
+work (`simple_choice_component`, `asim_core.spec`; see "Adding a component"
+in the README), and its own steps are examples: `components/park_and_ride.py`
+is a lot choice with skims. `ExtensionModel` gives the configs and data
+folders, `settings(file)` and `find(file)`.
+
+**Which runs where:** a step in `asim_core_steps` runs instead of the
+bridge; one named like an asim_core step replaces asim_core's (the region's
+own version of a core step); `--bridge STEP` still sends it to 1.x, which is
+how to compare the two. `asim_core check` lists it as asim_core's, "the
+region's own".
+
+**Done when** its results are the 1.x version's: run the model once as is
+and once with `--bridge STEP`, and compare the output files
+(`harness/compare_outputs.py`). The region's tests for it stay in the
+region's repository.
+
+Until a step is rewritten, the model still runs: the bridge is the fallback,
+never a blocker.
