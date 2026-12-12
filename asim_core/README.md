@@ -170,7 +170,9 @@ To check a run against 1.x's on the same inputs (sharrow off), file by file:
 python asim_core/harness/compare_outputs.py path/to/asim_core/output path/to/1x/output
 ```
 
-How a region's own steps fit in, and when to port one:
+How a region's own steps fit in: run as they are through the bridge, or
+rewritten for asim_core in the region's own `extensions` folder
+(`asim_core_steps.py`), where they run at asim_core's speed and memory:
 [docs/extensions.md](docs/extensions.md).
 
 ## Rules

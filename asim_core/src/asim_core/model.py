@@ -105,12 +105,18 @@ def step_name(make) -> str:
 def build_steps(configs: Sequence[str | Path], data_dirs: Sequence[str | Path],
                 households_sample_size: int | None = None,
                 not_built: dict[str, str] | None = None, only: Collection[str] | None = None,
-                bridge=None, models: Sequence[str] | None = None) -> list[Component]:
+                bridge=None, models: Sequence[str] | None = None,
+                ext: Sequence[str | Path] = ()) -> list[Component]:
     """
     The steps asim_core can run for these configs (``only``: just these
     steps, e.g. a worker process's). A step whose configs use something
     asim_core doesn't support yet is left out, with the reason in
     ``not_built`` (factory name -> first line of the error).
+
+    ``ext``: the region's extensions folders (1.x's ``-e``; default: the
+    bridge's). Steps their ``asim_core_steps`` define (``extension.py``) run
+    in asim_core, in place of the bridge and of asim_core's own step of that
+    name.
 
     With ``bridge`` (a ``bridge.BridgeSpec``), every step of ``models`` (or of
     ``only``) asim_core doesn't build, and every step the spec names, is a
@@ -118,15 +124,19 @@ def build_steps(configs: Sequence[str | Path], data_dirs: Sequence[str | Path],
     region's own steps, 1.x steps asim_core doesn't have, and options it
     doesn't support yet.
     """
+    from .extension import ExtensionModel, load_steps
+
     configs = [Path(c) for c in configs]
     data_dirs = [Path(d) for d in data_dirs]
     not_built = {} if not_built is None else not_built
     forced = set(bridge.steps) if bridge is not None else set()
+    ext = tuple(ext) or (tuple(bridge.ext) if bridge is not None else ())
+    region_steps = load_steps(ext) if ext else {}
     out = []
     for make in STEPS:
         if only is not None and step_name(make) not in only:
             continue
-        if step_name(make) in forced:
+        if step_name(make) in forced or step_name(make) in region_steps:
             continue
         try:
             if make is initialize_households or make in SHADOW_PRICED:
@@ -137,6 +147,19 @@ def build_steps(configs: Sequence[str | Path], data_dirs: Sequence[str | Path],
                 out.append(make(configs))
         except (NotImplementedError, FormulaError, ValueError, FileNotFoundError) as err:
             not_built[make.__name__] = str(err)  # the whole message (e.g. every problem found)
+    model = ExtensionModel(tuple(configs), tuple(data_dirs), households_sample_size)
+    for name, s in region_steps.items():
+        if (only is not None and name not in only) or name in forced:
+            continue
+        try:
+            comp = s.factory(model)
+        except (NotImplementedError, FormulaError, ValueError, FileNotFoundError) as err:
+            not_built[name] = f"the region's asim_core step ({s.source}): {err}"
+            continue
+        if not isinstance(comp, Component) or comp.name != name:
+            raise ValueError(f"{s.source}: the step registered as '{name}' must return a Component named '{name}'")
+        comp.info.update(extension=s.source)
+        out.append(comp)
     if bridge is not None:
         from .bridge import bridged_step
 
@@ -148,6 +171,8 @@ def build_steps(configs: Sequence[str | Path], data_dirs: Sequence[str | Path],
                 continue
             if name in forced:
                 reason = "named to run in 1.x"
+            elif name in region_steps:
+                reason = "its asim_core version can't be built: " + " ".join(not_built.get(name, "").split())
             elif name in factories:
                 reason = "asim_core can't build it: " + " ".join(not_built.get(factories[name], "").split())
             else:
