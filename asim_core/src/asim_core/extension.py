@@ -147,3 +147,63 @@ def _load(path: Path) -> dict[str, ExtensionStep]:
     source = str(path.parent if package else path)
     _loaded[key] = {name: ExtensionStep(name, f, source) for name, f in found.items()}
     return _loaded[key]
+
+
+# --- checking a region's steps against their 1.x versions ------------------------------------------
+
+
+@dataclass
+class Verification:
+    """``verify_steps``'s result: the steps checked, and each output file's comparison (file, status, note)."""
+
+    steps: list[str]
+    files: list[tuple[str, str, str]] = field(default_factory=list)
+    runs: dict[str, Path] = field(default_factory=dict)
+
+    @property
+    def same(self) -> bool:
+        return bool(self.files) and all(status == "exact" for _, status, _ in self.files)
+
+    def report(self) -> str:
+        width = max((len(name) for name, _, _ in self.files), default=0)
+        lines = [f"Steps checked (asim_core_steps against 1.x's code): {', '.join(self.steps)}", ""]
+        lines += [f"{name:<{width}}  {status:<9}  {note}" for name, status, note in self.files]
+        exact = sum(status == "exact" for _, status, _ in self.files)
+        lines.append(f"\n{exact} of {len(self.files)} files the same"
+                     + (": the steps give 1.x's results" if self.same else ""))
+        return "\n".join(lines)
+
+
+def verify_steps(model_args: Sequence[str], out: str | Path, steps: Sequence[str] | None = None,
+                 ext: Sequence[str | Path] = (), models: Sequence[str] | None = None) -> Verification:
+    """
+    Run the model twice with ``asim_core run`` (``model_args``: its arguments, as for ``activitysim run``,
+    without ``-o``): once with the region's steps from ``asim_core_steps``, once with those steps run by
+    1.x's code (``--bridge``), and compare every output file. ``steps``: the steps to check (default:
+    every step ``asim_core_steps`` defines that the ``models`` list runs). Each run writes to its own
+    folder under ``out``. Needs ActivitySim 1.x (the reference).
+    """
+    import subprocess
+
+    from .output_compare import compare_output_files
+
+    defined = load_steps(ext)
+    if steps is None:
+        steps = [s for s in (models if models is not None else defined) if s in defined]
+    if not steps:
+        raise ValueError(f"no steps to check: no {MODULE_NAME} in the extensions folders, or none of its "
+                         "steps in the models list")
+    unknown = [s for s in steps if s not in defined]
+    if unknown:
+        raise ValueError(f"not defined in {MODULE_NAME}: {unknown}")
+    out = Path(out)
+    result = Verification(list(steps))
+    for label, extra in (("asim_core_steps", []), ("with_1x_code", [a for s in steps for a in ("--bridge", s)])):
+        folder = out / label
+        cmd = [sys.executable, "-m", "asim_core", "run", *map(str, model_args), *extra, "-o", str(folder)]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"the run {label} stopped (exit {res.returncode}):\n{res.stderr[-4000:]}")
+        result.runs[label] = folder
+    result.files = compare_output_files(result.runs["asim_core_steps"], result.runs["with_1x_code"])
+    return result

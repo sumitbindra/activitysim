@@ -4,6 +4,7 @@ ActivitySim 1.x's ``activitysim run``.
 
     asim_core run -w <model folder> -c configs -d data -o output [-e extensions] [-m [N]]
     asim_core check -w <model folder> -c configs -d data [-e extensions]
+    asim_core verify -w <model folder> -c configs -d data -e extensions [-o folder] [--steps STEP ...]
 
 ``run`` reads the model's settings (the ``models`` list, ``multiprocess`` and
 its ``multiprocess_steps``, ``households_sample_size``, ``rng_base_seed``)
@@ -15,6 +16,10 @@ own code through the bridge (``bridge.py``), which needs 1.x installed.
 
 ``check`` says, for each step, which of the two will run it, without running
 anything.
+
+``verify`` checks a region's steps written for asim_core (its extensions
+folder's ``asim_core_steps``, ``extension.py``) against the same steps run
+by 1.x's code: it runs the model both ways and compares every output file.
 
 1.x's options that only tune 1.x itself (``--chunk_size``,
 ``--chunk_training_mode``, ``--persist-sharrow-cache``) are accepted and
@@ -74,13 +79,51 @@ def main(argv=None) -> int:
     check = sub.add_parser("check", help="say which steps asim_core runs and which run with 1.x's code")
     _add_model_args(check)
     check.add_argument("--out", metavar="FILE", help="also write the report to this file (UTF-8)")
+    verify = sub.add_parser("verify", help="check a region's steps written for asim_core against 1.x's code")
+    _add_model_args(verify)
+    verify.add_argument("-o", "--output", metavar="PATH", default="output/verify",
+                        help="where the two runs write (default: output/verify)")
+    verify.add_argument("--steps", nargs="+", metavar="STEP",
+                        help="the steps to check (default: every step asim_core_steps defines that the model runs)")
     args = parser.parse_args(argv)
     if args.command == "run":
         if not args.fast:  # one thread, as 1.x's command line (before NumPy loads)
             for v in THREAD_VARIABLES:
                 os.environ.setdefault(v, "1")
         return run_model(args)
+    if args.command == "verify":
+        return verify_model(args)
     return check_model(args)
+
+
+def verify_model(args) -> int:
+    """``asim_core verify``: the region's asim_core steps against the same steps run by 1.x's code."""
+    from .extension import verify_steps
+    from .spec.legacy import load_top_settings
+
+    working, configs, _, ext = _model_paths(args)
+    model_args = ["-w", str(working)]
+    for c in args.config or ["configs"]:
+        model_args += ["-c", c]
+    for d in args.data or ["data"]:
+        model_args += ["-d", d]
+    for e in args.ext or []:
+        model_args += ["-e", e]
+    if args.multiprocess is not False:
+        model_args += ["-m"] + ([str(args.multiprocess)] if args.multiprocess not in (None, -1) else [])
+    if args.households_sample_size is not None:
+        model_args += ["--households_sample_size", str(args.households_sample_size)]
+    for s in args.bridge:
+        model_args += ["--bridge", s]
+    output = Path(args.output) if Path(args.output).is_absolute() else working / args.output
+    models = list(load_top_settings(configs).get("models") or [])
+    try:
+        result = verify_steps(model_args, output, steps=args.steps, ext=ext, models=models)
+    except (ValueError, RuntimeError) as err:
+        print(f"asim_core verify: {err}", file=sys.stderr)
+        return 2
+    print(result.report())
+    return 0 if result.same else 1
 
 
 def _model_paths(args):

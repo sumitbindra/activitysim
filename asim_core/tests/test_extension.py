@@ -167,3 +167,33 @@ def test_a_regions_step_written_for_asim_core_gives_1x_files(processes, tmp_path
     assert "lot_draw" in pd.read_csv(tmp_path / "asim_core" / "final_households.csv", nrows=1).columns
     different, n = _compare(tmp_path / "asim_core", tmp_path / "asim1")
     assert n >= 39 and not different, different
+
+
+@pytest.mark.parametrize("correct", [True, False], ids=["a correct rewrite", "a wrong one (max for min)"])
+def test_verify_checks_a_rewritten_step_against_its_1x_version(correct, tmp_path):
+    """asim_core verify: the model run with the region's asim_core step and with its 1.x version; every
+    output file the same for a correct rewrite, the differing files named for a wrong one."""
+    pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
+    import yaml
+
+    from asim_core.spec.legacy import load_top_settings
+
+    ext = _extensions(tmp_path / "extensions")
+    if not correct:
+        step = (ext / "asim_core_steps.py").read_text(encoding="utf-8")
+        (ext / "asim_core_steps.py").write_text(step.replace(".min(axis=0)", ".max(axis=0)"), encoding="utf-8")
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    models = list(load_top_settings([MTC / "configs"])["models"])
+    models.insert(models.index("initialize_households") + 1, "lot_connectivity_check")
+    (overlay / "settings.yaml").write_text(yaml.safe_dump(
+        {"inherit_settings": True, "households_sample_size": 500, "models": models}, sort_keys=False),
+        encoding="utf-8")
+    res = _run_cli("verify", "-w", MTC, "-c", overlay, "-c", "configs", "-d", "data", "-e", ext,
+                   "-o", tmp_path / "verify")
+    assert "Steps checked (asim_core_steps against 1.x's code): lot_connectivity_check" in res.stdout, res.stderr
+    if correct:
+        assert res.returncode == 0 and "the steps give 1.x's results" in res.stdout, res.stdout
+    else:
+        assert res.returncode == 1, res.stdout
+        assert "final_land_use.csv" in res.stdout and "lot_min_dist" in res.stdout.split("final_land_use.csv")[1]
