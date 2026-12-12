@@ -451,7 +451,9 @@ def data_dictionary(ctx: StepContext, tables: Sequence[str]):
 def track_skim_usage(configs_dirs: Sequence[str | Path] = ()) -> Component:
     """
     1.x's track_skim_usage: skim_usage.txt lists the skims the run looked up,
-    then the skim file's names it didn't. As 1.x's skim_dict records them: a
+    then the skim file's names it didn't. In a multiprocess run, 1.x runs
+    each group in a new process, so the skims looked up are those of this
+    step's group only. As 1.x's skim_dict records them: a
     lookup by each row's period gives the skim's name (SOV_TIME), one
     period's skim named in full gives ('SOV_TIME', 'MD'), whose name SOV_TIME
     is then listed as not looked up unless another lookup used it. 1.x writes
@@ -459,7 +461,9 @@ def track_skim_usage(configs_dirs: Sequence[str | Path] = ()) -> Component:
     """
 
     def run(ctx: StepContext):
-        used = {_skim_key_text(s) for record in ctx.history for s in record.skims}
+        history = list(ctx.history)
+        start = max((i + 1 for i, r in enumerate(history) if r.group_end), default=0)  # this process's steps
+        used = {_skim_key_text(s) for record in history[start:] for s in record.skims}
         names = {n.rsplit("__", 1)[0] if "__" in n else n for n in ctx.skim_names()}  # 1.x's base keys
         with open(ctx.output_path("skim_usage.txt"), "w") as f:  # as 1.x (system encoding and line endings)
             print("\n### skim_dict usage", file=f)
