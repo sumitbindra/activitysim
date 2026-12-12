@@ -174,6 +174,13 @@ How a region's own steps fit in, and when to port one:
   anything else is an error.
 * **Every step is profiled** (runtime and peak memory) and can be compared
   with 1.x.
+* **Region-neutral.** asim_core changes only to do what 1.x does: a 1.x
+  setting, formula feature or behaviour it doesn't support yet, or a bug.
+  Each is named in 1.x's terms and tested on 1.x's examples or made-up
+  data, never on a region's files. A region's own steps and logic stay in
+  its `extensions` folder, run with 1.x's code through the bridge
+  ([docs/extensions.md](docs/extensions.md)); no region's names, columns or
+  special cases go into asim_core.
 
 ## Layout
 
