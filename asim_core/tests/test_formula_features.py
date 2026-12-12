@@ -193,6 +193,14 @@ def test_a_model_using_them_gives_1x_files(tmp_path):
         'else sov_available"',
         ',distance,"_MY_OD[\'DIST\'] if _DF_IS_TOUR else distance"'])
 
+    # an annotation after trip mode choice using network_los, which 1.x gives every formula
+    tmc = yaml.safe_load((src / "trip_mode_choice.yaml").read_text(encoding="utf-8"))
+    tmc["annotate_trips"] = {"SPEC": "trip_mode_choice_annotate_trips_after", "DF": "df", "TABLES": ["land_use"]}
+    (overlay / "trip_mode_choice.yaml").write_text(yaml.safe_dump(tmc, sort_keys=False), encoding="utf-8")
+    (overlay / "trip_mode_choice_annotate_trips_after.csv").write_text(
+        "Description,Target,Expression\n,time_period,network_los.skim_time_period_label(df.depart)\n",
+        encoding="utf-8")
+
     common = ["-c", str(overlay), "-c", "configs", "-d", "data"]
     check = subprocess.run([sys.executable, "-m", "asim_core", "check", "-w", str(mtc), *common],
                            capture_output=True, text=True)
@@ -209,6 +217,7 @@ def test_a_model_using_them_gives_1x_files(tmp_path):
     assert "cbdAcc" in acc.columns
     assert np.isneginf(acc.near_penalty).any() and acc.near_penalty.isna().any() and acc.near_small.notna().all()
     assert pd.read_csv(tmp_path / "asim_core" / "final_households.csv").income_mid.nunique() == 3
+    assert set(pd.read_csv(tmp_path / "asim_core" / "final_trips.csv").time_period) <= {"EA", "AM", "MD", "PM", "EV"}
     sys.path.insert(0, str(repo / "asim_core" / "harness"))
     from compare_outputs import compare_output_files
 

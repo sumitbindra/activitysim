@@ -349,10 +349,20 @@ def load_assignment_spec(
             formula=formula.strip(),
             description="" if pd.isna(description) else str(description).strip(),
         ))
+    constants = dict(constants or {})
+    if "network_los" not in constants and any("network_los" in a.formula for a in assignments):
+        # 1.x gives every formula network_los (expressions.compute_columns): here its skim time periods,
+        # for network_los.skim_time_period_label(...)
+        from ..skims import time_periods_from_settings
+
+        try:
+            constants["network_los"] = time_periods_from_settings(configs_dirs)
+        except (FileNotFoundError, ValueError):
+            pass  # no skim time periods: the formula says so when it's bound
     return AssignmentSpec(
         name=name or Path(spec_file).stem,
         assignments=assignments,
-        constants=constants or {},
+        constants=constants,
         skim_accessors=list(skim_accessors),
         tables=list(tables),
         coefficients=list(coefficients),

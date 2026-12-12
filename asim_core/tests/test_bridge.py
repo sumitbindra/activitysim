@@ -251,3 +251,20 @@ def test_steps_1x_syncs_across_processes_are_not_bridged_in_worker_processes(tmp
     res = _run_cli("check", "-w", MTC, "-c", one, *model[2:])
     assert res.returncode == 0, res.stdout
     assert "1.x (bridge)" in res.stdout
+
+
+def test_every_steps_formula_problems_are_reported_together(tmp_path):
+    """Steps whose formulas or settings can't be taken (ValueError, NotImplementedError) are all listed at
+    startup, not one per run."""
+
+    def failing(name, err):
+        def needs(available):
+            raise err
+        return Component(name=name, resolve_needs=needs, run=lambda ctx: {})
+
+    runner = Runner([failing("first", ValueError("a formula it can't take")),
+                     failing("second", NotImplementedError("a setting not supported yet"))], tmp_path,
+                    save_outputs=False)
+    with pytest.raises(StartupCheckError) as err:
+        runner.run(["first", "second"], _store())
+    assert "first: ValueError: a formula" in str(err.value) and "second: NotImplementedError" in str(err.value)
