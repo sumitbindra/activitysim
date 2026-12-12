@@ -260,13 +260,6 @@ def workplace_location(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
                                      households_sample_size)
 
 
-def external_workplace_location(configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | Path] = (),
-                                settings_file: str = "external_workplace_location.yaml",
-                                max_rows: int = 1_000_000, households_sample_size: int | None = None) -> Component:
-    """SANDAG's external_workplace_location: 1.x's location choice (iterate_location_choice) with
-    the external workers as choosers and the external zones' sizes."""
-    return location_choice_component(configs_dirs, "external_workplace_location", settings_file, max_rows,
-                                     data_dirs, households_sample_size)
 
 
 def location_choice_component(configs_dirs: Sequence[str | Path], step: str, settings_file: str,

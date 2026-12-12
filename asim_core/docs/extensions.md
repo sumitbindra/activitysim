@@ -127,9 +127,22 @@ Written this way, the step gets what asim_core's own steps get:
 
 For a choice model, asim_core's builders and spec readers do most of the
 work (`simple_choice_component`, `asim_core.spec`; see "Adding a component"
-in the README), and its own steps are examples: `components/park_and_ride.py`
-is a lot choice with skims. `ExtensionModel` gives the configs and data
-folders, `settings(file)` and `find(file)`.
+in the README), and asim_core's own steps can do it outright: SANDAG's
+external destination steps are asim_core's tour destination choice with
+SANDAG's settings files. `ExtensionModel` gives the configs and data folders,
+`settings(file)` and `find(file)`.
+
+A step that reshapes a whole table (adds rows, renumbers IDs) can keep the
+region's pandas code as it is: read the table with `ctx.table_frame(t)`,
+return `Table.from_pandas(t, df)`, and name the table in `replaces`, so the
+columns it leaves out are gone for later steps. Run once per model run, such
+code costs little; what makes the bridge slow (1.x's start-up, every table
+handed over and back, 1.x's own skims) is gone either way.
+
+**Worked examples:** [`example_extensions/`](../example_extensions) has the
+example models' own steps written this way: SEMCOG's four (university zones
+and parking, parking trips) and SANDAG's nine (AV and transponder ownership,
+operating costs, external travel).
 
 **Which runs where:** a step in `asim_core_steps` runs instead of the
 bridge; one named like an asim_core step replaces asim_core's (the region's
@@ -137,10 +150,32 @@ own version of a core step); `--bridge STEP` still sends it to 1.x, which is
 how to compare the two. `asim_core check` lists it as asim_core's, "the
 region's own".
 
-**Done when** its results are the 1.x version's: run the model once as is
-and once with `--bridge STEP`, and compare the output files
-(`harness/compare_outputs.py`). The region's tests for it stay in the
-region's repository.
+**Check it with `asim_core verify`**, built in: the same arguments as `run`;
+it runs the model with the region's steps from `asim_core_steps`, again with
+those steps run by 1.x's code, and compares every output file, naming the
+table and columns that differ:
+
+```bash
+asim_core verify -w path/to/model -c configs -d data -e extensions --households_sample_size 2000
+```
+
+From the region's own tests, `asim_core.extension.verify_steps(...)` does
+the same and returns the comparison (`tests/test_example_extensions.py` does
+this for the examples).
+
+**The standard**, for each rewritten step:
+
+- registered with `@step` under 1.x's step name (its random numbers are
+  1.x's), in the region's `extensions/asim_core_steps`;
+- settings read from the model's configs (`model.settings`), not hard-coded;
+- what it reads and writes declared (`needs`/`provides`, or
+  `resolve_needs`/`resolve_provides` when it depends on earlier steps;
+  `replaces` for tables returned whole);
+- random numbers from `ctx.random` (one draw per row of the table it chooses
+  for, as 1.x's `make_choices`), skims from `ctx.skim`;
+- `asim_core check` lists it as "the region's own";
+- `asim_core verify` gives every output file the same as the 1.x version;
+- the region's own test runs `verify_steps` on a sample of households.
 
 Until a step is rewritten, the model still runs: the bridge is the fallback,
 never a blocker.

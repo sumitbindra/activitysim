@@ -1,5 +1,5 @@
 """
-External identification: whether a worker's workplace, or a tour, is
+SANDAG's external identification, written for asim_core: whether a worker's workplace, or a tour, is
 outside the region (SANDAG's ``extensions/external_identification.py``:
 ``external_worker_identification``, ``external_non_mandatory_identification``,
 ``external_joint_tour_identification``).
@@ -25,22 +25,16 @@ from pathlib import Path
 
 import numpy as np
 
-from ..component import SKIMS, Component, MissingInputError, StepContext
-from ..spec.legacy import load_choice_model, load_global_constants, load_top_settings, read_settings
-from .annotate import load_preprocessor
-from .runtime import plain
-from .simple_choice import PERSONS_MERGED, ChoiceOutput, ChooserView, Choosers, Computed, simple_choice_component
+from asim_core.component import SKIMS, Component, MissingInputError, StepContext
+from asim_core.spec.legacy import load_choice_model, load_global_constants, load_top_settings, read_settings
+from asim_core.components.annotate import load_preprocessor
+from asim_core.components.runtime import plain
+from asim_core.components.simple_choice import (PERSONS_MERGED, TOURS_MERGED, ChoiceOutput, ChooserView, Choosers,
+                                                 Computed, simple_choice_component)
+from asim_core.extension import ExtensionModel, step
 
 ORIGIN = "home_zone_id"  # SANDAG's determine_closest_external_station: origin_col
 CLOSEST, DISTANCE = "closest_external_zone", "dist_to_external_zone"
-# 1.x's tours_merged: the tours with their persons_merged
-TOURS_MERGED = ChooserView("tours", [
-    ("persons", "person_id"),
-    ("households", "household_id"),
-    ("land_use", "home_zone_id"),
-    ("accessibility", "home_zone_id"),
-    ("disaggregate_accessibility", "person_id"),
-])
 
 
 def closest_external_station(ctx: StepContext, origins) -> dict:
@@ -163,3 +157,18 @@ def external_joint_tour_identification(
         settings_file: str = "external_joint_tour_identification.yaml") -> Component:
     return _tour_identification(configs_dirs, settings_file, "external_joint_tour_identification", "joint")
 
+
+
+@step("external_worker_identification")
+def _external_worker_identification(model: ExtensionModel) -> Component:
+    return external_worker_identification(model.configs)
+
+
+@step("external_non_mandatory_identification")
+def _external_non_mandatory_identification(model: ExtensionModel) -> Component:
+    return external_non_mandatory_identification(model.configs)
+
+
+@step("external_joint_tour_identification")
+def _external_joint_tour_identification(model: ExtensionModel) -> Component:
+    return external_joint_tour_identification(model.configs)

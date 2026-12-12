@@ -125,25 +125,8 @@ def joint_tour_destination(
     return tour_destination_component(configs_dirs, settings_file, "joint_tour_destination", "joint", max_rows)
 
 
-def external_non_mandatory_destination(
-    configs_dirs: Sequence[str | Path],
-    settings_file: str = "external_non_mandatory_destination.yaml",
-    max_rows: int = 1_000_000,
-) -> Component:
-    """SANDAG's external_non_mandatory_destination: the external non-mandatory tours' destinations
-    chosen again with the external model (run_tour_destination on those tours)."""
-    return tour_destination_component(configs_dirs, settings_file, "external_non_mandatory_destination",
-                                      "non_mandatory", max_rows, filter_col="is_external_tour")
 
 
-def external_joint_tour_destination(
-    configs_dirs: Sequence[str | Path],
-    settings_file: str = "external_joint_tour_destination.yaml",
-    max_rows: int = 1_000_000,
-) -> Component:
-    """SANDAG's external_joint_tour_destination: the same for the external joint tours."""
-    return tour_destination_component(configs_dirs, settings_file, "external_joint_tour_destination", "joint",
-                                      max_rows, filter_col="is_external_tour")
 
 
 def atwork_subtour_destination(

@@ -188,7 +188,10 @@ directly (`StepContext.taz_skim`), as 1.x's presampling does.
     seeded samples: a MAZ in every TAZ by population, then TAZs and a MAZ
     in each); it is checked against 1.x's own `zone_sampler`;
   - `av_ownership` (run towards a target share of households, as 1.x does),
-    `transponder_ownership`, `adjust_auto_operating_cost`;
+    `transponder_ownership`, `adjust_auto_operating_cost` (SANDAG's own
+    steps: since moved out of asim_core into SANDAG's `asim_core_steps`,
+    `example_extensions/sandag_abm3`, as a region's own steps belong in its
+    own folder; the same for the external travel steps below);
   - `vehicle_type_choice` (the vehicles table, about 900 body, age and fuel
     alternatives) and `vehicle_allocation` (a vehicle per tour and
     occupancy);

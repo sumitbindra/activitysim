@@ -53,3 +53,23 @@ def test_semcog_steps_written_for_asim_core(tmp_path):
     rows = compare_output_files(tmp_path / "verify" / "asim_core_steps", tmp_path / "asim1")
     different = [r for r in rows if r[1] != "exact"]
     assert len(rows) >= 16 and not different, different
+
+
+SANDAG = Path("/home/user/sandag/sandag-abm3-example")  # github.com/ActivitySim/sandag-abm3-example
+
+
+@pytest.mark.skipif(not (SANDAG / "extensions").exists(), reason="needs SANDAG's ABM3 example")
+def test_sandag_steps_written_for_asim_core(tmp_path):
+    """SANDAG's nine steps (AV and transponder ownership, operating costs, external travel): the same output
+    files as the same steps run by SANDAG's 1.x code (shadow pricing off, as 1.x's saved runs)."""
+    pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
+    ext = extensions_with_asim_core_steps(SANDAG, PORTS / "sandag_abm3", tmp_path / "extensions")
+    overlay = _overlay(tmp_path, 500)
+    (overlay / "settings.yaml").write_text("inherit_settings: True\nhouseholds_sample_size: 500\n"
+                                           "use_shadow_pricing: False\n", encoding="utf-8")
+    res = subprocess.run([sys.executable, "-m", "asim_core", "verify", "-w", str(SANDAG), "-c", str(overlay),
+                          "-c", "configs/common", "-c", "configs/resident", "-d", "data", "-e", str(ext),
+                          "-o", str(tmp_path / "verify")], capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout[-4000:] + res.stderr[-4000:]
+    assert all(s in res.stdout.splitlines()[0] for s in ("av_ownership", "external_workplace_location",
+                                                          "external_joint_tour_destination"))

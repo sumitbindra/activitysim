@@ -85,6 +85,20 @@ def asim1_sample_size(asim1_run) -> int | None:
     return int(found.group(1)) if found else None
 
 
+# the example models' own steps written for asim_core (asim_core/example_extensions), by the example's folder name
+EXAMPLE_EXTENSIONS = {"sandag-abm3-example": "sandag_abm3", "production_semcog": "production_semcog"}
+
+
+def example_extensions(configs) -> list[Path]:
+    """The folder with the example's own steps written for asim_core (its asim_core_steps), if it has one:
+    passed to build_steps as the example's extensions."""
+    for c in configs:
+        for part in Path(c).resolve().parts:
+            if part in EXAMPLE_EXTENSIONS:
+                return [REPO / "asim_core" / "example_extensions" / EXAMPLE_EXTENSIONS[part]]
+    return []
+
+
 def build_components(configs, asim1_run=None, data_dirs=None):
     """
     The ported components for this example's configs. A component whose
@@ -97,7 +111,7 @@ def build_components(configs, asim1_run=None, data_dirs=None):
     """
     data_dirs = data_dirs or [Path(configs[0]).parent / d for d in DATA_DIRS]
     missing: dict[str, str] = {}
-    out = build_steps(configs, data_dirs, asim1_sample_size(asim1_run), missing)
+    out = build_steps(configs, data_dirs, asim1_sample_size(asim1_run), missing, ext=example_extensions(configs))
     for name, why in missing.items():
         lines = why.splitlines() or [""]
         NOT_BUILT[name] = lines[0][:300]

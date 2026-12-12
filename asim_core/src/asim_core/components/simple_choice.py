@@ -136,6 +136,15 @@ PERSONS_MERGED = ChooserView("persons", [
     ("disaggregate_accessibility", INDEX),
 ])
 
+# 1.x's tours_merged: the tours with their persons_merged
+TOURS_MERGED = ChooserView("tours", [
+    ("persons", "person_id"),
+    ("households", "household_id"),
+    ("land_use", "home_zone_id"),
+    ("accessibility", "home_zone_id"),
+    ("disaggregate_accessibility", "person_id"),
+])
+
 # 1.x's merged tables, as formulas name them in a preprocessor's or annotation's TABLES
 MERGED_TABLES = {"persons_merged": PERSONS_MERGED}
 
