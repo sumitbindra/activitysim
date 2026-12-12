@@ -307,7 +307,12 @@ def run_model(args) -> int:
                                                 profiler, args.threads_per_process, save_outputs=False,
                                                 output_dir=output_dir)
     else:
+        # 1.x's trace_od: [origin, destination] traces that pair in compute_accessibility; asim_core writes the
+        # origin's every destination, with each formula's value (asim_core/trace/compute_accessibility.*)
+        trace_od = settings.get("trace_od")
+        trace_ids = {"accessibility": [int(trace_od[0])]} if trace_od else None
         runner = Runner([components[s] for s in models], run_dir, base_seed=base_seed, save_outputs=False,
+                        trace_ids=trace_ids,
                         engine=engine, skims=skims, output_dir=output_dir)
         runner.run(models, store, profiler, start_note="every step from the input files")
         timings = None

@@ -268,3 +268,15 @@ def test_every_steps_formula_problems_are_reported_together(tmp_path):
     with pytest.raises(StartupCheckError) as err:
         runner.run(["first", "second"], _store())
     assert "first: ValueError: a formula" in str(err.value) and "second: NotImplementedError" in str(err.value)
+
+
+def test_run_traces_the_origin_of_trace_od(tmp_path):
+    """1.x's trace_od setting: asim_core run writes compute_accessibility's values for that origin, every
+    destination, each formula's value."""
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    (overlay / "settings.yaml").write_text("inherit_settings: True\ntrace_od: [5, 11]\n", encoding="utf-8")
+    res = _run_cli("run", "-w", MTC, "-c", overlay, "-c", "configs", "-d", "data", "-o", tmp_path / "out")
+    assert res.returncode == 0, res.stderr[-3000:]
+    trace = pd.read_csv(tmp_path / "out" / "asim_core" / "trace" / "compute_accessibility.origin_5.csv")
+    assert set(trace.origin) == {5} and 11 in set(trace.destination) and "_auPkTime" in trace.columns
