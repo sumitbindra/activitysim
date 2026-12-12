@@ -335,6 +335,10 @@ def run_model(args) -> int:
     skims = prepare_skims_from_settings(configs, data_dirs, output_dir)
     logger.info("run: skims ready in %.1f s", time.perf_counter() - t0)
     base_seed = int(settings.get("rng_base_seed") or 0)
+    # 1.x's skip_failed_choices (on by default): households whose choices fail are set aside (skipped.py)
+    skip_settings = {"skip_failed_choices": bool(settings.get("skip_failed_choices", True)),
+                     "fraction_of_failed_choices_allowed": float(settings.get("fraction_of_failed_choices_allowed",
+                                                                              0.001))}
     engine = Engine()
     profiler = Profiler(split_memory=True)
     run_dir = output_dir / "asim_core"
@@ -349,7 +353,7 @@ def run_model(args) -> int:
             for g in groups:  # 1.x's -m N: every group's processes
                 g.num_processes = args.multiprocess
         model = ModelFiles(tuple(str(c) for c in configs), tuple(str(d) for d in data_dirs), str(skims.path),
-                           (), base_seed, households, bridge=spec, ext=tuple(ext))
+                           (), base_seed, households, bridge=spec, ext=tuple(ext), **skip_settings)
         store, history, timings = run_in_groups(groups, components, model, store, run_dir, skims, engine,
                                                 profiler, args.threads_per_process, save_outputs=False,
                                                 output_dir=output_dir)
@@ -360,8 +364,10 @@ def run_model(args) -> int:
         trace_ids = {"accessibility": [int(trace_od[0])]} if trace_od else None
         runner = Runner([components[s] for s in models], run_dir, base_seed=base_seed, save_outputs=False,
                         trace_ids=trace_ids,
-                        engine=engine, skims=skims, output_dir=output_dir)
+                        engine=engine, skims=skims, output_dir=output_dir, **skip_settings)
         runner.run(models, store, profiler, start_note="every step from the input files")
+        if runner.skipped.ids:  # as 1.x's run summary
+            logger.warning("run: %s", runner.skipped.summary())
         timings = None
     _write_timing_log(output_dir, profiler, timings)
     _write_fallbacks(output_dir)

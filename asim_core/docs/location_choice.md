@@ -254,8 +254,9 @@ are closed for the military segment until 61 households (1.22%) have no
 open zone to sample; 1.x skips them, then stops because more than its
 allowed 0.10% were skipped. That comes from SANDAG's settings on a
 sample (every work segment shares one employment target, and military
-jobs are in few zones), not from asim_core, which doesn't skip households
-and would stop there with an error. So two 1.x runs:
+jobs are in few zones), not from asim_core, which (when this was written)
+didn't skip households and would stop there with an error; it now skips
+them as 1.x does, and stops there with 1.x's message. So two 1.x runs:
 
 | 1.x run | Compared after | Columns | Each run's sizes and prices |
 |---|---|---|---|

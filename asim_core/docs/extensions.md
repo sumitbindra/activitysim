@@ -173,6 +173,9 @@ this for the examples).
   `replaces` for tables returned whole);
 - random numbers from `ctx.random` (one draw per row of the table it chooses
   for, as 1.x's `make_choices`), skims from `ctx.skim`;
+- choosers with no usable probabilities passed to `ctx.failed_choices`
+  (with their table or household IDs), which skips their households as 1.x's
+  `skip_failed_choices` does, or stops the run when that setting is off;
 - `asim_core check` lists it as "the region's own";
 - `asim_core verify` gives every output file the same as the 1.x version;
 - the region's own test runs `verify_steps` on a sample of households.

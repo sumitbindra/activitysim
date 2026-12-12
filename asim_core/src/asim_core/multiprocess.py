@@ -77,6 +77,9 @@ class ModelFiles:
     households_sample_size: int | None = None
     bridge: object = None  # a bridge.BridgeSpec: steps run with ActivitySim 1.x's own code (bridge.py)
     ext: tuple[str, ...] = ()  # the region's extensions folders: its steps written for asim_core (extension.py)
+    # 1.x's skip_failed_choices and fraction_of_failed_choices_allowed (skipped.py; 1.x's defaults)
+    skip_failed_choices: bool = True
+    fraction_of_failed_choices_allowed: float = 0.001
 
 
 @dataclass
@@ -281,7 +284,8 @@ def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: s
     group = ProcessGroup(k, count, _BARRIER, sync_dir) if count > 1 and _BARRIER is not None else None
     runner = Runner([components[s] for s in steps], Path(out_dir) / "run", base_seed=model.base_seed,
                     skims=skims, engine=Engine(dict(model.seams)), save_outputs=False, declared_skims=declared,
-                    output_dir=output_dir, processes=group)
+                    output_dir=output_dir, processes=group, skip_failed_choices=model.skip_failed_choices,
+                    fraction_of_failed_choices_allowed=model.fraction_of_failed_choices_allowed)
     try:
         runner.run(steps, store, profiler, start_note=f"process {k}")
     except BaseException:
@@ -443,9 +447,11 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
                     f"in {g.num_processes} processes" if in_processes else "in the main process")
         t0 = time.perf_counter()
         own_peaks: list = []
+        # a new runner, so the households skipped start again with none, as in 1.x's new process per group
         runner = Runner([components[s] for s in g.steps], out_dir / "run", base_seed=model.base_seed,
                         skims=skims, engine=engine, declared_skims=declared, save_outputs=save_outputs,
-                        output_dir=output_dir)
+                        output_dir=output_dir, skip_failed_choices=model.skip_failed_choices,
+                        fraction_of_failed_choices_allowed=model.fraction_of_failed_choices_allowed)
         process_steps: list = []
         if not g.sliced:  # in the main process, step by step
             # 1.x runs each group in a fresh process that reloads every table: the first checkpoint of

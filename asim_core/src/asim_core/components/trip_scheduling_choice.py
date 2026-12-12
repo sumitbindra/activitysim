@@ -171,9 +171,11 @@ def schedule_legs(ctx, tours: pd.DataFrame, terms, shift) -> pd.DataFrame:
         padded = np.full((len(indirect), int(counts.max())), PAD_UTILITY)
         padded[rows, np.arange(n) - offsets[rows]] = utils
         probs, bad = ctx.engine.probabilities(padded, shift=shift)
-        if bad.any():
-            raise ValueError(f"{STEP}: tours with no usable probabilities, e.g. {indirect.index[bad][:5].tolist()}")
+        if bad.any():  # 1.x: skipped with their households, or the step stops
+            ctx.failed_choices(f"{STEP}: tours with no usable probabilities, e.g. {indirect.index[bad][:5].tolist()}",
+                               table="tours", ids=indirect.index.to_numpy()[bad])
         positions = ctx.engine.choose(probs, ctx.random.uniform(CHANNEL, indirect.index.to_numpy()))
+        positions = np.where(bad, 0, positions)  # 1.x clips failed choices to the first option
         chosen = schedules.iloc[offsets + positions]
         tours.update(chosen[[MAIN, OB, IB]])
     tours[[MAIN, OB, IB]] = tours[[MAIN, OB, IB]].astype(np.int8)

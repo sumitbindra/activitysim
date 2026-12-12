@@ -192,11 +192,12 @@ def non_mandatory_tour_frequency(configs_dirs: Sequence[str | Path],
                     utils = ctx.engine.interaction_utilities(FormulaValues(terms_fn, rows, n), coefs, n)
                 utils = np.asarray(utils, dtype=np.float64).reshape(len(batch), n_alts)
                 probs, bad = ctx.engine.probabilities(utils, shift=shift)
-                if bad.any():
-                    raise ValueError(f"{STEP}: {int(bad.sum())} persons ({name}) have no usable "
-                                     f"probabilities, e.g. {ids[batch][bad][:5].tolist()}")
+                if bad.any():  # 1.x: skipped with their households, or the step stops
+                    ctx.failed_choices(f"{STEP}: {int(bad.sum())} persons ({name}) have no usable "
+                                       f"probabilities, e.g. {ids[batch][bad][:5].tolist()}",
+                                       table="persons", ids=ids[batch][bad])
                 rands = ctx.random.uniform("persons", ids[batch])
-                chosen[batch] = ctx.engine.choose(probs, rands)
+                chosen[batch] = np.where(bad, 0, ctx.engine.choose(probs, rands))  # 1.x: clipped to 0
         if (chosen < 0).any():
             ctx.warn(f"{int((chosen < 0).sum())} active persons have a person type with no spec segment: "
                      f"no non-mandatory tours for them (1.x leaves them out too)")

@@ -109,6 +109,10 @@ differences if it were changed:
 silently dropping households makes later comparisons harder to interpret.
 No household was skipped in this run, so the difference didn't come up.
 
+*Later:* asim_core now skips them as 1.x does, with the same setting and
+threshold (README, "Households whose choices fail are skipped"); with
+`skip_failed_choices` off it still stops and names them.
+
 ## Profiles
 
 ### ActivitySim 1.x, full runs

@@ -156,6 +156,21 @@ worth translating. Not this way: random draws (they follow 1.x's streams, so
 only the translator makes them), and operations across rows (a column's total,
 `groupby`) where a step evaluates its rows in batches.
 
+**Households whose choices fail are skipped, as 1.x.** With 1.x's
+`skip_failed_choices` (on by default), a chooser with no usable
+probabilities doesn't stop the run: its household is recorded, and after
+the step every row of that household leaves every table and the household
+goes to `households_skipped` (`skipped.py`). The run stops, with 1.x's
+message, once more than `fraction_of_failed_choices_allowed` of the
+households (0.1% by default; weighted by `sample_rate` where the households
+have it) have been skipped, and the trip matrices' weights allow for them as
+1.x's do. With the setting off, the step stops and names the choosers. On
+MTC with made-up rows that make some choices impossible, the same households
+are skipped and every output file is 1.x's, in one process and in two
+(`tests/test_skipped.py`). Where 1.x records the wrong household, asim_core
+skips the one whose choice failed ([1.x findings](../asim1_findings/README.md),
+#34).
+
 To see which steps asim_core runs and which run with 1.x's code, and to bind
 every step's formulas to the run's columns (problems, and formulas evaluated
 as 1.x does), without running anything:

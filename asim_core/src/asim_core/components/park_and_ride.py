@@ -407,10 +407,16 @@ class LotChoice:
             utils = ctx.engine.interaction_utilities(FormulaValues(terms_fn, ci, size, None, s), coefs, size)
         probs, bad = ctx.engine.probabilities(utils.reshape(m, k), shift=self.shift)
         zero = probs.sum(axis=1) == 0
-        if (bad & ~zero).any() or (zero.any() and not self.allow_zero_probs):
-            which = draw[rows][bad][:5].tolist()
-            raise ValueError(f"{ctx.step}: park-and-ride lot choice: choosers with no usable probabilities "
-                             f"(IDs {which}); ALLOW_ZERO_PROBS gives -1 to those with all zero")
+        failing = (bad & ~zero) | (zero & (not self.allow_zero_probs))
+        if failing.any():  # 1.x: skipped with their households (skip_failed_choices), or the step stops
+            message = (f"{ctx.step}: park-and-ride lot choice: choosers with no usable probabilities "
+                       f"(IDs {draw[rows][failing][:5].tolist()}); ALLOW_ZERO_PROBS gives -1 to those with all zero")
+            if "household_id" in c:
+                ctx.failed_choices(message, household_ids=np.asarray(plain(c["household_id"]))[rows][failing])
+            else:
+                ctx.failed_choices(message, table=channel, ids=ids[rows][failing])
+            probs[failing] = 0.0
+            probs[failing, 0] = 1.0  # (their rows go: any lot)
         probs[zero, 0] = 1.0  # 1.x: a temporary choice, replaced by -1 below
         rands = ctx.random.uniform(TEMP_CHANNEL if temp else channel, draw[rows])
         if temp:

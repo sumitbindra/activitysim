@@ -54,6 +54,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 31 | Memory-mapped skims (`MemMapSkimFactory`): the default order takes a sixth of the memory for 30% more time; the other order (`ROW_MAJOR_LAYOUT = False`) makes the run three times slower, uses as much memory as skims in memory, and its cache file takes over 30 minutes to build | Speed and memory | Measured (MTC full zones, 10,000 households, whole model; results identical) | Not reported |
 | 32 | Memory-mapped skims: mapping the cache file once (1.x's own unused `JIT = False` branch) runs as fast as skims in memory with a seventh of the memory; with memory short, files by time period and zone pair keep that speed, where 1.x's order reads the file 30 times over and takes 2.2 times as long | Speed and memory | Measured (MTC full zones, 10,000 households, whole model, prototype; results identical, also on the shipped examples, two-zone and in two processes; SANDAG full scale on a 30 GB laptop: mapped once 4.8 h against 7.0 h, flipped files 1.09 h, identical, once skims looked up for every zone pair were read whole (before, accessibility alone took 3.8 h)); pull requests drafted, both ready; a third commit builds the files before a multiprocess run's workers start; a separate pull request 5, off by default, shares the skims read whole among the processes (SANDAG on the laptop: identical, no faster; 3 processes still the most that fit) | Not reported |
 | 33 | Location choice logsums: the join with the persons table and the logsum preprocessor run on every sampled (chooser, destination) row at once; `explicit_chunk` reaches only the utilities after them | Memory | From reading the code; seen at SANDAG's full scale (disaggregate accessibility: 5.5 million rows at once; on a 30 GB laptop, three runs ran out of memory there); patch tested (SANDAG example: results identical, that step's memory 6.0 to 2.2 GB; with it, SANDAG's full scale runs on the laptop) | Not reported |
+| 34 | `skip_failed_choices`: failed choices are put down to the wrong households (person IDs recorded as household IDs), so some failing households are never skipped and keep a made-up choice; a failure in nested-logit mode choice, or among joint tour participants, stops the run instead of skipping | Bug | Reproduced (MTC, 2,000 households, made-up rows that make some choices impossible: 43 of 112 recorded IDs not households; run stops in tour mode choice; participation stops after 5,001 rounds) | Not reported |
 
 ---
 
@@ -1543,6 +1544,84 @@ identical to the unpatched run, and the run's own memory peak, in
 disaggregate accessibility both times, went from 6.0 to 2.2 GB. At
 SANDAG's full scale (10,000 households, 30 GB laptop) it let all three
 memory-mapped runs of finding 32 finish, with own memory at most 14.2 GB.
+
+---
+
+## 34. `skip_failed_choices`: the wrong households, and failures it can't skip
+
+**Evidence: reproduced.** MTC example, 2,000 households, 1.x's defaults
+(`skip_failed_choices: True`) with `fraction_of_failed_choices_allowed: 0.5`
+so the runs don't stop at the threshold, and made-up rows added to copies of
+the specs that make every alternative impossible for some choosers:
+
+| Run | Spec | Row added |
+|---|---|---|
+| A | `non_mandatory_tour_destination_sample.csv` | `made-up failure (sample),@(df.person_id % 97 == 5),-999,…` (every segment) |
+| A | `non_mandatory_tour_destination.csv` | `made-up failure (simulate),@(df.person_id % 89 == 7),-999,…` |
+| A | `tour_mode_choice.csv` | `util_made_up_fail,made-up failure,@(df.index % 83 == 2),-999,…` (all 21 modes) |
+| B | `joint_tour_participation.csv` | `util_made_up_fail,made-up failure,@(df.person_id % 31 == 4),-999,-999` |
+
+Each run: `activitysim run -c overlay -c configs -d data -o output` from
+`prototype_mtc`. With `skip_failed_choices` on, 1.x records the household of
+each failed choice (`logit.report_bad_choices` →
+`record_skipped_households`), gives the choice -99, and after the step drops
+the recorded households from every table (`households_skipped`). Four things
+go wrong.
+
+**1. Person IDs are recorded as household IDs.** `report_bad_choices` finds
+the household with `tracing.trace_id_for_chooser`, which takes the
+choosers' `household_id` column, or, when there isn't one, their `person_id`
+(`core/tracing.py:297`). Destination choice's choosers have `person_id` but
+no `household_id`, so in run A every ID recorded under
+`non_mandatory_tour_destination.*.sample.*` and `*.simulate.*` is a person
+ID: 7452224 (a person of household 2760889), 1356259 (of 659146), and so
+on. Of the 112 IDs 1.x recorded, 43 are not households of the sample
+(42 in non-mandatory tour destination, 1 in joint tour destination). They
+count toward the skipped total that the threshold is checked against (112
+recorded, 69 households). A person ID that is also another household's ID
+would drop that household.
+
+**2. So failures in the simulate stage skip nobody.** For a failure in
+destination sampling, 1.x's tour destination code also records the real
+household (`non_mandatory_tour_destination.shopping: [2222596, ...]`), so
+that household is dropped. A failure in the simulate stage has only the
+person ID behind it: the household stays, and the failed choice (-99) is
+clipped to 0 (`interaction_sample_simulate.py:438`), so the tour keeps its
+first sampled destination as if it had been chosen. In run A, person
+3608423's shopping tour fails there; household 1651161 is not skipped, and
+the tour keeps destination 0, the first in its sample.
+
+**3. A failure in nested-logit mode choice stops the run.** After
+recording the household, `simple_simulate` re-runs one failed household for
+tracing (`_resimulate_failed_choice_for_tracing`, `core/simulate.py:2233`).
+For tour mode choice (nested logit) that fails: run A stops in
+`tour_mode_choice_simulate` with `AssertionError: dim3_key 'out_period' not
+in df columns`, because the choosers it re-runs don't have the period
+columns the skims need.
+
+**4. A failure among joint tour participants stops the run.** In run B, 1.x
+records the three households (226800, 1402915, 701701) after the first
+round, but their candidates stay in the rounds. Their tours can never get a
+valid party, so 1.x draws again 5,000 more times (46 s) and stops:
+`InvalidTravelError: 2 tours could not be satisfied after 5001 iterations`.
+
+asim_core implements what `skip_failed_choices` is meant to do: it skips
+the household of the chooser whose choice failed, at every stage, and
+leaves skipped households' candidates out of participation's rounds. In run
+A it finishes, skipping 103 households, every one of the 67 that 1.x dropped
+before it stopped plus the 36 whose failures 1.x put down to person IDs; in
+run B it finishes, skipping the same three households as 1.x. Where 1.x
+records the right households (location choice, simple choices), every
+output file is 1.x's, in one process and in two
+(`asim_core/tests/test_skipped.py`).
+
+**Suggested change.** Look up the household through the chooser's
+`person_id` (or `tour_id`) when the choosers have no `household_id`, never
+use a person ID as a household ID, and skip the household when no ID is
+found rather than keep a clipped choice. Make the tracing re-run safe for
+nested logit (or skip it when it can't run). In
+`joint_tour_participation`, drop the recorded households' candidates
+before the next round.
 
 ---
 

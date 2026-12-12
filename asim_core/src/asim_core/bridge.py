@@ -169,6 +169,16 @@ class Asim1Bridge:
         dropped = [name for name in tables if name not in state.existing_table_names]
         return changed, dropped
 
+    def skipped_households(self) -> set:
+        """The households 1.x has skipped in this process's bridged steps (skip_failed_choices): 1.x has
+        already dropped them from the tables it gave back, and put them in households_skipped."""
+        import itertools
+
+        state = self._state
+        if state is None:
+            return set()
+        return set(itertools.chain.from_iterable(state.get("skipped_household_ids", dict()).values()))
+
     def skims_used(self) -> set[str]:
         """The skims 1.x's steps have looked up in this process so far, as asim_core names them ('DIST',
         'SOV_TIME__AM'; a lookup by each row's period: 'SOV_TIME'), for the run's skim usage report."""
@@ -215,6 +225,7 @@ def bridged_step(step: str, spec: BridgeSpec, reason: str = ""):
         bridge = bridge_for(spec)
         changed, dropped = bridge.run(step, tables)
         ctx.skims_read.update(bridge.skims_used())  # the run's skim usage report includes 1.x's lookups
+        ctx.record_skipped(bridge.skipped_households())  # households 1.x skipped (and already dropped)
         outputs: dict = {name: Table.from_pandas(name, df) for name, df in changed.items()}
         outputs.update({name: None for name in dropped})
         return outputs

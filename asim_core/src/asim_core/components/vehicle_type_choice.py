@@ -252,10 +252,10 @@ def vehicle_type_choice(configs_dirs: Sequence[str | Path], settings_file: str =
                     utils = ctx.engine.interaction_utilities(FormulaValues(terms_fn, rows, m), coefs, m)
                 utils = np.asarray(utils, dtype=np.float64).reshape(len(batch), n_alts)
                 probs, bad = ctx.engine.probabilities(utils, shift=shift)
-                if bad.any():
-                    raise ValueError(f"{STEP}: {int(bad.sum())} vehicles have no usable probabilities, "
-                                     f"e.g. {ids[batch][bad][:5].tolist()}")
-                chosen[batch] = ctx.engine.choose(probs, ctx.random.uniform(CHANNEL, ids[batch]))
+                if bad.any():  # 1.x: skipped with their households, or the step stops
+                    ctx.failed_choices(f"{STEP}: {int(bad.sum())} vehicles have no usable probabilities, "
+                                       f"e.g. {ids[batch][bad][:5].tolist()}", table="vehicles", ids=ids[batch][bad])
+                chosen[batch] = np.where(bad, 0, ctx.engine.choose(probs, ctx.random.uniform(CHANNEL, ids[batch])))
             owned = owned.copy()
             owned[sel] = alt_names[chosen[sel]]
         if (chosen < 0).any():

@@ -238,7 +238,7 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
             trips.keep_rows(trips.get(weight_col) != 0)
             if not len(trips):
                 return {}
-        if resolved["skipped"]:
+        if resolved["skipped"] and ctx.skipped_households:  # 1.x: households skipped in this process
             skipped = pd.Series(np.asarray(plain(ctx.column("households_skipped", weight_col))))
             if len(skipped):
                 if zero.all():

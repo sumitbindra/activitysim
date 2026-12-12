@@ -482,6 +482,10 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
                     sample = _sample(ctx, sel, person_ids, cols, orig_pos, alt_zones, alt_size, cfg.sample_fns[seg],
                                      cfg.sample_size, cfg.shift, max_rows, channel=CHANNEL, step=step,
                                      alt_values=alt_values)
+                if ctx.skipping_failed_choices:  # 1.x: those whose sampling failed get no logsums nor choice
+                    sel = sel[np.isin(sel, sample["tour"])]
+                    if not len(sel):
+                        continue
                 if cfg.model is not None:
                     purpose = cfg.logsum_purpose(seg)
                     sample[MODE_CHOICE_LOGSUM] = _logsums(
@@ -502,6 +506,8 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
             if pricer is None:
                 break
             has = ~np.isnan(chosen)
+            if ctx.skipped_households:  # 1.x: the skipped households' choices left out of the modeled sizes
+                has &= ~ctx.in_skipped_households("persons", person_ids)
             choices = pd.Series(chosen[has].astype(np.int64), index=pd.Index(person_ids[has], name="person_id"),
                                 name="choice")
             pricer.set_choices(choices, segment_of.reindex(choices.index), procs)
