@@ -115,6 +115,9 @@ class Translated:
     scalar: bool = False
     # why the translator didn't take it, when it's evaluated as 1.x does instead (fallback.py)
     fallback: str | None = None
+    # a skim lookup the formula builds for the rows (1.x: skim_dict.wrap_3d(o, d, period).set_df(df)):
+    # (origin column, destination column, period column or None); later rows look skims up through it
+    wrapper: tuple | None = None
     # True: drawn with the spec's other draws, all at once (1.x: rng.lognormal_for_df(df, ...));
     # False: one draw per row per call (rng.lognormal_for_df(persons, ...), rng.random_for_df(...))
     random_broadcast: bool | None = None
@@ -387,6 +390,7 @@ class _Translator:
         self.tables: set[tuple[str, str]] = set()
         self.random_draws = False
         self.aggregates = False
+        self.wrapper: tuple | None = None
         self._lookup: tuple[str, str] | None = None  # (table, keys) inside reindex()
 
     def fail(self, node: ast.AST, why: str):
@@ -825,8 +829,36 @@ class _Translator:
         self.skim_uses.add((accessor, name, how))
         return f"s({accessor!r}, {name!r}, {how!r})"
 
+    def skim_wrapper_definition(self, node: ast.AST) -> tuple | None:
+        """1.x's skim_dict.wrap(o, d).set_df(df) or skim_dict.wrap_3d(o, d, period).set_df(df), with the
+        columns named in quotes: (o, d, period or None); else None."""
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "set_df"
+                and len(node.args) == 1 and not node.keywords and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in self.df_names):
+            return None
+        make = node.func.value
+        if not (isinstance(make, ast.Call) and isinstance(make.func, ast.Attribute)
+                and isinstance(make.func.value, ast.Name) and make.func.value.id == "skim_dict"
+                and make.func.attr in ("wrap", "wrap_3d") and not make.keywords
+                and "skim_dict" not in self.assigned and "skim_dict" not in self.df_names):
+            return None
+        want = 2 if make.func.attr == "wrap" else 3
+        cols = [self.fold(a) for a in make.args]
+        if len(cols) != want or not all(isinstance(x, str) for x in cols):
+            self.fail(make, f"skim_dict.{make.func.attr}() takes {want} column names in quotes")
+        return (cols[0], cols[1], cols[2] if want == 3 else None)
+
     def call(self, node: ast.Call) -> str:
         func = node.func
+        # skim_dict.wrap_3d('origin', 'lot_zone', 'out_period').set_df(df): a skim lookup for these rows,
+        # by the columns it names; later rows read skims through the row's name (wrapper)
+        wrapper = self.skim_wrapper_definition(node)
+        if wrapper is not None:
+            for col in wrapper:
+                if col is not None:
+                    self.column(col)
+            self.wrapper = wrapper
+            return repr(wrapper)
         if isinstance(func, ast.Attribute) and not node.keywords:
             base = func.value
             # rng.random_for_df(df).flatten() (or .ravel()): a draw per row, as rng.random_for_df(df)[:, 0]
@@ -1881,7 +1913,7 @@ def translate(
                       constants=t.used_constants, skims=t.skims, names=t.names,
                       skim_uses=t.skim_uses, coefficients=t.coefficients, tables=t.tables,
                       random_draws=t.random_draws, random_broadcast=t.random_broadcast,
-                      random_kind=t.random_kind, aggregates=t.aggregates, scalar=scalar)
+                      random_kind=t.random_kind, aggregates=t.aggregates, scalar=scalar, wrapper=t.wrapper)
 
 
 _ARITHMETIC = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)

@@ -180,7 +180,18 @@ def test_a_model_using_them_gives_1x_files(tmp_path):
                                                  "coef_cars3_cbd,-0.3,F", "coef_cars4_cbd,-0.3,F"])
     add_rows("trip_mode_choice_annotate_trips_preprocessor.csv", [
         ',_seg5,"np.where(df.number_of_participants >= 3, 4, df.number_of_participants)"',
-        ',vot_bin_test,"np.array([0, 1, 2, 2, 3, 4])[np.asarray(_seg5).astype(int)]"'])
+        ',vot_bin_test,"np.array([0, 1, 2, 2, 3, 4])[np.asarray(_seg5).astype(int)]"',
+        # skim lookups a preprocessor builds for its rows (1.x: skim_dict.wrap_3d / wrap with set_df),
+        # read by later rows whose values the utilities use
+        ',_MY_TRIP_ODT,"skim_dict.wrap_3d(\'origin\', \'destination\', \'trip_period\').set_df(df)"',
+        ',sov_available,"_MY_TRIP_ODT[\'SOV_TIME\'] > 0"'])
+    add_rows("tour_mode_choice_annotate_choosers_preprocessor.csv", [
+        ',_MY_ODT,"skim_dict.wrap_3d(\'home_zone_id\', \'destination\', \'out_period\').set_df(df) '
+        'if _DF_IS_TOUR else 0"',
+        ',_MY_OD,"skim_dict.wrap(\'home_zone_id\', \'destination\').set_df(df) if _DF_IS_TOUR else 0"',
+        ',sov_available,"((_MY_ODT[\'SOV_TIME\'] > 0) & (dot_skims[\'SOV_TIME\'] > 0)) if _DF_IS_TOUR '
+        'else sov_available"',
+        ',distance,"_MY_OD[\'DIST\'] if _DF_IS_TOUR else distance"'])
 
     common = ["-c", str(overlay), "-c", "configs", "-d", "data"]
     check = subprocess.run([sys.executable, "-m", "asim_core", "check", "-w", str(mtc), *common],
