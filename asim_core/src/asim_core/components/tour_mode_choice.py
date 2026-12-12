@@ -413,6 +413,11 @@ class TourModeChoiceModel:
         if (dest, orig) != (self.default_dest, self.default_orig) and self._spec_uses_dest_name:
             raise NotImplementedError("the mode choice spec uses dest_col_name or orig_col_name; "
                                       "only the default origin and destination are supported")
+        if lots == "logsums":
+            lots = "choose" if self.include_pnr else None
+        # 1.x chooses the lots before the preprocessor runs (choosers["pnr_zone_id"] = ...), so its
+        # formulas see the lot column ('pnr_zone_id' in df.columns, df.pnr_zone_id)
+        pre_df_columns = set(df_columns) | ({LOT} if lots == "choose" else set())
         bound = None
         pre_targets: set[str] = set()
         pre_columns: set[str] = set()
@@ -428,7 +433,7 @@ class TourModeChoiceModel:
                     raise ValueError(f"tour mode choice: the step using it must set parameters {missing}")
                 extra.update(values)
             bound = self.preprocessor.bind(
-                df_columns, {t: tables.get(t, set()) for t in self.preprocessor_tables},
+                pre_df_columns, {t: tables.get(t, set()) for t in self.preprocessor_tables},
                 constants=extra, skim_wrappers=True,  # skim lookups its rows build: see evaluate
             )
             if roles is not None and self.language == "asim_core":
@@ -455,8 +460,6 @@ class TourModeChoiceModel:
                           else period_labels.get(period_col, self.periods.unique_labels))
                 skims.update(f"{key}__{p}" for p in labels)
                 period_columns.add(period_col)
-        if lots == "logsums":
-            lots = "choose" if self.include_pnr else None
         lot_bound = None
         if lots == "choose":
             lot_bound = self.lot_choice().bind(set(df_columns), tables, orig, dest)

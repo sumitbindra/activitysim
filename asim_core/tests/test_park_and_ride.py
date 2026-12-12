@@ -171,3 +171,35 @@ def test_steps_match_1x_exactly(variant, step, tmp_path):
         assert set(ours) == set(theirs) and ours
         for name, path in theirs.items():
             assert ours[name].read_bytes() == path.read_bytes()
+
+
+def test_logsum_preprocessor_sees_the_lot_column_as_1x(tmp_path):
+    """Where logsums choose park-and-ride lots (include_pnr_for_logsums), 1.x adds pnr_zone_id to the
+    choosers before the preprocessor runs, so a column test on it is True there. The park-and-ride test
+    model with a preprocessor row that depends on it, against activitysim run: every output file 1.x's."""
+    pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
+    if not (WORK / "configs" / "tour_mode_choice.yaml").exists():
+        pytest.skip("no park-and-ride test model (harness/make_pnr_example.py)")
+    import subprocess
+    import sys
+
+    mtc = REPO / "activitysim/examples/prototype_mtc"
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    pre = "tour_mode_choice_annotate_choosers_preprocessor.csv"
+    text = (MTC / pre).read_text(encoding="utf-8").rstrip("\n")
+    (overlay / pre).write_text(text + "\n,ivot,\"ivot * (1.0 if 'pnr_zone_id' in df.columns else 3.0)\"\n",
+                               encoding="utf-8")
+    common = ["-c", str(overlay), "-c", str(WORK / "configs"), "-c", "configs", "-d", str(WORK / "data")]
+    ours = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(mtc), *common, "-o",
+                           str(tmp_path / "asim_core")], capture_output=True, text=True)
+    assert ours.returncode == 0, ours.stderr[-3000:]
+    theirs = subprocess.run([sys.executable, "-m", "activitysim", "run", *common, "-o", str(tmp_path / "asim1")],
+                            cwd=mtc, capture_output=True, text=True)
+    assert theirs.returncode == 0, theirs.stderr[-3000:]
+    sys.path.insert(0, str(REPO / "asim_core" / "harness"))
+    from compare_outputs import compare_output_files
+
+    rows = compare_output_files(tmp_path / "asim_core", tmp_path / "asim1")
+    different = [r for r in rows if r[1] != "exact"]
+    assert len(rows) >= 39 and not different, different
