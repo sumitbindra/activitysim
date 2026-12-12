@@ -184,6 +184,8 @@ class Runner:
                             raise
                         sink.append(f"{step}: {type(err).__name__}: {err}")
                 for table, cols in comp.provides.items():
+                    if table in comp.replaces:  # returned whole: its columns are those provided, no others
+                        available[table] = set()
                     if comp.optional.get(table, ()) is not None:  # (no later step can need optional ones)
                         available.setdefault(table, set()).update(c for c in cols if not comp.is_optional(table, c))
                     computed_cols[table].update(cols)

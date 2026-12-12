@@ -140,7 +140,7 @@ def trip_purpose_and_destination(configs_dirs: Sequence[str | Path],
 
     info: dict = {"trace_table": "trips"}
     return Component(STEP, run, provides={"trips": []}, resolve_needs=resolve_needs,
-                     resolve_provides=resolve_provides,
+                     resolve_provides=resolve_provides, replaces=("trips",),
                      description=f"failed trips' purposes and destinations chosen again (at most {max_iterations} "
                                  f"times), then the trips still failed dropped",
                      info=info)
