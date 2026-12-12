@@ -2310,15 +2310,28 @@ def _resimulate_failed_choice_for_tracing(
         "households"
     ] + [last_household_id]
     state.tracing.register_traceable_table(traceable_table_name, failed_choosers)
-    try:
-        # update the SkimWrapper and Skim3dWrapper objects in the locals_d based on index of failed_choosers
-        from activitysim.core.skim_dictionary import Skim3dWrapper, SkimWrapper
+    # the SkimWrapper and Skim3dWrapper objects in locals_d, with the frames they
+    # were set to, so they can be restored after the failed choosers are re-run
+    from activitysim.core.skim_dictionary import Skim3dWrapper, SkimWrapper
 
-        for local_key, local_value in locals_d.items():
-            if isinstance(local_value, SkimWrapper):
-                local_value.set_df(failed_choosers)
-            elif isinstance(local_value, Skim3dWrapper):
-                local_value.set_df(failed_choosers)
+    skim_wrappers = [
+        (wrapper, wrapper.df)
+        for wrapper in locals_d.values()
+        if isinstance(wrapper, (SkimWrapper, Skim3dWrapper))
+    ]
+    try:
+        # point each wrapper at the failed choosers' rows of the frame it was set
+        # to: the choosers here may have been trimmed to the columns the spec uses,
+        # which can leave out the wrapper's own keys (e.g. out_period in mode choice)
+        for wrapper, wrapper_df in skim_wrappers:
+            if (
+                wrapper_df is not None
+                and wrapper_df.index.is_unique
+                and failed_choosers.index.isin(wrapper_df.index).all()
+            ):
+                wrapper.set_df(wrapper_df.loc[failed_choosers.index])
+            else:
+                wrapper.set_df(failed_choosers)
 
         # rerun eval_utilities for the failed chooser
         _failed_utilities = eval_utilities(
@@ -2338,3 +2351,6 @@ def _resimulate_failed_choice_for_tracing(
     finally:
         # restore original trace settings
         state.settings.trace_hh_id = existing_trace_hh_id
+        # and the frames the skim wrappers were set to, for the rest of the step
+        for wrapper, wrapper_df in skim_wrappers:
+            wrapper.df = wrapper_df

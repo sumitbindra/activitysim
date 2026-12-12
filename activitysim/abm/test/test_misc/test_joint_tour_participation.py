@@ -156,3 +156,47 @@ def test_jtp_explicit_error_terms_parity(candidates, model_spec):
     pdt.assert_series_equal(
         comp_parity_no_eet, comp_parity_eet, atol=0.1, check_names=False
     )
+
+
+def test_participants_chooser_leaves_out_skipped_households():
+    """A candidate whose choice failed has its household skipped (recorded when
+    the probabilities were computed). Its tour may never get a valid party; the
+    rounds stop choosing for it instead of failing after
+    max_participation_choice_iterations, and the other tours are chosen as
+    usual."""
+    candidates = pd.DataFrame(
+        {
+            "tour_id": [1, 1, 2, 2],
+            "household_id": [11, 11, 12, 12],
+            "person_id": [1, 2, 3, 4],
+            "composition": "adults",
+            "adult": True,
+            "person_is_preschool": False,
+        },
+        index=pd.Index([101, 102, 201, 202], name="participant_id"),
+    )
+    spec = pd.DataFrame(
+        {"participate": [1.0], "not_participate": [0.0]},
+        index=pd.Index(["adult"], name="Expression"),
+    )
+    # tour 2's second adult can't take part, so tour 2 (two adults needed) can
+    # never be satisfied; household 12 is recorded as skipped
+    probs = pd.DataFrame(
+        {"participate": [0.9, 0.9, 0.9, 0.0], "not_participate": [0.1, 0.1, 0.1, 1.0]},
+        index=candidates.index,
+    )
+
+    state = add_canonical_dirs("configs_test_misc").default_settings()
+    state.settings.skip_failed_choices = True
+    state.rng().set_base_seed(42)
+    state.rng().begin_step("test_skipped")
+    state.rng().add_channel("participant_id", candidates)
+    logit.record_skipped_households(state, [12], "test")
+
+    choices, rands = joint_tour_participation.participants_chooser(
+        state, probs, candidates, spec, trace_label="test_skipped"
+    )
+    assert choices.index.equals(candidates.index)
+    assert not choices.isna().any()
+    # tour 1's party is valid: both adults take part
+    assert (choices.loc[[101, 102]] == 0).all()

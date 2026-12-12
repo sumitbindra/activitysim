@@ -1916,3 +1916,79 @@ def test_record_skipped_households_ignores_duplicates_and_missing_ids():
     assert {
         label: set(ids) for label, ids in state.get("skipped_household_ids").items()
     } == {"first": {101, 102}, "second": {103}}
+
+
+def _state_with_persons_and_tours():
+    state = workflow.State().default_settings()
+    # person 20 belongs to household 10, and household 20 is another household,
+    # so a person ID taken for a household ID would name the wrong one
+    state.add_table(
+        "persons",
+        pd.DataFrame(
+            {"household_id": [10, 10, 20]},
+            index=pd.Index([19, 20, 21], name="person_id"),
+        ),
+    )
+    state.add_table(
+        "tours",
+        pd.DataFrame(
+            {"household_id": [10, 20], "person_id": [20, 21]},
+            index=pd.Index([100, 101], name="tour_id"),
+        ),
+    )
+    return state
+
+
+def test_household_ids_for_choosers():
+    state = _state_with_persons_and_tours()
+    ids = pd.Index([100, 101], name="tour_id")
+
+    # the choosers' own household_id, as an index or a column
+    hh_choosers = pd.DataFrame(index=pd.Index([10, 20], name="household_id"))
+    assert logit.household_ids_for_choosers(
+        state, hh_choosers.index, hh_choosers
+    ).tolist() == [10, 20]
+    with_column = pd.DataFrame({"household_id": [10, 20]}, index=ids)
+    assert logit.household_ids_for_choosers(state, ids, with_column).tolist() == [
+        10,
+        20,
+    ]
+
+    # no household_id: through the persons table (not the person ID itself)
+    with_person = pd.DataFrame({"person_id": [20, 21]}, index=ids)
+    found = logit.household_ids_for_choosers(state, ids, with_person)
+    assert found.tolist() == [10, 20]
+    assert found.index.equals(ids)
+
+    # no household_id or person_id: through the tours table
+    by_tour = pd.DataFrame({"x": [1.0, 2.0]}, index=ids)
+    assert logit.household_ids_for_choosers(state, ids, by_tour).tolist() == [10, 20]
+
+    # nothing to find the household by
+    other = pd.DataFrame({"x": [1.0]}, index=pd.Index([7], name="thing_id"))
+    assert logit.household_ids_for_choosers(state, other.index, other).isna().all()
+
+
+def test_report_bad_choices_skips_households_not_person_ids():
+    """Choosers with a person_id but no household_id (as in tour destination
+    choice): the failed chooser's household is skipped, not a household whose
+    ID happens to equal the person's."""
+    state = _state_with_persons_and_tours()
+    choosers = pd.DataFrame(
+        {"person_id": [20, 21]}, index=pd.Index([100, 101], name="tour_id")
+    )
+    probs = pd.DataFrame(
+        [[np.nan, np.nan], [0.4, 0.6]], index=choosers.index, columns=["a", "b"]
+    )
+    bad = pd.Series([True, False], index=choosers.index)
+    logit.report_bad_choices(
+        state,
+        bad,
+        probs,
+        skip_failed_choices=True,
+        trace_label=None,
+        msg="test failure",
+        trace_choosers=choosers,
+    )
+    assert logit.skipped_household_ids(state) == {10}
+    assert state.get("num_skipped_households") == 1
