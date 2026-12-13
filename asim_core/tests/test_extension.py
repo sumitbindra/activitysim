@@ -288,6 +288,7 @@ def test_a_program_that_runs_1x_in_its_own_process_runs_asim_core(tmp_path):
         {"inherit_settings": True, "households_sample_size": 200, "models": models}, sort_keys=False),
         encoding="utf-8")
     out = tmp_path / "output"
+    (out / "log").mkdir(parents=True)  # as 1.x's, the log files go there because the folder is there
     args = ["-w", MTC, "-c", overlay, "-c", "configs_mp", "-c", "configs", "-d", "data", "-o", out]
     for _ in range(2):
         res = subprocess.run([sys.executable, program / "launch.py", *map(str, args)], cwd=program,

@@ -151,7 +151,7 @@ spec files' expressions) to NumPy when the model loads. A formula it doesn't
 recognise is evaluated as 1.x evaluates it instead, with Python over pandas,
 for that formula only and at about 1.x's speed (`spec/fallback.py`). What it
 reads is still worked out when the model loads, so the startup check stays
-exact. Each run lists these formulas in `log/formula_fallbacks.csv`: the ones
+exact. Each run lists these formulas in `formula_fallbacks.csv` (with 1.x's logs): the ones
 worth translating. Not this way: random draws (they follow 1.x's streams, so
 only the translator makes them), and operations across rows (a column's total,
 `groupby`) where a step evaluates its rows in batches.
@@ -373,8 +373,10 @@ A failing step is named, with its error, before the error goes on.
 `off` turns the log off.
 
 The log also goes to the file the model's `logging.yaml` asks 1.x for
-(usually `output/log/activitysim.log`, in its format and mode), and each
-worker process's to its own (`log/mp_households_3-activitysim.log`), as 1.x's.
+(usually `activitysim.log`, in its format and mode), and each worker
+process's to its own (`mp_households_3-activitysim.log`), as 1.x's. As
+1.x's, log files go in the output folder's `log` folder if it has one, else
+in the output folder.
 In a multiprocess run the main log also has 1.x's own progress lines, so
 programs that follow a 1.x run's log (a memory monitor, a performance
 report) follow asim_core's:
@@ -385,7 +387,7 @@ report) follow asim_core's:
 13/12/2026 04:41:04 - INFO - activitysim.core.mp_tasks - mp_households_1 school_location : 0.064 seconds (0.0 minutes)
 ```
 
-`log/timing_log.csv` is 1.x's too, added to by each run: in a multiprocess
+`timing_log.csv` is 1.x's too, added to by each run: in a multiprocess
 run, `MainProcess`'s `mp_setup_skims` first (asim_core: making the skims
 ready), then each group's steps under the group's name (a step run in
 processes, by its slowest process; 1.x: by its first).

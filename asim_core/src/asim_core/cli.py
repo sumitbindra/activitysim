@@ -374,8 +374,9 @@ def _write_fallbacks(output_dir: Path) -> None:
 
     if not FALLBACK_ROWS:
         return
-    path = output_dir / "log" / "formula_fallbacks.csv"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    from . import log
+
+    path = log.log_file_path(output_dir, "formula_fallbacks.csv")
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["spec", "row", "target", "formula", "translator"])
@@ -394,7 +395,7 @@ def run_model(args) -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     log_file = log.file_settings(configs)  # the log file the region's logging.yaml asks 1.x for, if any
     if log_file:
-        log.open_file(output_dir / "log" / log_file["name"], log_file)
+        log.open_file(log.log_file_path(output_dir, log_file["name"]), log_file)
     try:
         return _run(args, working, configs, data_dirs, ext, output_dir)
     except SystemExit as stop:
@@ -507,8 +508,9 @@ def _write_timing_log(output_dir: Path, profiler, timings, skims_s: float = 0.0)
                 rows += [(t["group"], step, secs) for step, secs in per_step.items()]
             else:
                 rows += [(t["group"], r.step, r.wall_s) for r in profiler.records if owner.get(r.step) == t["group"]]
-    path = output_dir / "log" / "timing_log.csv"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    from . import log
+
+    path = log.log_file_path(output_dir, "timing_log.csv")
     new = not path.exists() or path.stat().st_size == 0
     with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)

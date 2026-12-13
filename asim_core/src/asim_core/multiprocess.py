@@ -294,7 +294,7 @@ def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: s
     logger = log.setup(process=name or f"process_{k}")
     log_file = log.file_settings(model.configs, sub_task=True) if output_dir and name else None
     if log_file:  # as 1.x's: each process's own log, e.g. log/mp_households_3-activitysim.log
-        log.open_file(Path(output_dir) / "log" / f"{name}-{log_file['name']}", log_file)
+        log.open_file(log.log_file_path(output_dir, f"{name}-{log_file['name']}"), log_file)
     try:
         return _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, output_dir, name, t0, logger)
     finally:

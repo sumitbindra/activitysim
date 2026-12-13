@@ -169,7 +169,8 @@ markdown file (no region data beyond these summaries) and report.
   seconds. Steps after one run with 1.x's code are checked when the run gets
   there (what that step writes is only known then).
 - A formula asim_core doesn't recognise is evaluated as 1.x does (slower),
-  not an error; `log/formula_fallbacks.csv` lists them after a run. Report
+  not an error; `log/formula_fallbacks.csv` lists them after a run (in the
+  output folder itself if it has no `log` folder, as 1.x's logs). Report
   that list: the common ones are worth translating.
 - asim_core's skim cache (in the output folder's `cache`) is keyed by a
   fingerprint of the OMX files, so each iteration's new skims are imported

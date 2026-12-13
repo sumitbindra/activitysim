@@ -257,8 +257,9 @@ def _report(settings, v_warnings, v_errors, log_infos, file_logger) -> bool:
 
 def _log_file(output_dir: Path) -> Path:
     """1.x's get_log_file_path: the output folder's log subfolder if it has one, else the folder itself."""
-    log = output_dir / "log"
-    return (log if log.is_dir() else output_dir) / "input_checker.log"
+    from ..log import log_file_path
+
+    return log_file_path(output_dir, "input_checker.log")
 
 
 def input_checker(configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | Path],

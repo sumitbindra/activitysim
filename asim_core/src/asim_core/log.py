@@ -146,6 +146,15 @@ def file_settings(configs, sub_task: bool = False) -> dict | None:
     return None
 
 
+def log_file_path(output_dir, name: str):
+    """1.x's get_log_file_path: a log file goes in the output folder's ``log`` folder if it has one (1.x
+    doesn't make it), else in the output folder itself."""
+    from pathlib import Path
+
+    folder = Path(output_dir) / "log"
+    return (folder if folder.is_dir() else Path(output_dir)) / name
+
+
 def _time(seconds: float) -> str:
     """1.x's tracing.format_elapsed_time."""
     return "%s seconds (%s minutes)" % (round(seconds, 3), round(seconds / 60.0, 1))
