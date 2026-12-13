@@ -26,6 +26,10 @@ Settings follow 1.x and come from ``network_los.yaml``:
   only if the OMX files haven't changed since it was made (size and
   modification time), so feedback loops can't pick up stale skims.
 * ``network_cache_dir``: where the cache goes (default: ``<output>/cache``).
+* ``write_skim_cache``: 1.x leaves its cache in the output folder only with
+  this (or ``read_skim_cache``) set. Without either, a run (cli.py) removes
+  its cache when it ends, so the output folder holds what 1.x's would (a
+  pipeline that archives the whole folder doesn't archive the skims again).
 
 Each import goes into a new folder, named by fingerprint, and is renamed into
 place only once complete. Existing folders are never overwritten (Windows
@@ -512,6 +516,28 @@ def prepare_skims_from_settings(
     store = prepare_skims(paths, cache_dir, reuse=reuse, zone_ids=None if recoded else "omx", periods=periods,
                           tag=tag)
     return _for_zone_system(store, los, data_dirs)
+
+
+def wants_skim_cache(configs_dirs: Sequence[str | Path]) -> bool:
+    """
+    Whether the model's network_los.yaml asks 1.x for a skim cache in the
+    output folder (``write_skim_cache``, or ``read_skim_cache`` to reuse one).
+    Otherwise 1.x leaves none, and asim_core removes its own when the run is
+    over (it reads the OMX files again next time anyway).
+    """
+    from .spec.legacy import read_settings
+
+    los = read_settings(configs_dirs, "network_los.yaml")
+    return bool(los.get("write_skim_cache", False) or los.get("read_skim_cache", False))
+
+
+def remove_skim_cache(path: str | Path) -> bool:
+    """Remove a run's skim cache once nothing reads it (the caller drops its references first). True if
+    removed; where a process still has it open (Windows), it is left, and the next run removes it."""
+    import gc
+
+    gc.collect()  # memory maps nothing refers to any more are closed now
+    return _remove_cache(Path(path))
 
 
 def open_skims(path: str | Path, configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | Path]):

@@ -174,7 +174,11 @@ markdown file (no region data beyond these summaries) and report.
   that list: the common ones are worth translating.
 - asim_core's skim cache (in the output folder's `cache`) is keyed by a
   fingerprint of the OMX files, so each iteration's new skims are imported
-  again; nothing from an earlier iteration is reused by mistake.
+  again; nothing from an earlier iteration is reused by mistake. As 1.x
+  leaves no skim cache unless `network_los.yaml` asks for one
+  (`write_skim_cache` or `read_skim_cache`), asim_core removes its own when
+  the run ends in that case, so a loop that archives the whole output folder
+  after each run doesn't archive a copy of the skims.
 - asim_core needs no chunking: it works in batches of a fixed number of rows
   internally, and their size doesn't change results. 1.x's chunking
   arguments are accepted and ignored.

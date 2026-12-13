@@ -415,7 +415,7 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
     from .profiler import Profiler
     from .runner import Runner
     from .seams import Engine
-    from .skims import prepare_skims_from_settings
+    from .skims import prepare_skims_from_settings, remove_skim_cache, wants_skim_cache
     from .store import Store
 
     logger = log.setup()
@@ -478,8 +478,14 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
         timings = None
     _write_timing_log(output_dir, profiler, timings, skims_s)
     _write_fallbacks(output_dir)
-    logger.info("run: done in %.1f s (%s)", time.perf_counter() - run_t0, log.tables_rows(
+    done = (time.perf_counter() - run_t0, log.tables_rows(
         store, [t for t in ("households", "persons", "tours", "trips") if t in store]) or "no tables")
+    if not wants_skim_cache(configs):  # as 1.x, which leaves a skim cache only where network_los.yaml asks
+        cache = skims.path
+        skims = store = engine = runner = None  # (what holds the cache open)
+        if remove_skim_cache(cache):
+            logger.info("run: skim cache removed (network_los.yaml asks 1.x for none)")
+    logger.info("run: done in %.1f s (%s)", *done)
     return 0
 
 

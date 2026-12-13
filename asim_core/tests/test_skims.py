@@ -670,3 +670,33 @@ def test_zone_pairs_share_positions_and_give_the_same_values():
         assert np.array_equal(e.skim_lookup(m, sub.orig, sub.dest, pairs=sub), m[o[rows], d[rows]])
     assert pairs.reversed().reversed() is pairs
     assert pairs.subset("even", rows) is pairs.subset("even", rows)
+
+
+@pytest.mark.parametrize("asks", [True, False], ids=["network_los asks for a cache", "it asks for none"])
+def test_run_leaves_a_skim_cache_only_where_1x_would(asks, tmp_path):
+    """1.x writes a skim cache to the output folder only with write_skim_cache (or read_skim_cache); asim_core
+    always imports the OMX files into one for the run, and removes it at the end unless the settings ask for
+    one (it would read the OMX files again next time anyway). Pipelines that archive the whole output folder
+    after each run then archive what they would with 1.x."""
+    import subprocess
+    import sys
+
+    import yaml
+
+    mtc = Path(__file__).resolve().parents[2] / "activitysim" / "examples" / "prototype_mtc"
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    los = yaml.safe_load((mtc / "configs" / "network_los.yaml").read_text(encoding="utf-8"))
+    los["write_skim_cache"], los["read_skim_cache"] = asks, False
+    (overlay / "network_los.yaml").write_text(yaml.safe_dump(los, sort_keys=False), encoding="utf-8")
+    (overlay / "settings.yaml").write_text(yaml.safe_dump(
+        {"inherit_settings": True, "households_sample_size": 100,
+         "models": ["initialize_landuse", "initialize_households", "compute_accessibility"]}, sort_keys=False),
+        encoding="utf-8")
+    out = tmp_path / "output"
+    res = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(mtc), "-c", str(overlay), "-c",
+                          "configs", "-d", "data", "-o", str(out)], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr[-3000:]
+    caches = sorted(p.name for p in (out / "cache").glob("asim_core_taz_*"))
+    assert len(caches) == (1 if asks else 0), caches
+    assert ("skim cache removed" in res.stderr) == (not asks)
