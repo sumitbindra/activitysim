@@ -15,6 +15,7 @@ builds the same list from the same files, with 1.x's rules and defaults.
 from __future__ import annotations
 
 import re
+import warnings
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -200,7 +201,10 @@ def assign_in_place(df: pd.DataFrame, df2: pd.DataFrame) -> None:
                 uc = union_categoricals([df[c], df2[c]], sort_categories=True)
                 df[c] = pd.Categorical(df[c], categories=uc.categories)
                 df2[c] = pd.Categorical(df2[c], categories=uc.categories)
-        df.update(df2)
+        with warnings.catch_warnings():  # pandas warns of the dtype change 1.x lets happen (int8 -> int64)
+            warnings.filterwarnings("ignore", message="Setting an item of incompatible dtype",
+                                    category=FutureWarning)
+            df.update(df2)
         for c, old in zip(common, old_dtypes):
             if old == df2[c].dtype and df[c].dtype != old:
                 df[c] = df[c].astype(old)

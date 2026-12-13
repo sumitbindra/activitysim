@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import threading
 import time
 from collections.abc import Sequence
 from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
@@ -248,11 +249,35 @@ def coalesce(parts: list[Store], rules_after: dict[str, tuple | None], before: S
 
 
 _BARRIER = None  # the group's barrier, given to each worker process as it starts (it can't be a task argument)
+_QUEUE = None  # where a worker process says it finished a step, for the main process's log (1.x's queue)
 
 
-def _set_barrier(barrier) -> None:
-    global _BARRIER
+def _set_barrier(barrier, queue=None) -> None:
+    global _BARRIER, _QUEUE
     _BARRIER = barrier
+    _QUEUE = queue
+
+
+def _step_done(process: str):
+    """What a worker process does as it finishes a step: tell the main process (for 1.x's line in its log)."""
+    if _QUEUE is None:
+        return None
+
+    def done(step: str, seconds: float) -> None:
+        _QUEUE.put((process, step, seconds, time.time()))
+
+    return done
+
+
+def _relay(queue) -> None:
+    """In the main process: 1.x's line in the log as each worker process finishes a step, until None comes."""
+    from . import log
+
+    while True:
+        item = queue.get()
+        if item is None:
+            return
+        log.mp_step_done(*item)
 
 
 def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: str, names: list[str],
@@ -267,6 +292,17 @@ def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: s
     from . import log
 
     logger = log.setup(process=name or f"process_{k}")
+    log_file = log.file_settings(model.configs, sub_task=True) if output_dir and name else None
+    if log_file:  # as 1.x's: each process's own log, e.g. log/mp_households_3-activitysim.log
+        log.open_file(Path(output_dir) / "log" / f"{name}-{log_file['name']}", log_file)
+    try:
+        return _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, output_dir, name, t0, logger)
+    finally:
+        log.close_file()
+
+
+def _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, output_dir, name, t0, logger):
+    from . import log
     from .model import build_steps
     from .processes import ProcessGroup
     from .runner import Runner
@@ -287,7 +323,8 @@ def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: s
     runner = Runner([components[s] for s in steps], Path(out_dir) / "run", base_seed=model.base_seed,
                     skims=skims, engine=Engine(dict(model.seams)), save_outputs=False, declared_skims=declared,
                     output_dir=output_dir, processes=group, skip_failed_choices=model.skip_failed_choices,
-                    fraction_of_failed_choices_allowed=model.fraction_of_failed_choices_allowed)
+                    fraction_of_failed_choices_allowed=model.fraction_of_failed_choices_allowed,
+                    on_step_done=_step_done(name or f"process_{k}"))
     try:
         runner.run(steps, store, profiler, start_note=f"process {k}")
     except BaseException:
@@ -314,6 +351,8 @@ def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_d
     ``output_dir``: the run's, where the first process writes what 1.x's
     first process writes for the whole run (shadow pricing's trace files).
     """
+    from . import log
+
     n = group.num_processes
     t0 = time.perf_counter()
     rules = slice_rules(store, group.slice_tables, group.exclude)
@@ -330,10 +369,15 @@ def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_d
         for v in THREAD_VARIABLES:
             os.environ[v] = str(threads_per_process)
     barrier = ctx.Barrier(n)  # one task per process: each waits there for the others
+    queue = ctx.Queue()  # the processes' finished steps, for the log (1.x's lines)
+    relay = threading.Thread(target=_relay, args=(queue,), name=f"{group.name}_log", daemon=True)
+    relay.start()
     sync_dir = work_dir / group.name / "totals"
     try:
         with ProcessPoolExecutor(max_workers=n, mp_context=ctx, initializer=_set_barrier,
-                                 initargs=(barrier,)) as pool:
+                                 initargs=(barrier, queue)) as pool:
+            for k in range(n):
+                log.mp_task(f"start process {group.name}_{k}")
             futures = [pool.submit(_worker, k, model, group.steps, str(in_dirs[k]),
                                    str(work_dir / group.name / f"process_{k}"), names, declared, n, str(sync_dir),
                                    str(output_dir) if output_dir else None, f"{group.name}_{k}") for k in range(n)]
@@ -341,7 +385,11 @@ def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_d
             if any(f.exception() is not None for f in done):
                 barrier.abort()  # a process failed (or died): the others stop waiting for it
             results = [f.result() for f in futures]
+        for k in range(n):
+            log.mp_task(f"process {group.name}_{k} completed")
     finally:
+        queue.put(None)  # after every process's lines (the processes have ended)
+        relay.join()
         for v, old in saved.items():
             if old is None:
                 os.environ.pop(v, None)
@@ -447,13 +495,16 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
                     g.steps[0] if len(g.steps) == 1 else f"{g.steps[0]} .. {g.steps[-1]}", len(g.steps),
                     "" if len(g.steps) == 1 else "s",
                     f"in {g.num_processes} processes" if in_processes else "in the main process")
+        log.mp_task(f"run_sub_simulations step {g.name} models resume_after None")  # 1.x's line
         t0 = time.perf_counter()
         own_peaks: list = []
         # a new runner, so the households skipped start again with none, as in 1.x's new process per group
         runner = Runner([components[s] for s in g.steps], out_dir / "run", base_seed=model.base_seed,
                         skims=skims, engine=engine, declared_skims=declared, save_outputs=save_outputs,
                         output_dir=output_dir, skip_failed_choices=model.skip_failed_choices,
-                        fraction_of_failed_choices_allowed=model.fraction_of_failed_choices_allowed)
+                        fraction_of_failed_choices_allowed=model.fraction_of_failed_choices_allowed,
+                        # 1.x runs it in a process named for the group: its line as each step finishes
+                        on_step_done=lambda step, secs, name=g.name: log.mp_step_done(name, step, secs))
         process_steps: list = []
         if not g.sliced:  # in the main process, step by step
             # 1.x runs each group in a fresh process that reloads every table: the first checkpoint of
@@ -477,7 +528,8 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
             store = reorder_as_split(store, g)
             history = history + [group_record(g.name, store)]
             where, per_process = "main process (rows in the split's order)", []
-        timings.append({"group": g.name, "first_step": g.steps[0], "last_step": g.steps[-1], "where": where,
+        timings.append({"group": g.name, "steps": list(g.steps), "first_step": g.steps[0], "last_step": g.steps[-1],
+                        "where": where,
                         "wall_s": time.perf_counter() - t0, "process_wall_s": per_process,
                         "process_own_peak_mb": own_peaks, "process_steps": process_steps})
         spread = (f"; processes {min(per_process):,.1f} to {max(per_process):,.1f} s" if per_process else "")

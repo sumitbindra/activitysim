@@ -95,3 +95,94 @@ def tables_rows(store, names, most: int = 4) -> str:
     if len(named) > most:
         text += f"; and {len(named) - most} more table{'' if len(named) - most == 1 else 's'}"
     return text
+
+
+# --- The log file, as 1.x's ------------------------------------------------------------------------------------
+
+# 1.x's lines for a multiprocess run's progress come from this logger; programs that follow a 1.x run's log
+# (a memory monitor, a performance report) look for them by its name
+MP_TASKS = "activitysim.core.mp_tasks"
+FILE_FORMAT = "%(asctime)s - %(levelname)s - %(name)s - %(message)s"  # 1.x's examples' fileFormatter
+_file: logging.Handler | None = None
+
+
+def _for_process(value, sub_task: bool):
+    """1.x's choice in logging.yaml between a worker process's value and the main process's."""
+    if isinstance(value, dict) and len(value) == 2:
+        for yes, no in (("is_sub_task", "is_not_sub_task"), ("if_sub_task", "if_not_sub_task")):
+            if yes in value and no in value:
+                return _for_process(value[yes] if sub_task else value[no], sub_task)
+    return value
+
+
+def file_settings(configs, sub_task: bool = False) -> dict | None:
+    """
+    The log file the region's ``logging.yaml`` asks 1.x for (its first
+    handler whose ``filename`` is ``get_log_file_path``, which 1.x puts in
+    the output folder's ``log``): ``{"name", "format", "datefmt", "mode",
+    "level"}``; None when it asks for none (1.x then logs to the screen only).
+    ``sub_task``: for a worker process (1.x's ``if_sub_task`` choices).
+    """
+    from .spec.legacy import find_config_file, read_yaml
+
+    try:
+        path = find_config_file(configs, "logging.yaml")
+    except FileNotFoundError:
+        return None
+    try:
+        conf = (read_yaml(path) or {}).get("logging") or {}
+    except Exception:  # (1.x stops; asim_core's own log goes on)
+        logger.warning("log: can't read %s; no log file", path)
+        return None
+    formatters = conf.get("formatters") or {}
+    for handler in (conf.get("handlers") or {}).values():
+        handler = {k: _for_process(v, sub_task) for k, v in (handler or {}).items()}
+        name = handler.get("filename")
+        if isinstance(name, dict) and "get_log_file_path" in name:
+            fmt = formatters.get(handler.get("formatter")) or {}
+            return {"name": str(name["get_log_file_path"]), "format": fmt.get("format") or FILE_FORMAT,
+                    "datefmt": fmt.get("datefmt"), "mode": handler.get("mode") or "a",
+                    "level": handler.get("level") or "NOTSET"}
+    return None
+
+
+def _time(seconds: float) -> str:
+    """1.x's tracing.format_elapsed_time."""
+    return "%s seconds (%s minutes)" % (round(seconds, 3), round(seconds / 60.0, 1))
+
+
+def open_file(path, settings: dict) -> None:
+    """This process's log, also to ``path`` (``settings`` from ``file_settings``), until ``close_file``."""
+    global _file
+    close_file()
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    handler = logging.FileHandler(path, mode=settings.get("mode") or "a", encoding="utf-8")
+    handler.setFormatter(logging.Formatter(settings.get("format") or FILE_FORMAT, settings.get("datefmt")))
+    level = logging.getLevelName(str(settings.get("level") or "NOTSET").upper())
+    handler.setLevel(level if isinstance(level, int) else logging.NOTSET)
+    logger.addHandler(handler)
+    _file = handler
+
+
+def close_file() -> None:
+    global _file
+    if _file is not None:
+        logger.removeHandler(_file)
+        _file.close()
+        _file = None
+
+
+def mp_task(message: str, created: float | None = None) -> None:
+    """One of 1.x's multiprocess progress lines, to the log file only (``created``: when it happened)."""
+    if _file is None:
+        return
+    record = logging.LogRecord(MP_TASKS, logging.INFO, __file__, 0, message, None, None)
+    if created is not None:
+        record.created = created
+        record.msecs = (created - int(created)) * 1000
+    _file.handle(record)
+
+
+def mp_step_done(process: str, step: str, seconds: float, created: float | None = None) -> None:
+    """1.x's line as a process finishes a step: ``mp_households_3 trip_destination : 195.4 seconds (3.3 minutes)``."""
+    mp_task(f"{process} {step} : {_time(seconds)}", created)

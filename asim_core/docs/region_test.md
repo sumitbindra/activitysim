@@ -179,7 +179,13 @@ markdown file (no region data beyond these summaries) and report.
   arguments are accepted and ignored.
 - `asim_core run` writes the files 1.x's output steps write (`final_*`
   tables as CSV or parquet, the trip matrices, `skim_usage.txt`, the data
-  dictionary) and `log/timing_log.csv`, at the same paths. It doesn't write
-  1.x's pipeline (checkpoint) file, and it can't resume a run part way.
+  dictionary), `log/timing_log.csv`, and the log file `logging.yaml` asks
+  for (with 1.x's multiprocess progress lines), at the same paths. It
+  doesn't write 1.x's pipeline (checkpoint) file, and it can't resume a run
+  part way.
+- A launcher script that runs 1.x in its own process
+  (`from activitysim.cli.run import add_run_args, run`) runs asim_core with
+  that import changed to `from asim_core.cli import add_run_args, run`; the
+  extensions it imports itself are found without `-e`.
 - Compare memory as the loop's monitor reports it (the whole machine), not
   process memory, if that is how today's numbers were measured.

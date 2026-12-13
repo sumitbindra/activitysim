@@ -27,6 +27,13 @@ code through the bridge (`src/asim_core/bridge.py`):
 4. the tables it added or changed come back into the run, and the next
    steps, in asim_core, read them.
 
+A program that imports the extensions itself and runs 1.x in its own
+process (`importlib.import_module("extensions")`, then 1.x's
+`activitysim.cli.run.run(args)`) does the same with asim_core's `run`
+(`from asim_core.cli import add_run_args, run`), without `-e`: asim_core
+takes as extensions folders the packages that added steps to 1.x, as 1.x
+uses the steps already imported.
+
 The same goes for a 1.x step asim_core doesn't have, and for a core step
 whose settings use an option asim_core doesn't support yet: the step runs in
 1.x, and the run goes on. `asim_core check` lists which steps run where, and

@@ -85,6 +85,7 @@ class Runner:
         processes=None,
         skip_failed_choices: bool = False,
         fraction_of_failed_choices_allowed: float = 0.001,
+        on_step_done=None,
     ):
         """
         ``engine`` picks the implementation of each swappable piece for all
@@ -100,11 +101,13 @@ class Runner:
         failed choice is set aside instead of stopping the run (1.x's setting,
         on by default there; skipped.py), up to
         ``fraction_of_failed_choices_allowed`` of the households.
+        ``on_step_done(step, seconds)``: called as each step finishes.
         """
         from .skipped import SkippedHouseholds
 
         # the households set aside in this process (1.x: in a multiprocess run, each group's own)
         self.skipped = SkippedHouseholds(skip_failed_choices, fraction_of_failed_choices_allowed)
+        self.on_step_done = on_step_done
         self.skims = skims
         self.declared_skims = declared_skims
         self.processes = processes
@@ -264,6 +267,8 @@ class Runner:
             logger.info("%s: done in %s%s", step,
                         log.step_summary(rec) if rec is not None else f"{time.perf_counter() - t0:,.1f} s",
                         f"; {rows}" if rows else "")
+            if self.on_step_done is not None:
+                self.on_step_done(step, rec.wall_s if rec is not None else time.perf_counter() - t0)
             if (mode == COMPUTED and (self.components[step].optional or self.components[step].dynamic)
                     and i + 1 < len(plan)):
                 # the optional tables and columns it made: the later steps' needs worked out again with

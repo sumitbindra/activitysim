@@ -237,3 +237,85 @@ def test_core_steps_are_1x_own_steps():
     core = {step_name(make) for make in STEPS}
     assert len(core) == len(STEPS)
     assert core <= steps_1x, f"core steps that aren't 1.x's own: {sorted(core - steps_1x)}"
+
+
+# a program that runs 1.x in its own process (as a model's launcher script does), with the import changed
+DRIVER = '''
+import argparse
+import importlib
+import logging
+import sys
+
+from asim_core.cli import add_run_args, run
+
+importlib.import_module("extensions")  # the region's 1.x steps, imported by the program itself
+
+if __name__ == "__main__":  # (worker processes import this file again)
+    parser = argparse.ArgumentParser()
+    add_run_args(parser)
+    code = run(parser.parse_args(sys.argv[1:]))
+    logging.getLogger("program").info("after the run")  # the program's own message, shown as with 1.x
+    sys.exit(code)
+'''
+
+# 1.x's line in its main log as a process finishes a step (what tools that follow a 1.x run read)
+STEP_DONE = (r"^(\d\d/\d\d/\d{4} \d\d:\d\d:\d\d) - \w+ - activitysim\.core\.mp_tasks - "
+             r"(mp_\w+?) (\w+) : [\d.]+ seconds \([\d.]+ minutes\)$")
+
+
+def test_a_program_that_runs_1x_in_its_own_process_runs_asim_core(tmp_path):
+    """asim_core.cli's add_run_args and run, as 1.x's activitysim.cli.run: a program imports the region's
+    extensions package and runs the model in its own process, without -e. asim_core finds the package from the
+    steps it added to 1.x, runs the region's asim_core_steps (in the workers), and writes 1.x's log files: the
+    main log with 1.x's line as each process finishes each step, each worker's own log, and timing_log.csv
+    with mp_setup_skims first, added to by the next run."""
+    pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
+    import re
+
+    import yaml
+
+    from asim_core.spec.legacy import load_top_settings
+
+    program = tmp_path / "program"
+    _extensions(program / "extensions")
+    (program / "launch.py").write_text(DRIVER, encoding="utf-8")
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    settings = load_top_settings([MTC / "configs_mp", MTC / "configs"])
+    models = list(settings["models"])
+    models.insert(models.index("school_location") + 1, "lot_connectivity_check")
+    (overlay / "settings.yaml").write_text(yaml.safe_dump(
+        {"inherit_settings": True, "households_sample_size": 200, "models": models}, sort_keys=False),
+        encoding="utf-8")
+    out = tmp_path / "output"
+    args = ["-w", MTC, "-c", overlay, "-c", "configs_mp", "-c", "configs", "-d", "data", "-o", out]
+    for _ in range(2):
+        res = subprocess.run([sys.executable, program / "launch.py", *map(str, args)], cwd=program,
+                             capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr[-3000:]
+    assert "bridge:" not in res.stdout + res.stderr  # the region's step ran in asim_core
+    assert res.stdout.splitlines()[-1] == "INFO - after the run"
+    assert "lot_draw" in pd.read_csv(out / "final_households.csv", nrows=1).columns
+
+    n = settings["num_processes"]  # mp_households's processes (asim_core runs MTC's other groups in one)
+    starts = [models.index(g["begin"]) for g in settings["multiprocess_steps"]] + [len(models)]
+    in_group = {g["name"]: models[a:b] for g, a, b in zip(settings["multiprocess_steps"], starts, starts[1:])}
+    main_log = (out / "log" / "activitysim.log").read_text(encoding="utf-8").splitlines()
+    done = [m.groups()[1:] for m in map(re.compile(STEP_DONE).match, main_log) if m]
+    expected = []
+    for name, steps in in_group.items():
+        processes = [f"{name}_{k}" for k in range(n)] if name == "mp_households" else [name]
+        expected += [(p, s) for s in steps for p in processes]
+    assert sorted(done) == sorted(expected)
+    assert any(line.endswith("mp_tasks - run_sub_simulations step mp_households models resume_after None")
+               for line in main_log)
+    assert any(line.endswith(f"mp_tasks - start process mp_households_{n - 1}") for line in main_log)
+    assert (out / "log" / "mp_households_0-activitysim.log").stat().st_size > 0
+
+    timing = pd.read_csv(out / "log" / "timing_log.csv")
+    assert list(timing.columns) == ["process_name", "model_name", "seconds", "minutes", "notes"]
+    runs = timing.index[timing.model_name == "mp_setup_skims"]
+    assert len(runs) == 2 and runs[0] == 0 and (timing.process_name[runs] == "MainProcess").all()
+    last = timing.loc[runs[1] + 1:]
+    assert list(last.model_name) == models
+    assert list(last.process_name) == [g for g, steps in in_group.items() for _ in steps]

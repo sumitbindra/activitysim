@@ -29,6 +29,8 @@ ignored: asim_core doesn't chunk, and runs without sharrow.
 from __future__ import annotations
 
 import argparse
+import inspect
+import logging
 import os
 import sys
 import time
@@ -63,20 +65,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="asim_core", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    run = sub.add_parser("run", help="run a model, as activitysim run")
-    _add_model_args(run)
-    run.add_argument("-o", "--output", metavar="PATH", help="output folder (default: output)")
-    run.add_argument("--fast", action="store_true",
-                     help="no thread limit for the numeric libraries (1.x's --fast); default one thread")
-    run.add_argument("--threads-per-process", type=int, default=None, metavar="N",
-                     help="threads for the numeric libraries in each worker process")
-    run.add_argument("-g", "--chunk_size", type=int, help=argparse.SUPPRESS)
-    run.add_argument("--chunk_training_mode", help=argparse.SUPPRESS)
-    run.add_argument("--persist-sharrow-cache", action="store_true", help=argparse.SUPPRESS)
-    run.add_argument("--data_model", action="append", metavar="PATH",
-                     help="the data model folder, with input_checker's checks (default: data_model)")
-    run.add_argument("-r", "--resume", metavar="STEP", help="resume after a step (not supported yet)")
-    run.add_argument("-p", "--pipeline", metavar="FILE", help=argparse.SUPPRESS)
+    add_run_args(sub.add_parser("run", help="run a model, as activitysim run"))
     check = sub.add_parser("check", help="say which steps asim_core runs and which run with 1.x's code")
     _add_model_args(check)
     check.add_argument("--out", metavar="FILE", help="also write the report to this file (UTF-8)")
@@ -88,13 +77,94 @@ def main(argv=None) -> int:
                         help="the steps to check (default: every step asim_core_steps defines that the model runs)")
     args = parser.parse_args(argv)
     if args.command == "run":
-        if not args.fast:  # one thread, as 1.x's command line (before NumPy loads)
-            for v in THREAD_VARIABLES:
-                os.environ.setdefault(v, "1")
-        return run_model(args)
+        return run(args)
     if args.command == "verify":
         return verify_model(args)
     return check_model(args)
+
+
+def add_run_args(parser: argparse.ArgumentParser, multiprocess: bool = True) -> None:
+    """
+    1.x's ``activitysim.cli.run.add_run_args``: the run command's arguments,
+    added to ``parser``. With ``run`` below, a program that runs 1.x in its
+    own process (``from activitysim.cli.run import add_run_args, run``) runs
+    asim_core by changing that import to ``from asim_core.cli import
+    add_run_args, run``. (``multiprocess``: as 1.x's; asim_core's ``-m`` is
+    always there.)
+    """
+    _add_model_args(parser)
+    parser.add_argument("-o", "--output", metavar="PATH", help="output folder (default: output)")
+    parser.add_argument("--fast", action="store_true",
+                        help="no thread limit for the numeric libraries (1.x's --fast); default one thread")
+    parser.add_argument("--threads-per-process", type=int, default=None, metavar="N",
+                        help="threads for the numeric libraries in each worker process")
+    parser.add_argument("-g", "--chunk_size", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--chunk_training_mode", help=argparse.SUPPRESS)
+    parser.add_argument("--persist-sharrow-cache", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--data_model", action="append", metavar="PATH",
+                        help="the data model folder, with input_checker's checks (default: data_model)")
+    parser.add_argument("-r", "--resume", metavar="STEP", help="resume after a step (not supported yet)")
+    parser.add_argument("-p", "--pipeline", metavar="FILE", help=argparse.SUPPRESS)
+
+
+def run(args: argparse.Namespace) -> int:
+    """
+    1.x's ``activitysim.cli.run.run``: run the model in this process, with
+    ``args`` from a parser ``add_run_args`` set up (arguments it doesn't
+    have take their defaults); returns the exit code, 0. As in 1.x, the
+    extension steps a program imported before calling it are used: with no
+    ``--ext``, the folders of the modules that added 1.x steps (e.g. an
+    ``extensions`` package imported with ``importlib.import_module``) are the
+    extensions folders, for their ``asim_core_steps`` and, for a step run
+    with 1.x's code, for 1.x. And as 1.x's run sets up logging, the
+    program's own messages (Python's root logger) go to the screen, unless
+    the program set up its logging itself.
+    """
+    defaults = argparse.ArgumentParser()
+    add_run_args(defaults)
+    for name, value in vars(defaults.parse_args([])).items():
+        if not hasattr(args, name):
+            setattr(args, name, value)
+    if not args.ext:
+        args.ext = imported_extensions() or None
+    root = logging.getLogger()
+    if not root.handlers:  # 1.x's run sets up the root logger (logging.yaml): the program's own messages show
+        console = logging.StreamHandler(sys.stdout)
+        console.setFormatter(logging.Formatter("%(levelname)s - %(message)s"))  # 1.x's simpleFormatter
+        root.addHandler(console)
+        root.setLevel(logging.INFO)
+    if not args.fast:  # one thread, as 1.x's command line (takes effect for libraries not loaded yet)
+        for v in THREAD_VARIABLES:
+            os.environ.setdefault(v, "1")
+    return run_model(args)
+
+
+def imported_extensions() -> list[str]:
+    """
+    The folders (a package's) or names (a single module's) of the modules this
+    process imported that added steps to 1.x's workflow, other than 1.x's
+    own: the extensions a program imported before calling 1.x's run.
+    """
+    steps = sys.modules.get("activitysim.core.workflow.steps")
+    library = getattr(steps, "_STEP_LIBRARY", None) or {}
+    found: list[str] = []
+    for func in list(library.values()):
+        try:  # 1.x registers a wrapper around the step's own function
+            wrapped = inspect.getclosurevars(func).nonlocals.get("wrapped_func", func)
+        except (TypeError, ValueError):
+            wrapped = func
+        top = (getattr(wrapped, "__module__", None) or "").split(".")[0]
+        if not top or top in ("activitysim", "asim_core", "__main__"):
+            continue
+        module = sys.modules.get(top)
+        path = getattr(module, "__file__", None)
+        if not path:
+            continue
+        # a package by its folder; a single module by its name, as 1.x's --ext takes them
+        place = os.path.dirname(path) if os.path.basename(path) == "__init__.py" else top
+        if place not in found:
+            found.append(place)
+    return found
 
 
 def verify_model(args) -> int:
@@ -314,12 +384,6 @@ def _write_fallbacks(output_dir: Path) -> None:
 
 def run_model(args) -> int:
     from . import log
-    from .bridge import asim1_available
-    from .profiler import Profiler
-    from .runner import Runner
-    from .seams import Engine
-    from .skims import prepare_skims_from_settings
-    from .store import Store
 
     logger = log.setup()
     if args.resume:
@@ -328,6 +392,32 @@ def run_model(args) -> int:
     os.chdir(working)  # relative paths in the settings (e.g. network_cache_dir) as 1.x reads them
     output_dir = working / (args.output or "output")
     output_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log.file_settings(configs)  # the log file the region's logging.yaml asks 1.x for, if any
+    if log_file:
+        log.open_file(output_dir / "log" / log_file["name"], log_file)
+    try:
+        return _run(args, working, configs, data_dirs, ext, output_dir)
+    except SystemExit as stop:
+        if isinstance(stop.code, str):
+            logger.error("%s", stop.code)
+        raise
+    except BaseException:
+        logger.exception("run: stopped")  # (1.x: "activitysim run encountered an unrecoverable error")
+        raise
+    finally:
+        log.close_file()
+
+
+def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
+    from . import log
+    from .bridge import asim1_available
+    from .profiler import Profiler
+    from .runner import Runner
+    from .seams import Engine
+    from .skims import prepare_skims_from_settings
+    from .store import Store
+
+    logger = log.setup()
     t0 = time.perf_counter()
     settings, models, households, spec, components, not_built = _plan(args, configs, data_dirs, ext, output_dir)
     missing = [s for s in models if s not in components]
@@ -345,7 +435,9 @@ def run_model(args) -> int:
         if not asim1_available():
             raise SystemExit("asim_core: steps " + ", ".join(bridged) + " need ActivitySim 1.x's own code, but "
                              "ActivitySim isn't installed here (pip install activitysim, or the region's build)")
+    skims_t0 = time.perf_counter()
     skims = prepare_skims_from_settings(configs, data_dirs, output_dir)
+    skims_s = time.perf_counter() - skims_t0
     logger.info("run: skims ready in %.1f s", time.perf_counter() - t0)
     base_seed = int(settings.get("rng_base_seed") or 0)
     # 1.x's skip_failed_choices (on by default): households whose choices fail are set aside (skipped.py)
@@ -383,30 +475,45 @@ def run_model(args) -> int:
         if runner.skipped.ids:  # as 1.x's run summary
             logger.warning("run: %s", runner.skipped.summary())
         timings = None
-    _write_timing_log(output_dir, profiler, timings)
+    _write_timing_log(output_dir, profiler, timings, skims_s)
     _write_fallbacks(output_dir)
     logger.info("run: done in %.1f s (%s)", time.perf_counter() - run_t0, log.tables_rows(
         store, [t for t in ("households", "persons", "tours", "trips") if t in store]) or "no tables")
     return 0
 
 
-def _write_timing_log(output_dir: Path, profiler, timings) -> None:
-    """Each step's time, as 1.x's timing_log.csv (process_name, model_name, seconds, minutes); in a
-    multiprocess run, a step run in processes by its slowest process."""
+def _write_timing_log(output_dir: Path, profiler, timings, skims_s: float = 0.0) -> None:
+    """
+    1.x's timing_log.csv (process_name, model_name, seconds, minutes, notes),
+    added to as 1.x adds to it, so each run's rows follow the last run's. In
+    one process, each step by MainProcess. In a multiprocess run, as 1.x's:
+    first MainProcess's mp_setup_skims (here, the skims made ready), then
+    each group's steps by the group's name (1.x: by its first process, e.g.
+    mp_initialize); a step run in processes, by its slowest process.
+    """
     import csv
 
-    rows = [("MainProcess", r.step, r.wall_s) for r in profiler.records]
-    for t in timings or ():
-        per_step: dict[str, float] = {}
-        for steps in t.get("process_steps") or ():
-            for s in steps:
-                per_step[s["step"]] = max(per_step.get(s["step"], 0.0), s["wall_s"] or 0.0)
-        rows += [(t["group"], step, secs) for step, secs in per_step.items()]
+    if timings is None:
+        rows = [("MainProcess", r.step, r.wall_s) for r in profiler.records]
+    else:
+        rows = [("MainProcess", "mp_setup_skims", skims_s)]
+        owner = {step: t["group"] for t in timings for step in t.get("steps") or ()}
+        for t in timings:
+            if t.get("process_steps"):
+                per_step: dict[str, float] = {}
+                for steps in t["process_steps"]:
+                    for s in steps:
+                        per_step[s["step"]] = max(per_step.get(s["step"], 0.0), s["wall_s"] or 0.0)
+                rows += [(t["group"], step, secs) for step, secs in per_step.items()]
+            else:
+                rows += [(t["group"], r.step, r.wall_s) for r in profiler.records if owner.get(r.step) == t["group"]]
     path = output_dir / "log" / "timing_log.csv"
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", newline="", encoding="utf-8") as f:
+    new = not path.exists() or path.stat().st_size == 0
+    with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["process_name", "model_name", "seconds", "minutes", "notes"])
+        if new:
+            w.writerow(["process_name", "model_name", "seconds", "minutes", "notes"])
         for proc, step, secs in rows:
             w.writerow([proc, step, round(secs, 1), round(secs / 60, 1), ""])
 

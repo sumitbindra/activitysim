@@ -133,3 +133,32 @@ def test_assigned_columns_keep_1x_dtype(old_kind, new_kind):
     got = _assigned(old.copy(), new.copy())
     assert got.dtype == ref["c"].dtype
     assert pd.Series(got).equals(ref["c"])
+
+
+@pytest.mark.parametrize("old_kind", ["i64", "i8", "i32", "f64", "f32", "bool"])
+@pytest.mark.parametrize("new_kind", ["i64", "i8", "f64", "f64int", "bool"])
+def test_updating_some_rows_keeps_1x_dtype_without_warnings(old_kind, new_kind):
+    """tours.assign_in_place on some of the table's rows (as trip_destination renumbers the trips
+    left after failed ones): the dtypes as 1.x's assign_in_place (pandas turns an int8 column into
+    int64), and none of pandas' warnings about it."""
+    pytest.importorskip("activitysim")
+    from activitysim.core.util import assign_in_place as assign_1x
+
+    from asim_core.components.tours import assign_in_place
+
+    values = {"i64": np.array([1, 2, 3, 4], dtype=np.int64), "i8": np.array([1, 2, 3, 4], dtype=np.int8),
+              "i32": np.array([1, 2, 3, 4], dtype=np.int32), "f64": np.array([1.5, 2.0, 3.0, 4.0]),
+              "f64int": np.array([1.0, 2.0, 3.0, 4.0]), "f32": np.array([1.5, 2, 3, 4], dtype=np.float32),
+              "bool": np.array([True, False, True, False])}
+    df = pd.DataFrame({"c": values[old_kind], "other": [7, 8, 9, 10]}, index=[10, 11, 12, 13])
+    df2 = pd.DataFrame({"c": values[new_kind][::-1][:2]}, index=[13, 11])
+    ref = df.copy()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assign_1x(ref, df2.copy())
+    got = df.copy()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        assign_in_place(got, df2.copy())
+    assert got.dtypes.equals(ref.dtypes)
+    assert got.equals(ref)

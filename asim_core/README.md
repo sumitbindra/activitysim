@@ -179,6 +179,22 @@ as 1.x does), without running anything:
 asim_core check -w path/to/model -c configs -d data -e extensions
 ```
 
+**A program that runs 1.x in its own process runs asim_core the same way.**
+`asim_core.cli` has 1.x's `add_run_args(parser)` and `run(args)` (from
+`activitysim.cli.run`), so a model's launcher script that does
+
+```python
+from activitysim.cli.run import add_run_args, run
+```
+
+runs asim_core with that one line changed to
+`from asim_core.cli import add_run_args, run`. As with 1.x, extension
+steps the program imported itself (`importlib.import_module("extensions")`)
+are used without `-e`: asim_core finds the package from the steps it added to
+1.x, and uses its `asim_core_steps` (or 1.x's code for the rest). As with 1.x
+on Windows, the program's own code must sit under
+`if __name__ == "__main__":`, since worker processes import it again.
+
 To check a run against 1.x's on the same inputs (sharrow off), file by file:
 
 ```bash
@@ -355,6 +371,24 @@ every process:
 A failing step is named, with its error, before the error goes on.
 `ASIM_CORE_LOG` sets the level (`DEBUG`, `INFO`, the default, `WARNING`);
 `off` turns the log off.
+
+The log also goes to the file the model's `logging.yaml` asks 1.x for
+(usually `output/log/activitysim.log`, in its format and mode), and each
+worker process's to its own (`log/mp_households_3-activitysim.log`), as 1.x's.
+In a multiprocess run the main log also has 1.x's own progress lines, so
+programs that follow a 1.x run's log (a memory monitor, a performance
+report) follow asim_core's:
+
+```
+13/12/2026 04:40:58 - INFO - activitysim.core.mp_tasks - run_sub_simulations step mp_households models resume_after None
+13/12/2026 04:40:58 - INFO - activitysim.core.mp_tasks - start process mp_households_0
+13/12/2026 04:41:04 - INFO - activitysim.core.mp_tasks - mp_households_1 school_location : 0.064 seconds (0.0 minutes)
+```
+
+`log/timing_log.csv` is 1.x's too, added to by each run: in a multiprocess
+run, `MainProcess`'s `mp_setup_skims` first (asim_core: making the skims
+ready), then each group's steps under the group's name (a step run in
+processes, by its slowest process; 1.x: by its first).
 
 ### The output steps' helpers
 
