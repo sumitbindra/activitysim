@@ -152,7 +152,7 @@ def tour_destination_component(
 ) -> Component:
     """A destination for each tour of ``category`` (1.x's run_tour_destination). ``defaults``:
     values for settings the file leaves out (1.x's future_component_settings). ``filter_col``:
-    only the tours where this column is true (SANDAG's external tours)."""
+    only the tours where this column is true (e.g. a region's external tours)."""
     STEP, CATEGORY = step, category  # noqa: N806 (the module's names, for this step)
     configs_dirs = [Path(d) for d in configs_dirs]
     path = find_config_file(configs_dirs, settings_file)
@@ -247,7 +247,7 @@ def tour_destination_component(
         ids = ctx.ids("tours")
         cat = np.asarray(plain(ctx.column("tours", "tour_category")))
         rows_all = np.flatnonzero(cat == CATEGORY)
-        if filter_col:  # SANDAG: (tours.tour_category == ...) & (tours.is_external_tour == True)
+        if filter_col:  # 1.x's CHOOSER_FILTER_COLUMN_NAME: the tours of the category with this column true
             keep = np.asarray(plain(ctx.column("tours", filter_col)), dtype=object) == True  # noqa: E712
             rows_all = rows_all[keep[rows_all]]
         if resolved.get("pure_escort"):  # their destination is the school (1.x leaves them out)

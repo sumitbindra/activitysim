@@ -213,3 +213,27 @@ def test_checkpoint_timestamps_are_each_runs_own(tmp_path):
     assert same[1] == "exact" and "timestamps aside" in same[2]
     (other,) = compare_output_files(a, c)
     assert other[1] == "different" and "tours" in other[2]
+
+
+def test_core_steps_are_1x_own_steps():
+    """asim_core's own steps are ActivitySim 1.x's own models and output steps; a region's steps stay in its
+    extensions folder (asim_core_steps), however general the pieces they're built from. A core step that
+    1.x doesn't have would be a region's step folded into the core."""
+    import ast
+
+    from asim_core.model import STEPS, step_name
+
+    repo = Path(__file__).resolve().parents[2]
+    folders = [repo / "activitysim" / "abm" / "models", repo / "activitysim" / "core" / "steps"]
+    if not all(f.is_dir() for f in folders):
+        pytest.skip("needs ActivitySim 1.x's source (this repository)")
+    steps_1x = set()
+    for folder in folders:
+        for path in folder.rglob("*.py"):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.FunctionDef) and any("workflow.step" in ast.unparse(d)
+                                                             for d in node.decorator_list):
+                    steps_1x.add(node.name)
+    core = {step_name(make) for make in STEPS}
+    assert len(core) == len(STEPS)
+    assert core <= steps_1x, f"core steps that aren't 1.x's own: {sorted(core - steps_1x)}"

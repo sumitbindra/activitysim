@@ -184,8 +184,8 @@ class Choosers:
 class Computed:
     """
     Columns a step works out for its choosers once they are picked, before
-    the preprocessor and the choice (SANDAG's external identification: each
-    chooser's closest external station). ``reads``: the choosers' columns it
+    the preprocessor and the choice (e.g. a region's own step that finds each
+    chooser's closest station). ``reads``: the choosers' columns it
     uses; ``needs(available)``: what else it reads from the store (skims,
     land use ...); ``function(ctx, cols, ids)``: the new columns.
     """
@@ -199,7 +199,7 @@ class Computed:
 @dataclass
 class TargetShare:
     """
-    1.x's iterations towards a target share (SANDAG's AV ownership): the
+    Runs towards a target share, as a region's own step may calibrate one: the
     model runs up to ``iterations`` times, each with new random draws; after
     each, unless the share of choosers choosing ``alternative`` is within
     ``tolerance`` of ``target``, the constant ``coefficient`` moves by
@@ -277,7 +277,7 @@ def simple_choice_component(
     ``annotations`` (``annotate.Annotation``): 1.x's annotate_<table>, run
     after the choice on the whole tables. ``computed``: columns worked out
     for the choosers before the preprocessor (see ``Computed``);
-    ``target_share``: 1.x's runs towards a target share (see ``TargetShare``).
+    ``target_share``: runs towards a target share (see ``TargetShare``).
     """
     nests = definition.nest_tree()  # None for multinomial logit
     coef = definition.coefficient_matrix()
