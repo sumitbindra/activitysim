@@ -15,12 +15,12 @@ from asim_core.spec.translate import INDEX
 CONSTANTS = {"BANDS": ["lo", "mid"], "LIMIT": 5}
 
 ROWS = [
-    ("band", "np.select([df.a < 2, df.a < LIMIT], BANDS, default='hi')"),  # np.select: not translated
+    ("band", "np.array(BANDS + ['hi'])[np.digitize(df.a, [2, LIMIT])]"),  # np.digitize: not translated
     ("up", "df.name.str.upper()"),                                          # .str.upper(): not translated
     ("label", "band + '_' + up"),                                           # translated, reading both
     ("row_max", "df[['a', 'b']].max(axis=1)"),                              # row by row (axis=1)
     ("zone_area", "reindex(land_use.area, df.zone).fillna(0).astype(int)"),  # translated
-    ("near", "np.select([skims['DIST'] < 1.5], [1], default=0) + (0 if 'x' in df.columns else 10)"),
+    ("near", "np.digitize(skims['DIST'], [1.5]) + (0 if 'x' in df.columns else 10)"),
     ("named", "df.get('missing', pd.Series(7, index=df.index)).map(lambda x: x * 2)"),
     ("first_word", "df.name.apply(lambda s: s.split('-')[0])"),
 ]
@@ -78,12 +78,12 @@ def test_values_match_python_eval_and_what_they_read_is_known():
 
 def test_a_missing_column_is_still_found_when_the_model_loads():
     with pytest.raises(ValueError, match="no column 'nope'"):
-        _spec([("x", "np.select([df.nope > 1], [1], default=0)")]).bind({"a"})
+        _spec([("x", "np.digitize(df.nope, [1])")]).bind({"a"})
 
 
 def test_random_draws_are_left_to_the_translator():
     with pytest.raises(ValueError, match="random draws must follow 1.x's streams"):
-        _spec([("x", "np.select([rng.random_for_df(df)[:, 0] > 0.5], [1], default=0)")]).bind({"a"})
+        _spec([("x", "np.digitize(rng.random_for_df(df)[:, 0], [0.5])")]).bind({"a"})
 
 
 def test_across_rows_only_where_every_row_is_evaluated_at_once():
@@ -97,7 +97,7 @@ def test_across_rows_only_where_every_row_is_evaluated_at_once():
 
 def test_an_unknown_name_is_found_when_the_model_loads():
     with pytest.raises(ValueError, match="unknown name 'NOT_A_CONSTANT'"):
-        _spec([("x", "np.select([df.a > NOT_A_CONSTANT], [1], default=0)")]).bind({"a"})
+        _spec([("x", "np.digitize(df.a, [NOT_A_CONSTANT])")]).bind({"a"})
 
 
 def test_a_model_with_formulas_only_1x_evaluates_gives_1x_files(tmp_path):
@@ -120,11 +120,11 @@ def test_a_model_with_formulas_only_1x_evaluates_gives_1x_files(tmp_path):
         (overlay / name).write_text(text, encoding="utf-8")
 
     add_rows("annotate_persons.csv", [
-        ',age_band,"np.select([persons.age < 18, persons.age < 65], [\'child\', \'adult\'], default=\'senior\')"',
+        ',age_band,"np.array([\'child\', \'adult\', \'senior\'])[np.digitize(persons.age, [18, 65])]"',
         ',age_rank,"persons.age.rank(method=\'first\')"'])  # across rows: an annotation sees every row
     # the same values as rows the model has, made in ways only 1.x evaluates (so the choices use them)
     add_rows("tour_mode_choice_annotate_choosers_preprocessor.csv", [
-        ',is_joint,"np.select([df.tour_category == \'joint\'], [True], default=False) '
+        ',is_joint,"df.tour_category.apply(lambda c: c == \'joint\') '
         'if \'tour_category\' in df.columns else False"'])
     add_rows("trip_mode_choice_annotate_trips_preprocessor.csv", [
         ',is_joint,"df[[\'number_of_participants\']].max(axis=1).gt(1)"'])
