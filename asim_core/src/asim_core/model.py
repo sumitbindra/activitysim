@@ -59,13 +59,14 @@ from .components import (
     work_from_home,
     workplace_location,
 )
+from .components.input_checker import input_checker
 from .components.output import track_skim_usage, write_data_dictionary, write_tables
 from .components.summarize import summarize
 from .components.trip_matrices import write_trip_matrices
 from .spec.translate import FormulaError
 
 # every step asim_core can run, as factories taking the example's configs folders
-STEPS = [initialize_proto_population, compute_disaggregate_accessibility, initialize_landuse, initialize_households, compute_accessibility, school_location,
+STEPS = [input_checker, initialize_proto_population, compute_disaggregate_accessibility, initialize_landuse, initialize_households, compute_accessibility, school_location,
          workplace_location, work_from_home, transit_pass_subsidy, transit_pass_ownership, auto_ownership,
          vehicle_type_choice,
          free_parking, telecommute_frequency, telecommute_status, cdap_simulate, mandatory_tour_frequency,
@@ -96,7 +97,7 @@ def build_steps(configs: Sequence[str | Path], data_dirs: Sequence[str | Path],
                 households_sample_size: int | None = None,
                 not_built: dict[str, str] | None = None, only: Collection[str] | None = None,
                 bridge=None, models: Sequence[str] | None = None,
-                ext: Sequence[str | Path] = ()) -> list[Component]:
+                ext: Sequence[str | Path] = (), data_model_dirs: Sequence[str | Path] = ()) -> list[Component]:
     """
     The steps asim_core can run for these configs (``only``: just these
     steps, e.g. a worker process's). A step whose configs use something
@@ -104,7 +105,8 @@ def build_steps(configs: Sequence[str | Path], data_dirs: Sequence[str | Path],
     ``not_built`` (factory name -> first line of the error).
 
     ``ext``: the region's extensions folders (1.x's ``-e``; default: the
-    bridge's). Steps their ``asim_core_steps`` define (``extension.py``) run
+    bridge's). ``data_model_dirs``: 1.x's ``--data_model`` (default: ``data_model``
+    in the model's folder), where input_checker finds the region's checks. Steps their ``asim_core_steps`` define (``extension.py``) run
     in asim_core, in place of the bridge and of asim_core's own step of that
     name.
 
@@ -129,7 +131,9 @@ def build_steps(configs: Sequence[str | Path], data_dirs: Sequence[str | Path],
         if step_name(make) in forced or step_name(make) in region_steps:
             continue
         try:
-            if make is initialize_households or make in SHADOW_PRICED:
+            if make is input_checker:
+                out.append(make(configs, data_dirs, data_model_dirs=data_model_dirs))
+            elif make is initialize_households or make in SHADOW_PRICED:
                 out.append(make(configs, data_dirs, households_sample_size=households_sample_size))
             elif make in READS_INPUTS:
                 out.append(make(configs, data_dirs))

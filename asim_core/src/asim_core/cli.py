@@ -73,7 +73,8 @@ def main(argv=None) -> int:
     run.add_argument("-g", "--chunk_size", type=int, help=argparse.SUPPRESS)
     run.add_argument("--chunk_training_mode", help=argparse.SUPPRESS)
     run.add_argument("--persist-sharrow-cache", action="store_true", help=argparse.SUPPRESS)
-    run.add_argument("--data_model", action="append", help=argparse.SUPPRESS)
+    run.add_argument("--data_model", action="append", metavar="PATH",
+                     help="the data model folder, with input_checker's checks (default: data_model)")
     run.add_argument("-r", "--resume", metavar="STEP", help="resume after a step (not supported yet)")
     run.add_argument("-p", "--pipeline", metavar="FILE", help=argparse.SUPPRESS)
     check = sub.add_parser("check", help="say which steps asim_core runs and which run with 1.x's code")
@@ -144,6 +145,12 @@ def _model_paths(args):
     return working, configs, data_dirs, ext
 
 
+def _data_model(args) -> list[Path]:
+    """1.x's --data_model folders (input_checker's checks), relative to the working folder."""
+    working = Path(args.working_dir).resolve() if args.working_dir else Path.cwd()
+    return [working / d for d in (getattr(args, "data_model", None) or [])]
+
+
 def _plan(args, configs, data_dirs, ext, output_dir):
     """The settings, the models list, and the steps: asim_core's, and 1.x's code through the bridge."""
     from .bridge import BridgeSpec
@@ -163,7 +170,7 @@ def _plan(args, configs, data_dirs, ext, output_dir):
         households_sample_size=households)
     not_built: dict[str, str] = {}
     components = {c.name: c for c in build_steps(configs, data_dirs, households, not_built, bridge=spec,
-                                                 models=models, ext=ext)}
+                                                 models=models, ext=ext, data_model_dirs=_data_model(args))}
     return settings, models, households, spec, components, not_built
 
 
@@ -230,6 +237,12 @@ def check_model(args) -> int:
         lines.append("\nIn full:")
         lines += [f"\n{step}: {why}" for step, why in long]
     status = 1 if missing else 0
+    from .skims import skim_setup_problems
+
+    skim_problems = skim_setup_problems(configs, data_dirs)
+    if skim_problems:
+        lines.append("\nSkims (network_los.yaml): " + "; ".join(skim_problems))
+        status = 1
     startup, status_startup = _startup_check(models, components)
     lines += startup
     status = max(status, status_startup)
@@ -353,7 +366,8 @@ def run_model(args) -> int:
             for g in groups:  # 1.x's -m N: every group's processes
                 g.num_processes = args.multiprocess
         model = ModelFiles(tuple(str(c) for c in configs), tuple(str(d) for d in data_dirs), str(skims.path),
-                           (), base_seed, households, bridge=spec, ext=tuple(ext), **skip_settings)
+                           (), base_seed, households, bridge=spec, ext=tuple(ext),
+                           data_model=tuple(str(d) for d in _data_model(args)), **skip_settings)
         store, history, timings = run_in_groups(groups, components, model, store, run_dir, skims, engine,
                                                 profiler, args.threads_per_process, save_outputs=False,
                                                 output_dir=output_dir)

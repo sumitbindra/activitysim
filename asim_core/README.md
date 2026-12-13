@@ -420,10 +420,23 @@ written (`components/free_parking.py`).
 ## Not supported yet
 
 `override_hh_ids`, annotations of tours and trips outside mode choice,
-Parquet skim files, three-zone systems (TAP), starting a run from asim_core's own saved
+Parquet skim files, two-zone models with renumbered zones, three-zone systems (TAP), starting a run from asim_core's own saved
 state (`--resume`), estimation, and
 peak-memory measurement on macOS. The loader names any unsupported setting
-it finds instead of running a partial model.
+it finds instead of running a partial model, and `asim_core check` lists
+them, the skims' settings included, before a run.
+
+asim_core has 50 of 1.x's 54 steps; every step the example models run is
+among them, so they run with no 1.x code. Not yet: `initialize_tours`,
+`tour_od_choice` and `tour_scheduling_probabilistic` (tour-based models such
+as visitor and cross-border travel) and `coalesce_estimation_data_bundles`
+(estimation); a model that uses them runs them with 1.x's code. Every step
+asim_core has is one of 1.x's (a test keeps it so).
+
+`input_checker` runs the region's checks (its `data_model` folder) on the
+tables as asim_core reads them and writes 1.x's `input_checker.log`, byte
+for byte. The check file imports 1.x's module, so 1.x has to be installed
+for it; nothing of 1.x's pipeline or skims is loaded.
 
 Multiprocessing works as 1.x's, from the same settings: every output file
 1.x's in as many processes (MTC, SANDAG one-zone, and SANDAG two-zone with

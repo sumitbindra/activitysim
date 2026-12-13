@@ -165,12 +165,15 @@ def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
     if needs:
         raise NotImplementedError(f"{settings_file}: annotations read other tables {sorted(needs)}")
 
-    # two-zone models: 1.x makes land_use_taz (the TAZs, from the land use's TAZ column) when it first
-    # loads the zone system, right after the land use
+    # two-zone models: 1.x makes land_use_taz when it first loads the zone system, right after the land
+    # use: read from its own file if input_table_list has it (renames, kept columns, recodes, sorted by
+    # TAZ), else the TAZs found in the land use's TAZ column
     two_zone = _zone_system(configs_dirs) != 1
-    if two_zone and any(sp.tablename == "land_use_taz" for sp in specs):
-        raise NotImplementedError("land_use_taz read from an input file is not supported yet")
-    taz_columns = ["_original_TAZ"] if recode else []
+    taz_from_file = two_zone and any(sp.tablename == "land_use_taz" for sp in specs)
+    if taz_from_file:
+        taz_columns = table_columns(_spec(specs, "land_use_taz"), data_dirs, recode=recode)
+    else:
+        taz_columns = ["_original_TAZ"] if recode else []
     if two_zone and "TAZ" not in _columns(columns, annotations, "land_use"):
         raise ValueError("a two-zone model's land use needs a TAZ column")
     resolved: dict = {}
@@ -193,14 +196,21 @@ def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
     provides = resolve_provides({})
 
     def run(ctx: StepContext):
-        lu = _read(specs, {"land_use"}, data_dirs, csv_reader, recode)["land_use"]
+        make_taz = resolved.get("make_taz", two_zone)
+        names = {"land_use", "land_use_taz"} if make_taz and taz_from_file else {"land_use"}
+        tables = _read(specs, names, data_dirs, csv_reader, recode)
+        lu = tables["land_use"]
         if not lu.index.is_monotonic_increasing:  # 1.x sorts land use by zone
             lu = lu.sort_index()
         ctx.create_table(Table.from_pandas("land_use", lu))
         made: dict = {}
         annotate.run(ctx, bound, made)
         out = {"land_use": _final(lu, "land_use", made.get("land_use", {}))}
-        if resolved.get("make_taz", two_zone):  # 1.x's land_use_taz table function
+        if make_taz and taz_from_file:  # 1.x's land_use_taz table function, from the file
+            taz = tables["land_use_taz"]
+            out["land_use_taz"] = Table.from_pandas(
+                "land_use_taz", taz if taz.index.is_monotonic_increasing else taz.sort_index())
+        elif make_taz:  # 1.x's land_use_taz table function: the TAZs the land use has
             tazs = np.unique(lu["_original_TAZ"] if recode and "_original_TAZ" in lu else lu["TAZ"])
             out["land_use_taz"] = (Table("land_use_taz", np.arange(len(tazs)), "TAZ", {"_original_TAZ": tazs})
                                    if recode else Table("land_use_taz", tazs, "TAZ", {}))

@@ -545,6 +545,35 @@ def skim_period_labels(configs_dirs: Sequence[str | Path]) -> list[str] | None:
     return None if labels is None else list(dict.fromkeys(labels))
 
 
+def skim_setup_problems(configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | Path]) -> list[str]:
+    """What in network_los.yaml asim_core can't run yet, found without reading the skims (asim_core check):
+    the problems ``prepare_skims_from_settings`` and the two-zone tables would stop the run on."""
+    from .spec.legacy import read_settings
+
+    problems = []
+    try:
+        los = read_settings(configs_dirs, "network_los.yaml")
+    except FileNotFoundError as err:
+        return [str(err)]
+    zone_system = int(los.get("zone_system", 1))
+    if zone_system not in (1, 2):
+        problems.append(f"zone_system {zone_system} is not supported yet")
+    if zone_system == 2 and land_use_zones_recoded(configs_dirs):
+        problems.append("two-zone models with renumbered zones (recode_columns) are not supported yet")
+    try:
+        omx_files_from_settings(configs_dirs, data_dirs)
+    except (NotImplementedError, ValueError, FileNotFoundError) as err:
+        problems.append(str(err))
+    if zone_system == 2:
+        mtm = los.get("maz_to_maz") or {}
+        blend = mtm.get("max_blend_distance") or {}
+        name = mtm.get("blend_distance_skim_name")
+        if isinstance(blend, dict) and any(v and v > 0 for v in blend.values()) and name is None:
+            problems.append("maz_to_maz.max_blend_distance above 0 needs blend_distance_skim_name "
+                            "(1.x looks the distance up under that name)")
+    return problems
+
+
 def land_use_zones_recoded(configs_dirs: Sequence[str | Path]) -> bool:
     """
     True if settings.yaml renumbers land_use zone IDs from 0. As in 1.x, that

@@ -77,6 +77,7 @@ class ModelFiles:
     households_sample_size: int | None = None
     bridge: object = None  # a bridge.BridgeSpec: steps run with ActivitySim 1.x's own code (bridge.py)
     ext: tuple[str, ...] = ()  # the region's extensions folders: its steps written for asim_core (extension.py)
+    data_model: tuple[str, ...] = ()  # 1.x's --data_model (input_checker; default: data_model next to configs)
     # 1.x's skip_failed_choices and fraction_of_failed_choices_allowed (skipped.py; 1.x's defaults)
     skip_failed_choices: bool = True
     fraction_of_failed_choices_allowed: float = 0.001
@@ -273,7 +274,8 @@ def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: s
     from .skims import open_skims
 
     components = {c.name: c for c in build_steps(model.configs, model.data_dirs, model.households_sample_size,
-                                                 only=set(steps), bridge=model.bridge, ext=model.ext)}
+                                                 only=set(steps), bridge=model.bridge, ext=model.ext,
+                                                 data_model_dirs=model.data_model)}
     missing = [s for s in steps if s not in components]
     if missing:
         raise ValueError(f"process {k}: steps asim_core can't run for these configs: {missing}")

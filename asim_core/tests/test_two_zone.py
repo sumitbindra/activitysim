@@ -195,3 +195,78 @@ def test_maz_for_taz_is_1x(monkeypatch):
         assert got["zone"].tolist() == want.dest_MAZ.tolist()
         assert got["prob"].dtype == want.prob.dtype and np.array_equal(got["prob"], want.prob.to_numpy())
         assert got["pick_count"].tolist() == want.pick_count.tolist()
+
+
+def _blended_store(two_zone, tmp_path, blend):
+    taz, _, walk, bike = two_zone
+    data = tmp_path / "data"  # the fixture's files
+    los = {"zone_system": 2, "maz": "land_use.csv", "maz_to_maz": {
+        "tables": ["maz_maz_walk.csv", "maz_maz_bike.csv"], "max_blend_distance": blend,
+        "blend_distance_skim_name": "DISTWALK"}}
+    return two_zone_skims(taz, los, [data])
+
+
+def test_blending_maz_and_taz_values_as_1x(two_zone, tmp_path):
+    """maz_to_maz.max_blend_distance: a listed pair's value is the TAZ skim's share distance / max (at most 1)
+    of the TAZ value plus the rest of the MAZ-to-MAZ value; unlisted pairs the TAZ value (1.x's
+    sparse_lookup). The distance is blend_distance_skim_name's; a pair missing there is missing."""
+    taz, plain, walk, bike = two_zone
+    skims = _blended_store(two_zone, tmp_path, {"BIKE_TIME": 1.0})
+    mazs = np.array(list(MAZ_TAZ))
+    o_maz, d_maz = (a.ravel() for a in np.meshgrid(mazs, mazs, indexing="ij"))
+    pairs = ZonePairs(skims.positions(o_maz), skims.positions(d_maz), skims.shape[1])
+    got = skims.values_at("BIKE_TIME", pairs)
+    # 1.x's steps: the table's values (missing where unlisted), the TAZ backstop, the distance pairs
+    ceiling = max(MAZ_TAZ) + 1
+    keys = o_maz * ceiling + d_maz
+    values = bike.set_index(bike.OMAZ * ceiling + bike.DMAZ).BIKE_TIME.astype(np.float32).reindex(keys).to_numpy()
+    distance = walk.set_index(walk.OMAZ * ceiling + walk.DMAZ).DISTWALK.astype(np.float32).reindex(keys).to_numpy()
+    taz_pos = {t: i for i, t in enumerate(TAZ)}
+    backstop = np.asarray(taz["BIKE_TIME"])[[taz_pos[MAZ_TAZ[m]] for m in o_maz], [taz_pos[MAZ_TAZ[m]] for m in d_maz]]
+    fractions = np.minimum(distance / 1.0, 1)
+    want = np.where(np.isnan(values), backstop, fractions * backstop + (1 - fractions) * values).astype(np.float32)
+    np.testing.assert_array_equal(got, want)
+    blended = (o_maz == 101) & (d_maz == 102)  # listed in both tables: 0.25 of the TAZ value
+    assert got[blended][0] == np.float32(0.25 * backstop[blended][0] + 0.75 * 1.25)
+    assert np.isnan(got[(o_maz == 202) & (d_maz == 203)][0])  # listed for bike, no walk distance
+    # skims without a blend distance are as before
+    np.testing.assert_array_equal(skims.values_at("DIST", pairs), plain.values_at("DIST", pairs))
+
+
+def test_a_single_blend_distance_blends_nothing_as_1x(two_zone, tmp_path):
+    """1.x keeps a single number as {'DEFAULT': n} and looks the distance up by the skim's name, so no skim
+    is blended; 0 is no blending either."""
+    taz, plain, _, _ = two_zone
+    mazs = np.array(list(MAZ_TAZ))
+    o_maz, d_maz = (a.ravel() for a in np.meshgrid(mazs, mazs, indexing="ij"))
+    for blend in (5, {"BIKE_TIME": 0}):
+        skims = _blended_store(two_zone, tmp_path, blend)
+        pairs = ZonePairs(skims.positions(o_maz), skims.positions(d_maz), skims.shape[1])
+        np.testing.assert_array_equal(skims.values_at("BIKE_TIME", pairs), plain.values_at("BIKE_TIME", pairs))
+
+
+def test_psrc_example_as_1x(tmp_path):
+    """1.x's PSRC example (two zones): land_use_taz read from its own file (taz.csv), the land use's TAZ
+    column, and maz_to_maz.max_blend_distance of 0 (no blending). Every step in asim_core, none with 1.x's
+    code, and every output file 1.x's."""
+    pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from asim_core.output_compare import compare_output_files
+
+    psrc = Path(__file__).resolve().parents[2] / "activitysim" / "examples" / "placeholder_psrc"
+    common = ["-c", "configs", "-d", "data"]
+    check = subprocess.run([sys.executable, "-m", "asim_core", "check", "-w", str(psrc), *common],
+                           capture_output=True, text=True)
+    assert check.returncode == 0 and ", 0 with 1.x's code" in check.stdout, check.stdout[-3000:]
+    ours = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(psrc), *common, "-o",
+                           str(tmp_path / "asim_core")], capture_output=True, text=True)
+    assert ours.returncode == 0, ours.stderr[-3000:]
+    theirs = subprocess.run([sys.executable, "-m", "activitysim", "run", *common, "-o", str(tmp_path / "asim1")],
+                            cwd=psrc, capture_output=True, text=True)
+    assert theirs.returncode == 0, theirs.stderr[-3000:]
+    rows = compare_output_files(tmp_path / "asim_core", tmp_path / "asim1")
+    different = [r for r in rows if r[1] != "exact"]
+    assert len(rows) >= 16 and not different, different

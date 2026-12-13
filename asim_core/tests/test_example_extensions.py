@@ -34,7 +34,8 @@ def _overlay(tmp_path: Path, households: int) -> Path:
 
 def test_semcog_steps_written_for_asim_core(tmp_path):
     """SEMCOG's four steps (university zones, university parking, parking trips): the same output files as
-    the same steps run by 1.x's code, and as 1.x's own run of the model."""
+    the same steps run by 1.x's code, and as 1.x's own run of the model. Every step runs in asim_core
+    (input_checker too: the same input_checker.log as 1.x's)."""
     pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
     model = EXAMPLES / "production_semcog"
     ext = extensions_with_asim_core_steps(model, PORTS / "production_semcog", tmp_path / "extensions")
@@ -53,6 +54,9 @@ def test_semcog_steps_written_for_asim_core(tmp_path):
     rows = compare_output_files(tmp_path / "verify" / "asim_core_steps", tmp_path / "asim1")
     different = [r for r in rows if r[1] != "exact"]
     assert len(rows) >= 16 and not different, different
+    # input_checker (1.x's own step, run by asim_core): the same report
+    assert ((tmp_path / "verify" / "asim_core_steps" / "input_checker.log").read_bytes()
+            == (tmp_path / "asim1" / "input_checker.log").read_bytes())
 
 
 SANDAG = Path("/home/user/sandag/sandag-abm3-example")  # github.com/ActivitySim/sandag-abm3-example

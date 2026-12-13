@@ -8,7 +8,11 @@ skim between their TAZs (1.x's ``MazSkimDict``). Some measures are kept for
 nearby MAZ pairs in MAZ-to-MAZ tables (``maz_to_maz.tables``: walk and bike
 distances and times); a lookup of one of those reads the table, and pairs
 not in it get the TAZ skim of the same name, or 0 when there is none (1.x's
-``sparse_lookup`` without blending).
+``sparse_lookup``). With ``maz_to_maz.max_blend_distance`` for a skim (a
+distance above 0), pairs in the table blend the two: the TAZ value's share is
+the pair's distance (``blend_distance_skim_name``, else the skim itself) over
+that distance, at most 1. As in 1.x, the setting is read per skim name: a
+single number (1.x stores it as ``DEFAULT``) blends no skim.
 
 ``TwoZoneSkims`` gives a step's lookups by MAZ through ``values_at`` (which
 ``StepContext.skim`` uses), so steps look skims up as in one-zone models.
@@ -38,8 +42,11 @@ class TwoZoneSkims:
 
     two_zone = True
 
-    def __init__(self, taz: SkimStore, maz_ids, taz_of_maz, maz_to_maz: pd.DataFrame | None = None):
+    def __init__(self, taz: SkimStore, maz_ids, taz_of_maz, maz_to_maz: pd.DataFrame | None = None,
+                 max_blend_distance: dict | None = None, blend_distance_skim_name: str | None = None):
         self.taz = taz
+        self.max_blend_distance = dict(max_blend_distance or {})  # skim name -> distance (1.x's, by name)
+        self.blend_distance_skim_name = blend_distance_skim_name
         self.zone_ids = np.asarray(maz_ids)
         self._rows = ZoneRows(self.zone_ids)
         self.taz_positions = taz.positions(np.asarray(taz_of_maz))  # each MAZ's TAZ, as a skim position
@@ -143,7 +150,21 @@ class TwoZoneSkims:
         values = np.full(len(flat), np.nan, dtype=self.sparse[name].dtype)
         values[found] = self.sparse[name][at[found]]
         missing = np.isnan(values)
-        if missing.any():
+        blend = self.max_blend_distance.get(name, 0)
+        if blend > 0:  # 1.x: the MAZ-to-MAZ value blended with the TAZ skim's, by distance
+            backstop = self._taz_values(name, pairs)
+            distance_name = self.blend_distance_skim_name
+            if distance_name != name:
+                if distance_name not in self.sparse:
+                    raise ValueError(f"maz_to_maz.blend_distance_skim_name: no MAZ-to-MAZ column "
+                                     f"{distance_name!r} to blend '{name}' by")
+                distance = np.full(len(flat), np.nan, dtype=self.sparse[distance_name].dtype)
+                distance[found] = self.sparse[distance_name][at[found]]
+            else:
+                distance = values
+            fractions = np.minimum(distance / blend, 1)
+            values = np.where(missing, backstop, fractions * backstop + (1 - fractions) * values)
+        elif missing.any():
             if name in self._base_keys:  # the TAZ skim of the same name, as 1.x's backstop
                 values = np.where(missing, self._taz_values(name, pairs), values)
             else:
@@ -182,9 +203,10 @@ def two_zone_skims(taz: SkimStore, los: dict, data_dirs: Sequence[str | Path]) -
     maz = _read(_data_file(los["maz"], data_dirs))[["MAZ", "TAZ"]].sort_values(by="MAZ")
     tables = (los.get("maz_to_maz") or {}).get("tables") or []
     tables = [tables] if isinstance(tables, str) else list(tables)
-    if (los.get("maz_to_maz") or {}).get("max_blend_distance"):
-        raise NotImplementedError("maz_to_maz.max_blend_distance (blending MAZ and TAZ values) is not "
-                                  "supported yet")
+    blend = (los.get("maz_to_maz") or {}).get("max_blend_distance") or {}
+    if isinstance(blend, (int, float)):
+        blend = {"DEFAULT": blend}  # (as 1.x: then blending no skim, which are looked up by name)
+    blend_name = (los.get("maz_to_maz") or {}).get("blend_distance_skim_name")
     ceiling = int(maz.MAZ.max()) + 1
     joined = None
     for name in tables:  # as 1.x: each table's values as the skims' type, joined on the MAZ pair
@@ -200,4 +222,5 @@ def two_zone_skims(taz: SkimStore, los: dict, data_dirs: Sequence[str | Path]) -
         pairs = joined.reset_index(drop=True)
         pairs.insert(0, "DMAZ", idx % ceiling)
         pairs.insert(0, "OMAZ", idx // ceiling)
-    return TwoZoneSkims(taz, maz.MAZ.to_numpy(), maz.TAZ.to_numpy(), pairs)
+    return TwoZoneSkims(taz, maz.MAZ.to_numpy(), maz.TAZ.to_numpy(), pairs, max_blend_distance=blend,
+                        blend_distance_skim_name=blend_name)

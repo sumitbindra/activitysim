@@ -147,7 +147,12 @@ last digit ([finding 24](../../asim1_findings/README.md)).
 - the walk and bike tables' measures for the MAZ pairs they list;
 - for any other pair, the TAZ skim of the same name, or 0.
 
-This is what 1.x's `MazSkimDict` does without blending. It was checked
+This is what 1.x's `MazSkimDict` does without blending. With
+`maz_to_maz.max_blend_distance` above 0 for a measure, a listed pair blends
+the two as 1.x does: the TAZ value's share is the pair's distance
+(`blend_distance_skim_name`) over that distance, at most 1 (a single number
+for the setting blends nothing in 1.x, as it's read per measure; asim_core
+does the same). It was checked
 against 1.x itself (`harness/check_two_zone_skims.py`): all 1,758 skims and
 measures, at 825,766 MAZ pairs, are 1.x's. Steps can also read the TAZ skims
 directly (`StepContext.taz_skim`), as 1.x's presampling does.
@@ -167,7 +172,11 @@ directly (`StepContext.taz_skim`), as 1.x's presampling does.
 - **Trip matrices**: by TAZ, with parking location's parking zones and the
   trips table SANDAG saves alongside (`SAVE_TRIPS_TABLE`).
 - **`land_use_taz`**: made when the land use is first read, as 1.x makes it
-  when it loads the zone system.
+  when it loads the zone system: from its own file if `input_table_list` has
+  one (renames, kept columns, recodes, sorted by TAZ; the land use's TAZ
+  column recoded through it), else the TAZs the land use has. 1.x's PSRC
+  example, which reads `taz.csv`, gives every output file 1.x's
+  (`test_psrc_example_as_1x`).
 - **SANDAG's settings in steps asim_core already had**:
   - annotations after tour and trip mode choice;
   - CDAP's joint tour option;
@@ -246,7 +255,9 @@ might not expect. Each is in [the findings](../../asim1_findings/README.md):
     scikit-learn);
   - unsampled destinations (`DESTINATION_SAMPLE_SIZE: 0`);
   - postprocessing tables other than the step's own.
-- **`land_use_taz` read from an input file.**
+- **Two-zone models with renumbered zones** (`recode_pipeline_columns` with
+  the land use's zones `zero-based`, as the SANDAG placeholder's two-zone
+  configs do): `asim_core check` says so before a run.
 - **SANDAG's full-scale data**: 172 GB of skims; the probe and the skim
   layout experiments are in [future_experiments.md](future_experiments.md).
 
