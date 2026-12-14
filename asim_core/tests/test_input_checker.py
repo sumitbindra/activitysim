@@ -150,3 +150,25 @@ def test_a_missing_table_is_reported_before_the_run(tmp_path):
         comp.resolve_needs({})
     (data / "made_up_links.csv").write_text("a,b\n1,2\n")
     assert comp.resolve_needs({}) == {}
+
+
+def test_checks_that_need_1x_are_reported_before_the_run_when_1x_is_missing(tmp_path, monkeypatch):
+    """The region's check file imports 1.x's input_checker module: without 1.x installed, the startup check
+    (asim_core check) says so, rather than the run stopping when the step is reached."""
+    import pytest
+
+    from asim_core.component import MissingInputError
+    from asim_core.components import input_checker as ic
+
+    configs, data = tmp_path / "configs", tmp_path / "data"
+    configs.mkdir()
+    data.mkdir()
+    (configs / "input_checker.yaml").write_text(
+        "table_list:\n  - name: made_up_links\n    is_activitysim_input: False\n"
+        "    validation:\n      method: pandera\n      class: Links\n")
+    (data / "made_up_links.csv").write_text("a,b\n1,2\n")
+    comp = ic.input_checker([configs], [data])
+    assert comp.resolve_needs({}) == {}
+    monkeypatch.setattr(ic, "_asim1_installed", lambda: False)
+    with pytest.raises(MissingInputError, match="ActivitySim 1.x has to be installed"):
+        comp.resolve_needs({})

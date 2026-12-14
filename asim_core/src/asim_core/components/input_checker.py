@@ -27,7 +27,8 @@ pydantic model) per table. As in 1.x:
 
 1.x itself isn't run: the tables are read by asim_core and nothing of 1.x's
 pipeline or skims is loaded. The region's file is written against 1.x's module
-and folders, so 1.x has to be installed for it to import.
+and folders, so 1.x has to be installed for it to import; the startup check
+(``asim_core check``) reports it when it isn't.
 """
 
 from __future__ import annotations
@@ -69,6 +70,16 @@ def _data_model_dir(configs_dirs: Sequence[Path], data_model_dirs: Sequence[Path
     return Path(configs_dirs[0]).resolve().parent / "data_model"
 
 
+_NEEDS_ASIM1 = (f"the region's checks import {ASIM1_MODULE} (TABLE_STORE, log_info), so ActivitySim 1.x "
+                "has to be installed in this Python environment: pip install activitysim, or from a copy of "
+                "ActivitySim's code, pip install -e <that folder>")
+
+
+def _asim1_installed() -> bool:
+    """Whether ActivitySim 1.x can be imported here (looked up, not imported: importing it is slow)."""
+    return importlib.util.find_spec("activitysim") is not None
+
+
 def _shared_module():
     """1.x's input_checker module, whose TABLE_STORE and log_info the region's code imports."""
     try:
@@ -76,9 +87,7 @@ def _shared_module():
 
         return importlib.import_module(ASIM1_MODULE)
     except ImportError as err:
-        raise InputCheckError(
-            f"{STEP}: the region's checks import {ASIM1_MODULE} (TABLE_STORE, log_info); install "
-            "ActivitySim 1.x (pip install activitysim) for them to run") from err
+        raise InputCheckError(f"{STEP}: {_NEEDS_ASIM1} ({type(err).__name__}: {err})") from err
 
 
 def _asim1_state(configs_dirs, data_dirs, output_dir: Path):
@@ -355,6 +364,8 @@ def input_checker(configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | 
         if missing:
             raise MissingInputError(f"input tables {missing} (table_list) are not in the data folders "
                                     f"{[str(d) for d in data_dirs]}")
+        if not _asim1_installed():  # reported by asim_core check, not an hour into the run
+            raise MissingInputError(_NEEDS_ASIM1)
         return {}
 
     return Component(
