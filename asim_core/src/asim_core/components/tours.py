@@ -114,7 +114,7 @@ def create_tours(tour_counts: pd.DataFrame, tour_category: str, parent_col: str 
     tours = tour_counts.stack().reset_index()
     tours.columns = [parent_col, "tour_type", "tour_type_count"]
     tours = tours.take(np.repeat(tours.index.values, tours.tour_type_count.values))
-    grouped = tours.groupby([parent_col, "tour_type"])
+    grouped = tours.groupby([parent_col, "tour_type"], observed=False)
     tours["tour_type_num"] = grouped.cumcount() + 1
     tours["tour_type_count"] = tours["tour_type_num"] + grouped.cumcount(ascending=False)
     grouped = tours.groupby(parent_col)

@@ -216,7 +216,9 @@ def parking_location(configs_dirs: Sequence[str | Path], settings_file: str = "p
                 probs, bad = ctx.engine.probabilities(utils, shift=False)  # 1.x: zero probabilities allowed
                 rands = ctx.random.uniform("trips", ids[rows])  # 1.x draws for every chooser
                 positions = ctx.engine.choose(np.where(bad[:, None], 0.0, probs), rands)
-                out[rows] = np.where(bad, NO_ZONE, alt_zones[positions])
+                # a trip without a choice has position -99: its zone isn't looked up (out of range if fewer
+                # than 99 parking zones)
+                out[rows] = np.where(bad, NO_ZONE, alt_zones[np.where(bad, 0, positions)])
         return {"trips": {alt_col: out}}
 
     return Component(

@@ -680,8 +680,12 @@ def choose_among_sample(ctx, sel, seg_ids, c_seg, pos, sample, objs, terms, max_
         probs, bad, ls = ctx.engine.probabilities(padded, shift=False, with_logsums=True)
         rands = ctx.random.uniform(CHANNEL, seg_ids[sel[bt]])  # 1.x draws for every chooser
         positions = ctx.engine.choose(np.where(bad[:, None], 0.0, probs), rands)
-        picked = sample["zone"][rows][offsets + np.minimum(positions, counts - 1)]
-        chosen[bt] = np.where(bad, NO_DESTINATION, picked)
+        # a trip without a choice (1.x: no destination) has position -99: its zone isn't looked up (in a short
+        # sample, e.g. failed trips chosen again, the position is out of range)
+        ok = ~bad
+        picked = np.full(len(bt), NO_DESTINATION, dtype=np.int64)
+        picked[ok] = sample["zone"][rows][offsets[ok] + np.minimum(positions[ok], counts[ok] - 1)]
+        chosen[bt] = picked
         logsums[bt] = np.where(bad, np.nan, ls)
     return chosen, logsums
 

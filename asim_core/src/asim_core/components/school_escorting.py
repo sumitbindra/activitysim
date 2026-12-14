@@ -1103,7 +1103,7 @@ def create_pure_school_escort_tours(bundles, tours_dtypes, channels):
         raise ValueError("Pure school escort bundle IDs are not unique")
     pe_tours = pe_tours.sort_values(by=["household_id", "person_id", "start", "bundle_id"])
     pe_tours["next_pure_escort_start"] = pe_tours.groupby("person_id")["start"].shift(-1).fillna(0)
-    grouped = pe_tours.groupby(["person_id", "tour_type"])
+    grouped = pe_tours.groupby(["person_id", "tour_type"], observed=False)
     pe_tours["tour_type_num"] = grouped.cumcount() + 1
     pe_tours["tour_type_count"] = pe_tours["tour_type_num"] + grouped.cumcount(ascending=False)
     grouped = pe_tours.groupby("person_id")

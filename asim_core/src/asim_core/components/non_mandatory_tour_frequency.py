@@ -261,7 +261,7 @@ def recompute_tour_count_statistics(tours: pd.DataFrame) -> pd.DataFrame:
     """1.x's recompute_tour_count_statistics (school escorting): each person's tours numbered again,
     by type and in all, in the table's order, as 8-bit integers."""
     tours = tours.copy()
-    grouped = tours.groupby(["person_id", "tour_type"])
+    grouped = tours.groupby(["person_id", "tour_type"], observed=False)
     tours["tour_type_num"] = grouped.cumcount() + 1
     tours["tour_type_count"] = tours["tour_type_num"] + grouped.cumcount(ascending=False)
     grouped = tours.groupby("person_id")

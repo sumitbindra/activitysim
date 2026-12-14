@@ -73,7 +73,7 @@ def create_joint_tours(tour_counts: pd.DataFrame, structure: dict, parent_col: s
     tours_comp["composition"] = tours_comp["composition"].astype(pd.CategoricalDtype(COMPOSITIONS, ordered=False))
     tours = pd.merge(tours_purp, tours_comp, how="left", on=[parent_col, "tour_id_temp"])
     tours = tours[tours.tour_type.notnull()]
-    grouped = tours.groupby([parent_col, "tour_type"])
+    grouped = tours.groupby([parent_col, "tour_type"], observed=False)
     tours["tour_type_num"] = grouped.cumcount() + 1
     tours["tour_type_count"] = tours["tour_type_num"] + grouped.cumcount(ascending=False)
     grouped = tours.groupby(parent_col)
