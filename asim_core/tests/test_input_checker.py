@@ -129,3 +129,24 @@ def test_input_checker_as_1x(max_age, tmp_path):
     assert log == (tmp_path / "asim1" / "input_checker.log").read_text(encoding="utf-8")
     assert "households additional messages" in log and "households without persons" in log
     assert ("persons errors" in log) == fails
+
+
+def test_a_missing_table_is_reported_before_the_run(tmp_path):
+    """A table_list table that isn't an ActivitySim input is read from a file when the step runs; a file that
+    isn't in the data folders is reported by the startup check (asim_core check) instead."""
+    import pytest
+
+    from asim_core.component import MissingInputError
+    from asim_core.components.input_checker import input_checker
+
+    configs, data = tmp_path / "configs", tmp_path / "data"
+    configs.mkdir()
+    data.mkdir()
+    (configs / "input_checker.yaml").write_text(
+        "table_list:\n  - name: made_up_links\n    is_activitysim_input: False\n"
+        "    validation:\n      method: pandera\n      class: Links\n")
+    comp = input_checker([configs], [data])
+    with pytest.raises(MissingInputError, match="made_up_links"):
+        comp.resolve_needs({})
+    (data / "made_up_links.csv").write_text("a,b\n1,2\n")
+    assert comp.resolve_needs({}) == {}

@@ -43,7 +43,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from ..component import Component, StepContext
+from ..component import Component, MissingInputError, StepContext
 from ..inputs.reader import find_data_file, input_tables_from_settings
 from ..spec.legacy import load_top_settings, read_settings
 
@@ -92,6 +92,30 @@ def _asim1_state(configs_dirs, data_dirs, output_dir: Path):
     )
 
 
+def _raw_table_file(table_settings: dict, data_dirs) -> Path | None:
+    """Where 1.x's create_table_store reads a table that isn't an ActivitySim input: with ``path``, the
+    file under it (absolute; else the working folder's, else each data folder's ``path``); without, the
+    data folders' file of that name (as is, .csv, .csv.gz or .parquet). None: not there."""
+    name, path = table_settings["name"], table_settings.get("path")
+    if path:
+        if os.path.isabs(path):
+            file = Path(path) / (name + ".csv")
+            return file if file.exists() else None
+        if os.path.exists(os.path.join(os.getcwd(), name + ".csv")):
+            return Path(os.getcwd()) / (name + ".csv")
+        for directory in data_dirs:
+            file = Path(directory) / path / (name + ".csv")
+            if file.exists():
+                return file
+        return None
+    for suffix in ("", ".csv", ".csv.gz", ".parquet"):
+        try:
+            return Path(find_data_file(name + suffix, data_dirs))
+        except FileNotFoundError:
+            continue
+    return None
+
+
 def _read_tables(settings: dict, configs_dirs, data_dirs, recode: bool) -> dict[str, pd.DataFrame]:
     """1.x's create_table_store: the tables to check, as 1.x reads them."""
     from .initialize import _read
@@ -101,33 +125,14 @@ def _read_tables(settings: dict, configs_dirs, data_dirs, recode: bool) -> dict[
     for table_settings in settings["table_list"]:
         name = table_settings["name"]
         logger.info("%s: reading in table for input checking: %s", STEP, name)
-        table = None
         path = table_settings.get("path")
         if table_settings["is_activitysim_input"]:
             table = _read(specs, {name}, data_dirs, "asim1", recode)[name].reset_index()
-        elif path:
-            if os.path.isabs(path):
-                table = pd.read_csv(os.path.join(path, name + ".csv"))
-            elif os.path.exists(os.path.join(os.getcwd(), name + ".csv")):
-                table = pd.read_csv(os.path.join(os.getcwd(), name + ".csv"))
-            else:
-                for directory in data_dirs:
-                    file = os.path.join(directory, path, name + ".csv")
-                    if os.path.exists(file):
-                        table = pd.read_csv(file)
-                        break
         else:
-            file = None
-            for suffix in ("", ".csv", ".csv.gz", ".parquet"):
-                try:
-                    file = find_data_file(name + suffix, data_dirs)
-                    break
-                except FileNotFoundError:
-                    continue
-            if file is not None:
-                table = pd.read_parquet(file) if file.suffix == ".parquet" else pd.read_csv(file)
-        if table is None:
-            raise FileNotFoundError(f"Input table {name} could not be found" + (f"\nPath: {path}" if path else ""))
+            file = _raw_table_file(table_settings, data_dirs)
+            if file is None:
+                raise FileNotFoundError(f"Input table {name} could not be found" + (f"\nPath: {path}" if path else ""))
+            table = pd.read_parquet(file) if file.suffix == ".parquet" else pd.read_csv(file)
         tables[name] = table
     return tables
 
@@ -343,10 +348,20 @@ def input_checker(configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | 
             raise InputCheckError("Encountered error in input checker, see input_checker.log for details")
         return {}
 
+    def resolve_needs(available):
+        # the tables that aren't ActivitySim inputs are read from files when the step runs: there before then
+        missing = [t["name"] for t in settings.get("table_list") or []
+                   if not t["is_activitysim_input"] and _raw_table_file(t, data_dirs) is None]
+        if missing:
+            raise MissingInputError(f"input tables {missing} (table_list) are not in the data folders "
+                                    f"{[str(d) for d in data_dirs]}")
+        return {}
+
     return Component(
         name=STEP,
         run=run,
         needs={},
         provides={},
+        resolve_needs=resolve_needs,
         description="the input tables checked against the region's own rules (input_checker.log)",
     )
