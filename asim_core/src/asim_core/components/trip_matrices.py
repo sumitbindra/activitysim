@@ -383,16 +383,30 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
         and grouped by matrix cell, which is most of the work; for each origin-destination pair of columns
         the matrices use, each counted trip's cell and weight, in the trips' order, and each table's column
         at the trips where it isn't 0 (``ODGroups.shares``). The main process adds them up
-        (``CombinedShares``). Not with SAVE_TRIPS_TABLE (the trips change).
+        (``CombinedShares``). Only when the preprocessor works row by row. With SAVE_TRIPS_TABLE, also the
+        trips' saved columns, as ``run`` makes them (a text column's categories every process's, sorted, as the
+        whole table's are): returned, so this process's trips have them as the main process's will.
         """
-        if resolved["saved"] or "trips" not in split:
+        bound = resolved["bound"]
+        if "trips" not in split or (bound is not None and not annotate.row_by_row(bound, split)):
             return False
         ids = ctx.ids("trips")
         keep = {c for _, tables in matrices for _, field, o, d in tables for c in (field, o, d)}
         keep |= {weight_col, "household_id"}
         cols, inputs = annotated_trips(ctx, ids)
+        out: dict = {}
+        for c in resolved["saved"]:  # as run
+            if c in cols and c not in (PERIOD, weight_col):
+                old = ctx.column("trips", c) if c in resolved["trip_cols"] else None
+                out[c] = annotate._assigned(old, np.asarray(cols[c]) if np.ndim(cols[c]) else np.full(len(ids), cols[c]))
+            elif c == PERIOD:
+                out[c] = np.asarray(cols[c])
+        true_od = None
         if parking is not None:
-            _, cols["origin"], cols["destination"] = parked_zones(ctx, cols, *parking)
+            true_od = (np.asarray(cols["origin"]), np.asarray(cols["destination"]))
+            out_pz, cols["origin"], cols["destination"] = parked_zones(ctx, cols, *parking)
+            if "origin_parking_zone" in resolved["saved"]:
+                out["origin_parking_zone"] = out_pz
         trips = ctx.engine.trip_matrix_table(cols, ids, keep)
         lazy = resolved["lazy"]
         if lazy and not getattr(trips, "write_each_matrix", False):
@@ -407,8 +421,24 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
         zero, households = ctx.processes.total(f"{STEP}.zero_weights", np.array([(rates == 0).sum(), len(rates)]))
         kept_rows = None
         if zero and zero != households:  # as run: the trips of households of weight 0 are left out
+            if resolved["saved"]:
+                return False  # (run stops: 1.x saves only the other trips)
             kept_rows = (trips.get(weight_col) != 0).to_numpy()
             trips.keep_rows(kept_rows)
+        if weight_col in resolved["saved"]:
+            out[weight_col] = trips.get(weight_col).to_numpy()
+        if two_zone and "otaz" in resolved["saved"]:  # as run
+            taz = pd.Series(np.asarray(plain(ctx.column("land_use", "TAZ"))), index=pd.Index(ctx.ids("land_use")))
+            out["otaz"] = np.array(taz.reindex(true_od[0]).tolist())
+            out["dtaz"] = np.array(taz.reindex(true_od[1]).tolist())
+        # a text column's categories: every process's, sorted (as pandas makes them for the whole table)
+        texts = {c: list(v.categories) for c, v in out.items() if isinstance(v, pd.Categorical)}
+        everyone = ctx.processes.share(f"{STEP}.categories", texts)
+        for c in texts:
+            if any(c not in e for e in everyone):
+                return False
+            union = pd.Categorical(np.concatenate([np.asarray(e[c], dtype=object) for e in everyone])).categories
+            out[c] = out[c].set_categories(union)
         shared: dict = {}
 
         def provide(fields) -> dict:
@@ -425,12 +455,14 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
         import pickle
 
         with open(folder / "shares.pkl", "wb") as f:
-            pickle.dump({"n": groups.n, "pairs": groups.shares(matrices)}, f, protocol=pickle.HIGHEST_PROTOCOL)
-        return True
+            pickle.dump({"n": groups.n, "pairs": groups.shares(matrices),
+                         "saved": {c: out[c] for c in resolved["saved"]}}, f, protocol=pickle.HIGHEST_PROTOCOL)
+        return {"trips": {c: out[c] for c in resolved["saved"]}} if resolved["saved"] else True
 
     def combine(ctx: StepContext, folders) -> dict | None:
-        """The OMX files from the worker processes' shares (``partial``), the same as ``run`` writes."""
-        if resolved["saved"] or (resolved["skipped"] and ctx.skipped_households):
+        """The OMX files from the worker processes' shares (``partial``), the same as ``run`` writes, and with
+        SAVE_TRIPS_TABLE the trips' saved columns, every process's in turn (the whole table's order)."""
+        if resolved["skipped"] and ctx.skipped_households:
             return None  # (the weights then depend on the households set aside: as run)
         import pickle
 
@@ -449,7 +481,13 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
         labels, _, mapping = labels_and_mapping(ctx)
         groups = CombinedShares([s["pairs"] for s in shares], shares[0]["n"])
         write_files(ctx, groups, mapping, True)
-        return {}
+        if not resolved["saved"]:
+            return {}
+        out = {}
+        for c in resolved["saved"]:
+            whole = pd.concat([pd.Series(s["saved"][c]) for s in shares], ignore_index=True)
+            out[c] = whole.array if isinstance(whole.dtype, pd.CategoricalDtype) else whole.to_numpy()
+        return {"trips": out}
 
     return Component(STEP, run, provides={}, resolve_needs=resolve_needs, resolve_provides=resolve_provides,
                      partial=partial, combine=combine,

@@ -41,7 +41,7 @@ from ..component import SKIMS, Component, MissingInputError, StepContext
 from ..skims import time_periods_from_settings
 from ..spec.legacy import find_config_file, load_global_constants, load_top_settings, read_settings
 from ..spec.translate import INDEX
-from .annotate import _update, load_preprocessor
+from .annotate import _update, load_preprocessor, row_by_row
 from .runtime import TableLookup
 from .summarize_columns import bin_columns, plan_columns, with_stems
 from .tour_mode_choice import SkimLookup
@@ -208,7 +208,7 @@ def summarize(configs_dirs: Sequence[str | Path], settings_file: str = "summariz
         wanted = [t for t in MERGED if t in plan.names]
         if keep is None or not wanted or any(t not in split for t in ("households", "persons", "tours", "trips")):
             return False
-        if bound is not None and not _row_by_row(bound, split):
+        if bound is not None and not row_by_row(bound, split):
             return False
         for t in MERGED:
             for kind, entry in resolved["bins"].get(t, ()):
@@ -253,17 +253,6 @@ def summarize(configs_dirs: Sequence[str | Path], settings_file: str = "summariz
                      description=f"{sum(~spec.Output.str.startswith('_'))} summaries to {output}/")
 
 
-def _row_by_row(bound, split) -> bool:
-    """Whether the preprocessor's formulas each work row by row: no totals or one-value flags, no lookups in
-    a table split between the processes, no skim lookups the rows build, nothing evaluated as 1.x does."""
-    if bound.wrappers or bound.n_random:
-        return False
-    for tr in bound.translated:
-        if tr.aggregates or tr.scalar or tr.fallback or tr.random_draws or tr.wrapper:
-            return False
-        if any(t in split for t, _ in tr.tables):
-            return False
-    return True
 
 
 def _tables(ctx: StepContext, keep: set[str] | None, whole: set[str], like: dict | None = None) -> dict:

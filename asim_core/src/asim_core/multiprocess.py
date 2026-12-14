@@ -338,6 +338,7 @@ def _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, ou
         if _BARRIER is not None:
             _BARRIER.abort()  # the others stop instead of waiting for this one
         raise
+    written = write_tables(store, Path(out_dir) / "tables")  # (before the shares: they may change the tables)
     partials: dict[str, bool] = {}
     if after:  # the output steps' share of the work, over this process's rows
         part_profiler = Profiler(split_memory=True)
@@ -351,7 +352,6 @@ def _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, ou
         for r in part_profiler.records:  # (named apart from the main process's own run of the step)
             r.step = f"{r.step} (share)"
         profiler.records.extend(part_profiler.records)
-    written = write_tables(store, Path(out_dir) / "tables")
     return {"tables": written, "history": runner.history, "profile": profiler.records,
             "wall_s": time.perf_counter() - t0, "partials": partials}
 
@@ -369,53 +369,106 @@ def outputs_in_workers() -> bool:
     return os.environ.get(OUTPUTS_VARIABLE, "1") != "0"
 
 
+class _Declined(Exception):
+    """A share that changes the tables wasn't done: the shares after it can't be worked out."""
+
+
 def run_partials(after, components: dict, store: Store, folder: Path, split: set[str], profiler: Profiler,
                  runner_kw: dict) -> dict[str, bool]:
     """
-    In a worker process, once its group's steps are done: the share of the work of the output steps the
-    main process runs next (``after``) that this process can do over its own rows (``Component.partial``),
-    each step's results in ``folder/<step>``. Only steps whose share is right to work out now: those with a
-    ``partial``, until a step that could change the tables (one without a ``partial``, other than the
-    read-only ones, or one that adds columns). Returns, by step, whether this process did its share.
+    In a worker process, once its group's steps are done (and its tables saved for the main process): the
+    share of the work of the output steps the main process runs next (``after``) that this process can do
+    over its own rows (``Component.partial``), each step's results in ``folder/<step>``. First every table
+    split between the processes gets each column of the type the whole table's gets
+    (``_typed_as_whole``). A step that changes the tables (adds columns) and has a share changes this
+    process's tables as it does the main process's (its share returns its outputs; the main process's
+    ``combine`` returns the same for the whole table); without a share, or if its share isn't done, no
+    later step's share is worked out. Returns, by step, whether this process did its share.
     """
+    import dataclasses
+
     from .runner import Runner
 
-    available = {t: set(store[t].column_names) for t in store.tables}
-    chosen = []
+    results: dict[str, bool] = {}
+    typed = False
     for step in after:
         comp = components.get(step)
         if comp is None:
             break
         if comp.partial is None and step in READ_ONLY_STEPS:
             continue
+        available = {t: set(store[t].column_names) for t in store.tables}
         try:
             comp.needs_given(available)
             provides = comp.provides_given(available)
         except Exception:  # noqa: BLE001 - the main process runs it as usual (and reports it)
             break
-        if comp.dynamic or comp.replaces or any(v is None or len(v) for v in provides.values()):
-            break  # it changes the tables: a later step's share worked out now could be out of date
-        if comp.partial is not None:
-            chosen.append(step)
-    if not chosen:
-        return {}
-    import dataclasses
+        changes = bool(comp.dynamic or comp.replaces or any(v is None or len(v) for v in provides.values()))
+        if comp.partial is None or (changes and comp.combine is None):
+            if changes:
+                break  # it changes the tables: a later step's share worked out now could be out of date
+            continue
+        if not typed:
+            _typed_as_whole(store, split, runner_kw.get("processes"))
+            typed = True
+        target = folder / step
 
-    results: dict[str, bool] = {}
-
-    def share(comp):
-        def run(ctx):
-            target = folder / comp.name
+        def run(ctx, comp=comp, target=target, changes=changes):
             target.mkdir(parents=True, exist_ok=True)
-            results[comp.name] = bool(comp.partial(ctx, target, split))
-            if results[comp.name]:
+            got = comp.partial(ctx, target, split)
+            results[comp.name] = bool(got)
+            if got:
                 (target / DONE).write_text("done")
+                return got if isinstance(got, dict) else {}
+            if changes:
+                raise _Declined(comp.name)
             return {}
-        return dataclasses.replace(comp, run=run, provides={}, resolve_provides=None, optional={})
 
-    runner = Runner([share(components[s]) for s in chosen], folder / "run", output_dir=folder, **runner_kw)
-    runner.run(chosen, store, profiler, start_note="output steps' share")
+        kept = {} if changes else {"provides": {}, "resolve_provides": None, "optional": {}}
+        runner = Runner([dataclasses.replace(comp, run=run, **kept)], folder / "run", output_dir=folder,
+                        **runner_kw)
+        try:
+            runner.run([step], store, profiler, start_note="output step's share")
+        except _Declined:
+            break
     return results
+
+
+def _sample(table: Table) -> pd.DataFrame:
+    """A row of each of the table's columns (its first value that isn't missing, else its first; none if the
+    table has no rows), as pandas has them: what pandas needs to give the types the processes' tables get
+    when put together (``coalesce``), which depend on the columns' types and on which are empty or all
+    missing."""
+    n = len(table)
+    cols = {}
+    for c in table.column_names:
+        s = pd.Series(table[c], copy=False)
+        if n:
+            valid = s.notna().to_numpy()
+            s = s.iloc[[int(np.argmax(valid)) if valid.any() else 0]]
+        cols[c] = s.array
+    return pd.DataFrame(cols, index=pd.Index(table.index[:1], name=table.index_name))
+
+
+def _typed_as_whole(store: Store, split: set[str], processes) -> None:
+    """Each table split between the processes with each column (and its row IDs) of the type the whole table's
+    gets when the main process puts the processes' tables together (``coalesce``), worked out from a row of
+    every process's (``_sample``), so a share works on what the main process would have."""
+    names = sorted(t for t in split if t in store)
+    mine = {t: _sample(store[t]) for t in names}
+    everyone = processes.share("tables.samples", mine) if processes is not None else [mine]
+    for t in names:
+        if any(list(e[t].columns) != list(mine[t].columns) for e in everyone):
+            continue
+        like = pd.concat([e[t] for e in everyone], sort=False)
+        table = store[t]
+        for c in table.column_names:
+            v = pd.Series(table[c], copy=False)
+            if v.dtype != like[c].dtype:
+                v = v.astype(like[c].dtype)
+                table.set_column(c, v.array if isinstance(v.dtype, pd.CategoricalDtype) else v.to_numpy())
+        if table.index.dtype != like.index.dtype:
+            table.index = pd.Index(table.index).astype(like.index.dtype).to_numpy()
 
 
 def _combined(comp, folders: list[Path]):

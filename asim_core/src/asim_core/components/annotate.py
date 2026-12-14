@@ -281,3 +281,15 @@ def load_preprocessor(configs_dirs, settings, constants, top, step, label, skim_
 
 def find_spec(configs_dirs, name: str) -> Path:
     return find_config_file([Path(d) for d in configs_dirs], name if name.endswith(".csv") else name + ".csv")
+
+
+def row_by_row(bound, split=()) -> bool:
+    """Whether a bound preprocessor's formulas each work row by row, so a worker process's rows give the
+    whole table's values for those rows (multiprocess.py, outputs in workers): no totals or one-value flags,
+    no random draws, no skim lookups the rows build, nothing evaluated as 1.x does. (Lookups by ID in a table
+    split between the processes are a row's own household's, persons', tours': in the same process, as the
+    household steps that ran there rely on.)"""
+    if bound.wrappers or bound.n_random:
+        return False
+    return not any(tr.aggregates or tr.scalar or tr.fallback or tr.random_draws or tr.wrapper
+                   for tr in bound.translated)

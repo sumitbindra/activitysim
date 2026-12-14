@@ -250,7 +250,7 @@ def _join_parts(ctx: StepContext, table: str, folders, file_name: str, sort_by) 
     import pyarrow as pa
 
     key_table = pa.table({c: _arrow_column(np.concatenate([k[c] for k in keys])) for c in by})
-    order = pc.sort_indices(key_table, sort_keys=[(c, "ascending") for c in by]).to_numpy()
+    order = pc.sort_indices(key_table, sort_keys=[(c, "ascending") for c in by]).to_numpy().astype(np.int64)
     counts = [len(k[by[0]]) for k in keys]
     bounds = np.cumsum([0] + counts)
     texts = [np.fromfile(p, dtype=np.uint8) for p in parts]
