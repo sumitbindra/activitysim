@@ -129,8 +129,16 @@ def summarize(configs_dirs: Sequence[str | Path], settings_file: str = "summariz
         return {t: sorted(c) for t, c in needs.items()}
 
     def run(ctx: StepContext):
-        plan, keep, bound = resolved["plan"], resolved["keep"], resolved["bound"]
+        plan, keep = resolved["plan"], resolved["keep"]
         locals_d = _tables(ctx, keep, {t for t in WHOLE if t in plan.names or t in meta})
+        derive(ctx, locals_d)
+        evaluate(ctx, locals_d)
+        return {}
+
+    def derive(ctx: StepContext, locals_d: dict, only=None) -> None:
+        """The preprocessor's columns, AGGREGATE and BIN, added to the tables (``only``: just these tables'
+        AGGREGATE and BIN)."""
+        plan, keep, bound = resolved["plan"], resolved["keep"], resolved["bound"]
         trips_merged = locals_d["trips_merged"]
         if keep is None or bound is not None or set(PERIOD_COLUMNS) & keep:
             for col, source in PERIOD_COLUMNS.items():  # 1.x's wrap_skims labels the periods first
@@ -141,9 +149,13 @@ def summarize(configs_dirs: Sequence[str | Path], settings_file: str = "summariz
             trips_merged.drop(columns=[c for c in PERIOD_COLUMNS if c in trips_merged and c not in keep],
                               inplace=True)
         del trips_merged
+        bin_tables(locals_d, only)
+
+    def bin_tables(locals_d: dict, only=None) -> None:
+        keep = resolved["keep"]
         for table_name, df in locals_d.items():
             spec_meta = meta.get(table_name)
-            if not spec_meta:
+            if not spec_meta or (only is not None and table_name not in only):
                 continue
             if keep is not None and table_name in MERGED:  # only the labels the expressions read
                 entries = resolved["bins"][table_name]
@@ -155,7 +167,10 @@ def summarize(configs_dirs: Sequence[str | Path], settings_file: str = "summariz
                     df[entry["label"]] = df[entry["column"]].map(entry["map"]).fillna(df[entry["column"]])
                 else:
                     df[entry["label"]] = _bin(df[entry["column"]], entry)
-        df = None
+
+    def evaluate(ctx: StepContext, locals_d: dict) -> None:
+        """Each expression, in order, over the tables (``locals_d``), as 1.x evaluates it."""
+        plan = resolved["plan"]
         for name in plan.unused:  # tables no expression reads
             locals_d.pop(name, None)
         locals_d.update(quantiles=quantiles, spaced_intervals=spaced_intervals, equal_intervals=equal_intervals,
@@ -174,22 +189,97 @@ def summarize(configs_dirs: Sequence[str | Path], settings_file: str = "summariz
                 result = None
             for name in plan.free_after.get(i, ()):  # nothing after this row reads it
                 locals_d.pop(name, None)
+
+    def partial(ctx: StepContext, folder: Path, split) -> bool:
+        """
+        A worker process's share (multiprocess.py, outputs in workers): its rows of the merged tables the
+        expressions read, built as ``run`` builds them (from its tables, their columns of the types the whole
+        tables' have), with the preprocessor's columns and the merged tables' AGGREGATE and BIN. Every step
+        of that works row by row, so the processes' rows, one process's after another, are the whole merged
+        tables. Only when it does: the columns read known (``keep``), the preprocessor's formulas row by row
+        (no totals, no one-value flags, no lookups in tables split between the processes, nothing evaluated
+        as 1.x does), and only AGGREGATE and BIN by manual breaks with labels.
+        """
+        import pickle
+
+        from .output import _sample_frame
+
+        plan, keep, bound = resolved["plan"], resolved["keep"], resolved["bound"]
+        wanted = [t for t in MERGED if t in plan.names]
+        if keep is None or not wanted or any(t not in split for t in ("households", "persons", "tours", "trips")):
+            return False
+        if bound is not None and not _row_by_row(bound, split):
+            return False
+        for t in MERGED:
+            for kind, entry in resolved["bins"].get(t, ()):
+                if kind == "BIN" and not (entry.get("type") == "manual_breaks"
+                                          and isinstance(entry.get("bin_labels"), list)):
+                    return False
+        everyone = ctx.processes.share(f"{STEP}.samples", {t: _sample_frame(ctx, t) for t in TABLES if t in split})
+        like = {t: pd.concat([e[t] for e in everyone], sort=False) for t in everyone[0]}
+        locals_d = _tables(ctx, keep, set(), like=like)
+        derive(ctx, locals_d, only=set(MERGED))
+        with open(folder / "merged.pkl", "wb") as f:  # (tours and tours_merged: one table, pickled once)
+            pickle.dump({t: locals_d[t] for t in wanted}, f, protocol=pickle.HIGHEST_PROTOCOL)
+        return True
+
+    def combine(ctx: StepContext, folders) -> dict | None:
+        """``run`` with the merged tables put together from the worker processes' rows (``partial``)."""
+        import pickle
+
+        plan, keep = resolved["plan"], resolved["keep"]
+        if keep is None:
+            return None
+        parts = []
+        for f in folders:
+            with open(Path(f) / "merged.pkl", "rb") as fh:
+                parts.append(pickle.load(fh))
+        locals_d: dict = {}
+        made: dict = {}  # one table under two names (tours, tours_merged) stays one table
+        for name in parts[0]:
+            key = id(parts[0][name])
+            if key not in made:
+                made[key] = pd.concat([p[name] for p in parts], sort=False)
+            locals_d[name] = made[key]
+        del parts, made
+        whole = {t for t in WHOLE if t in plan.names or t in meta}
+        for t in whole:
+            locals_d[t] = ctx.table_frame(t)
+        bin_tables(locals_d, only=whole)
+        evaluate(ctx, locals_d)
         return {}
 
-    return Component(STEP, run, provides={}, resolve_needs=resolve_needs,
+    return Component(STEP, run, provides={}, resolve_needs=resolve_needs, partial=partial, combine=combine,
                      description=f"{sum(~spec.Output.str.startswith('_'))} summaries to {output}/")
 
 
-def _tables(ctx: StepContext, keep: set[str] | None, whole: set[str]) -> dict:
+def _row_by_row(bound, split) -> bool:
+    """Whether the preprocessor's formulas each work row by row: no totals or one-value flags, no lookups in
+    a table split between the processes, no skim lookups the rows build, nothing evaluated as 1.x does."""
+    if bound.wrappers or bound.n_random:
+        return False
+    for tr in bound.translated:
+        if tr.aggregates or tr.scalar or tr.fallback or tr.random_draws or tr.wrapper:
+            return False
+        if any(t in split for t, _ in tr.tables):
+            return False
+    return True
+
+
+def _tables(ctx: StepContext, keep: set[str] | None, whole: set[str], like: dict | None = None) -> dict:
     """
     The expressions' tables, merged as 1.x merges them. ``keep``: the
     columns the merged tables are built with (None: every column); tables
     in ``whole`` are read with every column. Each frame is held only by the
-    dict returned, so it can be let go after its last use.
+    dict returned, so it can be let go after its last use. ``like``: frames
+    whose column and index types a table's are made (a worker process's
+    rows, as the whole table has them).
     """
     if keep is not None:  # and a column with an index's name (reset_index fails on it, as in 1.x)
         keep = keep | {ctx.table_frame(t, ()).index.name for t in TABLES} - {None}
     frames = {t: ctx.table_frame(t) if keep is None or t in whole else ctx.table_frame(t, keep) for t in TABLES}
+    for t, sample in (like or {}).items():
+        frames[t] = _typed_as(frames[t], sample)
 
     def pruned(t):
         df = frames[t]
@@ -204,6 +294,16 @@ def _tables(ctx: StepContext, keep: set[str] | None, whole: set[str]) -> dict:
     return {"persons": frames["persons"], "persons_merged": persons_merged, "households": frames["households"],
             "households_merged": households_merged, "trips": frames["trips"], "trips_merged": trips_merged,
             "tours": tours_merged, "tours_merged": tours_merged, "land_use": frames["land_use"]}
+
+
+def _typed_as(df: pd.DataFrame, like: pd.DataFrame) -> pd.DataFrame:
+    """``df`` with each column, and its index, of the type ``like``'s has (where they differ)."""
+    for c in df.columns:
+        if c in like.columns and df[c].dtype != like[c].dtype:
+            df[c] = df[c].astype(like[c].dtype)
+    if df.index.dtype != like.index.dtype:
+        df.index = df.index.astype(like.index.dtype)
+    return df
 
 
 def simple_table_join(left: pd.DataFrame, right: pd.DataFrame, left_on: str) -> pd.DataFrame:

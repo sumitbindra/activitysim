@@ -47,6 +47,9 @@ class OneProcess:
     def gather(self, name: str, values):
         return np.asarray(values)
 
+    def share(self, name: str, value) -> list:
+        return [value]
+
 
 ONE_PROCESS = OneProcess()
 
@@ -86,6 +89,27 @@ class ProcessGroup:
             raise ValueError(f"process {self.index}: '{name}' differs in columns or type between processes "
                              f"({[(p.shape, str(p.dtype)) for p in parts]})")
         return np.concatenate(parts, axis=0)
+
+    def share(self, name: str, value) -> list:
+        """Every process's ``value`` (any object that pickles), in process order."""
+        import pickle
+
+        self._calls[name] = n = self._calls.get(name, 0) + 1
+        key = f"{name}.{n}"
+        self.folder.mkdir(parents=True, exist_ok=True)
+        path = self.folder / f"{key}.{self.index}.pkl"
+        tmp = path.with_suffix(".tmp")
+        with open(tmp, "wb") as f:
+            pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp, path)
+        self.barrier.wait()
+        parts = []
+        for k in range(self.count):
+            with open(self.folder / f"{key}.{k}.pkl", "rb") as f:
+                parts.append(pickle.load(f))
+        self.barrier.wait()
+        path.unlink()
+        return parts
 
     def _exchange(self, name: str, values: np.ndarray) -> list[np.ndarray]:
         self._calls[name] = n = self._calls.get(name, 0) + 1

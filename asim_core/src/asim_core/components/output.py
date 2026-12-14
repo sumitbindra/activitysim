@@ -100,7 +100,7 @@ def write_tables(configs_dirs: Sequence[str | Path]) -> Component:
                             c for c in (col, f"_original_{col}") if c in available[src_table])
         return {t: sorted(c) for t, c in needs.items()}
 
-    def run(ctx: StepContext):
+    def run(ctx: StepContext, folders=None):
         traceable = traceable_indexes(ctx) if sort else None
         for table, decode in resolved["chosen"]:
             if table == CHECKPOINTS:
@@ -110,12 +110,165 @@ def write_tables(configs_dirs: Sequence[str | Path]) -> Component:
                 continue
             else:
                 frame = None
+                if folders and _join_parts(ctx, table, folders, f"{prefix}{table}.csv", traceable):
+                    continue  # the worker processes wrote its rows
             write_table(ctx, table, frame, decode if recode else {}, prefix, file_type, period_labels,
                         sort_by=traceable if table != CHECKPOINTS else None, processes=processes)
         return {}
 
-    return Component(STEP, run, provides={}, resolve_needs=resolve_needs,
+    def partial(ctx: StepContext, folder: Path, split) -> bool:
+        """
+        A worker process's share (multiprocess.py, outputs in workers): its rows of each table split
+        between the processes, written as the whole table's CSV writes them (``_Rows``: with the types the
+        whole table's columns get when the processes' tables are put together, worked out from every
+        process's), without the header line, and the columns they could be sorted by. Not for a table
+        whose decoded columns are positions in a table split between the processes.
+        """
+        if file_type != "csv":
+            return False
+        tables = [(t, d if recode else {}) for t, d in resolved["chosen"]
+                  if t != CHECKPOINTS and t in split and t in ctx.table_names()]
+        tables = [(t, d) for t, d in tables if not _decodes_from(t, d, split)]
+        everyone = ctx.processes.share(f"{STEP}.samples", {t: _sample_frame(ctx, t) for t, _ in tables})
+        for t, d in tables:
+            samples = [e[t] for e in everyone]
+            if any(list(x.columns) != list(samples[0].columns) or x.index.name != samples[0].index.name
+                   for x in samples):
+                continue
+            rows = _Rows(ctx, t, pd.concat(samples, sort=False))
+            _write_csv_in_pieces(ctx, t, d, prefix, period_labels, None, 1, source=rows,
+                                 path=folder / f"{t}.csv.part", header_path=folder / f"{t}.csv.header")
+            np.savez(folder / f"{t}.keys.npz", **rows.keys())
+        return True
+
+    return Component(STEP, run, provides={}, resolve_needs=resolve_needs, partial=partial,
+                     combine=lambda ctx, folders: run(ctx, folders),
                      description=f"output tables as {file_type}, prefix '{prefix}'")
+
+
+# --- outputs in workers: a table's rows written by the worker processes ------------------------------
+
+
+def _decodes_from(table: str, decode: Mapping[str, str], split) -> bool:
+    """Whether a decoded column is a position in a table split between the processes (whose positions a
+    process's rows don't give)."""
+    for instruction in decode.values():
+        src = instruction.split("|")[-1].strip()
+        if src != "time_period" and (src.split(".")[0] if "." in src else table) in split:
+            return True
+    return False
+
+
+def _sample_frame(ctx: StepContext, table: str) -> pd.DataFrame:
+    """A row of each of the table's columns (its first value that isn't missing, else its first; none if the
+    table has no rows), as pandas has them: what pandas needs to give the types the processes' tables get
+    when put together (multiprocess.coalesce), which depend on the columns' types and on which are empty or
+    all missing."""
+    ids = np.asarray(ctx.ids(table))
+    n = len(ids)
+    cols = {}
+    for c in ctx.column_names(table):
+        s = pd.Series(ctx.column(table, c), copy=False)
+        if n:
+            valid = s.notna().to_numpy()
+            s = s.iloc[[int(np.argmax(valid)) if valid.any() else 0]]
+        cols[c] = s.array
+    return pd.DataFrame(cols, index=pd.Index(ids[:1], name=ctx.index_name(table)))
+
+
+class _Rows:
+    """A worker process's rows of a table, each column of the type the whole table's has (``whole``: the
+    processes' sample frames put together), as ``_write_csv_in_pieces`` reads them."""
+
+    def __init__(self, ctx: StepContext, table: str, whole: pd.DataFrame):
+        from ..store import Table
+
+        self._ctx, self._table = ctx, table
+        self.index_name = ctx.index_name(table)
+        self.columns = ctx.column_names(table)
+        self._dtypes = whole.dtypes
+        ids = pd.Index(np.asarray(ctx.ids(table)))
+        self.ids = ids.astype(whole.index.dtype).to_numpy() if ids.dtype != whole.index.dtype else ids.to_numpy()
+        sample = Table.from_pandas(table, whole)
+        self.types = _arrow_types(self.columns + [self.index_name],
+                                  lambda c: sample.index if c == self.index_name else sample[c])
+        self._cache: dict = {}
+
+    def values(self, c):
+        if c == self.index_name:
+            return self.ids
+        if c in self._cache:  # (a column of another type than the whole table's: made once)
+            return self._cache[c]
+        own = self._ctx.column(self._table, c)
+        v = pd.Series(own, copy=False)
+        if v.dtype == self._dtypes[c]:
+            return own
+        v = v.astype(self._dtypes[c])
+        self._cache[c] = v.array if isinstance(v.dtype, pd.CategoricalDtype) else v.to_numpy()
+        return self._cache[c]
+
+    def keys(self) -> dict:
+        """The columns the rows could be sorted by (``_sorted``): the row IDs and the traceable tables' IDs."""
+        out = {}
+        for c in [self.index_name] + [c for c in TRACEABLE.values() if c in self.columns]:
+            v = self.values(c)
+            if isinstance(v, np.ndarray) and v.dtype.kind in "iuf":
+                out[c] = v
+        return out
+
+
+def _join_parts(ctx: StepContext, table: str, folders, file_name: str, sort_by) -> bool:
+    """
+    A table's CSV from the worker processes' parts (``partial``): the header, then each process's rows in
+    process order, which is the whole table's order (multiprocess.coalesce); with ``sort_by``, the rows in
+    the order 1.x's sort gives the whole table (``_sorted``: by the keys, stable), taken from the parts a
+    run of rows at a time. False if a process didn't write it (it is then written as usual).
+    """
+    import pyarrow.compute as pc
+
+    folders = [Path(f) for f in folders]
+    parts = [f / f"{table}.csv.part" for f in folders]
+    if not all(p.exists() for p in parts) or not (folders[0] / f"{table}.csv.header").exists():
+        return False
+    header = (folders[0] / f"{table}.csv.header").read_bytes()
+    path = ctx.output_path(file_name)
+    if sort_by is None:
+        import shutil
+
+        with open(path, "wb") as out:
+            out.write(header)
+            for p in parts:
+                with open(p, "rb") as f:
+                    shutil.copyfileobj(f, out, 16 << 20)
+        return True
+    keys = [dict(np.load(f / f"{table}.keys.npz")) for f in folders]
+    index_name = ctx.index_name(table)
+    names = ctx.column_names(table) + [index_name]
+    by = [index_name] if index_name in sort_by else [c for c in sort_by if c in names] or [index_name]
+    if any(c not in k for k in keys for c in by):
+        return False
+    import pyarrow as pa
+
+    key_table = pa.table({c: _arrow_column(np.concatenate([k[c] for k in keys])) for c in by})
+    order = pc.sort_indices(key_table, sort_keys=[(c, "ascending") for c in by]).to_numpy()
+    counts = [len(k[by[0]]) for k in keys]
+    bounds = np.cumsum([0] + counts)
+    texts = [np.fromfile(p, dtype=np.uint8) for p in parts]
+    ends = [np.flatnonzero(t == 10) + 1 for t in texts]  # where each row's line ends
+    if any(len(e) != c for e, c in zip(ends, counts)):
+        return False  # (a line break inside a value)
+    starts = [np.concatenate([[0], e[:-1]]).astype(np.int64) for e in ends]
+    part = np.searchsorted(bounds, order, side="right") - 1
+    local = order - bounds[part]
+    breaks = np.flatnonzero((np.diff(part) != 0) | (np.diff(local) != 1)) + 1
+    run_from = np.concatenate([[0], breaks]).astype(np.int64)
+    run_to = np.concatenate([breaks, [len(order)]]).astype(np.int64)
+    with open(path, "wb", buffering=16 << 20) as out:
+        out.write(header)
+        for a, b in zip(run_from.tolist(), run_to.tolist()):
+            k = part[a]
+            out.write(memoryview(texts[k][starts[k][local[a]]:ends[k][local[b - 1]]]))
+    return True
 
 
 # 1.x's traceable tables (DEFAULT_TRACEABLE_TABLES) and their row IDs
@@ -191,40 +344,62 @@ def write_table(ctx: StepContext, table: str, frame: pd.DataFrame | None, decode
     _write_whole(ctx, table, frame, decode, prefix, file_type, period_labels, sort_by)
 
 
+def _arrow_column(values, rows=None, type_=None, pool=None):
+    """A column as pa.Table.from_pandas converts it."""
+    import pyarrow as pa
+
+    return pa.array(pd.Series(values if rows is None else values[rows], copy=False), type=type_, from_pandas=True,
+                    memory_pool=pool)
+
+
+def _arrow_types(names, values) -> dict:
+    """Each column's PyArrow type as pa.Table.from_pandas gives it: fixed by a NumPy dtype, else inferred from
+    the values (text, categories). ``values(c)``: the column."""
+    types = {}
+    for c in names:
+        v = values(c)
+        if isinstance(v, np.ndarray) and v.dtype != object:
+            types[c] = _arrow_column(v, slice(0, 0)).type
+        else:
+            types[c] = _arrow_column(v).type
+    return types
+
+
 def _write_csv_in_pieces(ctx: StepContext, table: str, decode: Mapping[str, str], prefix: str, period_labels,
-                         sort_by: list[str] | None, processes: int = 1) -> None:
+                         sort_by: list[str] | None, processes: int = 1, source=None, path=None,
+                         header_path=None) -> None:
     """
     ``_write_whole``'s CSV, the same bytes, without the table whole in memory (not in pandas, not in
     PyArrow, not sorted): each column's PyArrow type as pa.Table.from_pandas gives it (worked out a
     column at a time), the sort order from the ID columns alone, each decoded column made whole on its
     own (as ``_decoded`` needs), then the rows written a piece at a time (``PIECE_BYTES``).
+
+    ``source``: the rows to write in place of the table's (a worker process's share: ``_Rows``, with the
+    types of the whole table's columns), to ``path``, without the header line, which goes to
+    ``header_path`` if given.
     """
     import pyarrow as pa
     import pyarrow.compute as pc
     from pyarrow import csv
 
-    ids = np.asarray(ctx.ids(table))
-    index_name = ctx.index_name(table)
-    n = len(ids)
+    if source is None:
+        ids = np.asarray(ctx.ids(table))
+        index_name = ctx.index_name(table)
+        columns = ctx.column_names(table)
 
-    def values(c):  # a column of the table as it was (the row IDs are its last column)
-        return ids if c == index_name else ctx.column(table, c)
+        def values(c):  # a column of the table as it was (the row IDs are its last column)
+            return ids if c == index_name else ctx.column(table, c)
+    else:
+        ids, index_name, columns, values = source.ids, source.index_name, source.columns, source.values
+    n = len(ids)
 
     pool = pa.system_memory_pool()  # given back when freed (Arrow's default pool keeps it)
 
     def arrow(c, rows=None, type_=None):  # as pa.Table.from_pandas converts the column
-        v = values(c)
-        return pa.array(pd.Series(v if rows is None else v[rows], copy=False), type=type_, from_pandas=True,
-                        memory_pool=pool)
+        return _arrow_column(values(c), rows, type_, pool)
 
-    names = ctx.column_names(table) + [index_name]
-    types = {}
-    for c in names:
-        v = values(c)
-        if isinstance(v, np.ndarray) and v.dtype != object:
-            types[c] = arrow(c, slice(0, 0)).type  # fixed by the dtype
-        else:
-            types[c] = arrow(c).type  # inferred from the values (text, categories)
+    names = columns + [index_name]
+    types = _arrow_types(names, values) if source is None else source.types
 
     order = None
     if sort_by is not None:  # _sorted's order, from the key columns only
@@ -244,22 +419,22 @@ def _write_csv_in_pieces(ctx: StepContext, table: str, decode: Mapping[str, str]
         raise KeyError(c)
 
     for colname, instruction in decode.items():
-        decode_filter, source = (s.strip() for s in instruction.split("|")) if "|" in instruction \
+        decode_filter, src = (s.strip() for s in instruction.split("|")) if "|" in instruction \
             else (None, instruction.strip())
         present = any(e[1] == colname for e in out)
-        if source == "time_period":
+        if src == "time_period":
             if present:
                 made = pa.array(_decoded(current(colname), period_labels, decode_filter))
                 out = [e for e in out if e[1] != colname] + [("made", colname, made)]
             continue
-        if "." in source:
-            src_table, lookup_col = source.split(".")
+        if "." in src:
+            src_table, lookup_col = src.split(".")
             name = f"_original_{lookup_col}" if f"_original_{lookup_col}" in ctx.column_names(src_table) \
                 else lookup_col
             map_col = np.asarray(ctx.ids(src_table) if name == ctx.index_name(src_table)
                                  else ctx.column(src_table, name))
         else:
-            src_table, lookup_col = table, source
+            src_table, lookup_col = table, src
             name = f"_original_{lookup_col}" if any(e[1] == f"_original_{lookup_col}" for e in out) else lookup_col
             map_col = np.asarray(current(name))
         if present:
@@ -284,8 +459,11 @@ def _write_csv_in_pieces(ctx: StepContext, table: str, decode: Mapping[str, str]
     header = pa.BufferOutputStream()  # the header line, as CSVWriter writes it
     csv.write_csv(schema.empty_table(), header)
     threads = csv_threads(len(starts), processes)
-    with open(ctx.output_path(f"{prefix}{table}.csv"), "wb") as f:
-        f.write(header.getvalue().to_pybytes())
+    if header_path is not None:
+        Path(header_path).write_bytes(header.getvalue().to_pybytes())
+    with open(path or ctx.output_path(f"{prefix}{table}.csv"), "wb") as f:
+        if source is None:
+            f.write(header.getvalue().to_pybytes())
         if threads <= 1:
             for start in starts:
                 f.write(piece(start))
@@ -345,19 +523,55 @@ def _write_whole(ctx: StepContext, table: str, frame: pd.DataFrame | None, decod
 def _decoded(column, map_col, decode_filter):
     """1.x's _decode_output_column: positions (as int) mapped to map_col's values; nonnegative keeps -1."""
     series = pd.Series(column)
+    if decode_filter not in (None, "nonnegative", "nullable_nonnegative"):
+        raise ValueError(f"unknown decode filter {decode_filter}")
+    if decode_filter != "nullable_nonnegative":
+        fast = _decoded_by_position(series, map_col, decode_filter)
+        if fast is not None:
+            return fast
     if decode_filter is None:
         map_func = map_col.__getitem__
-    elif decode_filter in ("nonnegative", "nullable_nonnegative"):
+    else:
         def map_func(x):
             return x if x < 0 else map_col[x]
-    else:
-        raise ValueError(f"unknown decode filter {decode_filter}")
     if decode_filter == "nullable_nonnegative":
         revised = series.copy()
         notna = series.notna()
         revised.loc[notna] = series.loc[notna].astype(int).map(map_func)
         return revised
     return series.astype(int).map(map_func)
+
+
+def _decoded_by_position(series: pd.Series, map_col, decode_filter):
+    """``_decoded``'s values without a Python call per row: map_col indexed by the positions at once (a
+    negative position, as Python's indexing, from the end; ``nonnegative`` keeps it). The result's type is
+    the one pandas' ``map`` infers, which depends only on the kinds of value it meets (map_col's, and the
+    positions' when ``nonnegative`` keeps some): taken from ``map`` over one row of each kind. None: a
+    map_col that isn't numbers (the row-by-row way then)."""
+    values = np.asarray(map_col)
+    if values.dtype.kind not in "iuf" or values.ndim != 1:
+        return None
+    ints = series.astype(int)
+    pos = ints.to_numpy()
+    if not len(pos) or pos.max() >= len(values) or pos.min() < -len(values):
+        return None  # (no rows: map's own type; out of range: the IndexError the row-by-row way raises)
+    negative = (pos < 0) if decode_filter == "nonnegative" else None
+    if negative is not None and negative.any():
+        if values.dtype.kind == "u":
+            return None  # (unsigned values and kept negatives: left to map)
+        sample = [int(np.argmax(negative))] + ([int(np.argmin(negative))] if not negative.all() else [])
+        mixed = np.where(negative, pos, values[np.where(negative, 0, pos)])
+    else:
+        sample = [0]
+        mixed = values[pos]
+
+    def map_func(x):
+        return x if decode_filter == "nonnegative" and x < 0 else map_col[x]
+
+    dtype = ints.iloc[sample].map(map_func).dtype
+    if dtype == object:
+        return None
+    return pd.Series(mixed.astype(dtype, copy=False), index=series.index)
 
 
 # --- the data dictionary -----------------------------------------------------------------

@@ -108,6 +108,8 @@ class GroupResult:
     wall_s: float
     process_wall_s: list[float] = field(default_factory=list)
     profiles: list[list[StepProfile]] = field(default_factory=list)
+    # output steps whose share every process did: step -> the processes' folders (run_partials)
+    partials: dict[str, list[Path]] = field(default_factory=dict)
 
 
 def plan_groups(settings: dict, models: Sequence[str]) -> list[Group]:
@@ -282,12 +284,15 @@ def _relay(queue) -> None:
 
 def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: str, names: list[str],
             declared: frozenset[str] | None = None, count: int = 1, sync_dir: str | None = None,
-            output_dir: str | None = None, name: str | None = None):
+            output_dir: str | None = None, name: str | None = None, after: tuple[str, ...] = (),
+            slicing: tuple = ()):
     """One process: rebuild the steps, read its tables, run the steps, write its tables. ``declared``: the
     skims the whole model declares (so the flipped files are the main process's). ``count``, ``sync_dir``:
     the group's processes and where they add up values (processes.py); ``output_dir``: the run's (the
     first process writes there what 1.x's first process writes for the run); ``name``: the process's, in
-    the log (1.x's, e.g. mp_households_3)."""
+    the log (1.x's, e.g. mp_households_3). ``after``: the output steps the main process runs once the group is
+    done, whose share of the work this process does first (``run_partials``); ``slicing``: the group's slice
+    tables and exclusions (which tell the tables the steps leave split between the processes)."""
     t0 = time.perf_counter()
     from . import log
 
@@ -296,12 +301,14 @@ def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: s
     if log_file:  # as 1.x's: each process's own log, e.g. log/mp_households_3-activitysim.log
         log.open_file(log.log_file_path(output_dir, f"{name}-{log_file['name']}"), log_file)
     try:
-        return _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, output_dir, name, t0, logger)
+        return _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, output_dir, name, t0, logger,
+                     after, slicing)
     finally:
         log.close_file()
 
 
-def _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, output_dir, name, t0, logger):
+def _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, output_dir, name, t0, logger,
+          after=(), slicing=()):
     from . import log
     from .model import build_steps
     from .processes import ProcessGroup
@@ -310,7 +317,7 @@ def _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, ou
     from .skims import open_skims
 
     components = {c.name: c for c in build_steps(model.configs, model.data_dirs, model.households_sample_size,
-                                                 only=set(steps), bridge=model.bridge, ext=model.ext,
+                                                 only=set(steps) | set(after), bridge=model.bridge, ext=model.ext,
                                                  data_model_dirs=model.data_model)}
     missing = [s for s in steps if s not in components]
     if missing:
@@ -331,15 +338,101 @@ def _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, ou
         if _BARRIER is not None:
             _BARRIER.abort()  # the others stop instead of waiting for this one
         raise
+    partials: dict[str, bool] = {}
+    if after:  # the output steps' share of the work, over this process's rows
+        part_profiler = Profiler(split_memory=True)
+        done = _step_done(name or f"process_{k}")
+        rules_after = slice_rules(store, *slicing)  # as the main process will put the tables together
+        split = {t for t, r in rules_after.items() if r is not None}
+        partials = run_partials(after, components, store, Path(out_dir) / "outputs", split, part_profiler,
+                                dict(base_seed=model.base_seed, skims=skims, engine=Engine(dict(model.seams)),
+                                     save_outputs=False, declared_skims=declared, processes=group,
+                                     on_step_done=(lambda step, secs: done(f"{step} (share)", secs)) if done else None))
+        for r in part_profiler.records:  # (named apart from the main process's own run of the step)
+            r.step = f"{r.step} (share)"
+        profiler.records.extend(part_profiler.records)
     written = write_tables(store, Path(out_dir) / "tables")
     return {"tables": written, "history": runner.history, "profile": profiler.records,
-            "wall_s": time.perf_counter() - t0}
+            "wall_s": time.perf_counter() - t0, "partials": partials}
+
+
+# --- outputs in workers ----------------------------------------------------------------
+
+# OUTPUTS_VARIABLE=0: the output steps run in the main process alone, as before
+OUTPUTS_VARIABLE = "ASIM_CORE_OUTPUTS_IN_WORKERS"
+# output steps that only read the tables: a later step's share can still be worked out before them
+READ_ONLY_STEPS = {"write_data_dictionary", "track_skim_usage"}
+DONE = "done"
+
+
+def outputs_in_workers() -> bool:
+    return os.environ.get(OUTPUTS_VARIABLE, "1") != "0"
+
+
+def run_partials(after, components: dict, store: Store, folder: Path, split: set[str], profiler: Profiler,
+                 runner_kw: dict) -> dict[str, bool]:
+    """
+    In a worker process, once its group's steps are done: the share of the work of the output steps the
+    main process runs next (``after``) that this process can do over its own rows (``Component.partial``),
+    each step's results in ``folder/<step>``. Only steps whose share is right to work out now: those with a
+    ``partial``, until a step that could change the tables (one without a ``partial``, other than the
+    read-only ones, or one that adds columns). Returns, by step, whether this process did its share.
+    """
+    from .runner import Runner
+
+    available = {t: set(store[t].column_names) for t in store.tables}
+    chosen = []
+    for step in after:
+        comp = components.get(step)
+        if comp is None:
+            break
+        if comp.partial is None and step in READ_ONLY_STEPS:
+            continue
+        try:
+            comp.needs_given(available)
+            provides = comp.provides_given(available)
+        except Exception:  # noqa: BLE001 - the main process runs it as usual (and reports it)
+            break
+        if comp.dynamic or comp.replaces or any(v is None or len(v) for v in provides.values()):
+            break  # it changes the tables: a later step's share worked out now could be out of date
+        if comp.partial is not None:
+            chosen.append(step)
+    if not chosen:
+        return {}
+    import dataclasses
+
+    results: dict[str, bool] = {}
+
+    def share(comp):
+        def run(ctx):
+            target = folder / comp.name
+            target.mkdir(parents=True, exist_ok=True)
+            results[comp.name] = bool(comp.partial(ctx, target, split))
+            if results[comp.name]:
+                (target / DONE).write_text("done")
+            return {}
+        return dataclasses.replace(comp, run=run, provides={}, resolve_provides=None, optional={})
+
+    runner = Runner([share(components[s]) for s in chosen], folder / "run", output_dir=folder, **runner_kw)
+    runner.run(chosen, store, profiler, start_note="output steps' share")
+    return results
+
+
+def _combined(comp, folders: list[Path]):
+    """The step run in the main process from the workers' shares (``Component.combine``), or as usual."""
+    import dataclasses
+
+    def run(ctx):
+        out = comp.combine(ctx, folders)
+        return comp.run(ctx) if out is None else out
+
+    return dataclasses.replace(comp, run=run)
 
 
 def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_dir: Path,
                            threads_per_process: int | None = None,
                            declared: frozenset[str] | None = None,
-                           output_dir: Path | None = None) -> tuple[Store, GroupResult]:
+                           output_dir: Path | None = None, after: Sequence[str] = ()) -> tuple[Store, GroupResult]:
     """
     Split the store by 1.x's rules, run the group's steps in worker processes,
     and put the tables back together. Workers keep the main process's thread
@@ -380,7 +473,8 @@ def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_d
                 log.mp_task(f"start process {group.name}_{k}")
             futures = [pool.submit(_worker, k, model, group.steps, str(in_dirs[k]),
                                    str(work_dir / group.name / f"process_{k}"), names, declared, n, str(sync_dir),
-                                   str(output_dir) if output_dir else None, f"{group.name}_{k}") for k in range(n)]
+                                   str(output_dir) if output_dir else None, f"{group.name}_{k}", tuple(after),
+                                   (group.slice_tables, group.exclude)) for k in range(n)]
             done, _ = wait(futures, return_when=FIRST_EXCEPTION)
             if any(f.exception() is not None for f in done):
                 barrier.abort()  # a process failed (or died): the others stop waiting for it
@@ -403,6 +497,10 @@ def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_d
     release_arrow_memory()  # the workers' tables, read and now merged
     result = GroupResult(group.name, n, time.perf_counter() - t0, [r["wall_s"] for r in results],
                          [r["profile"] for r in results])
+    for step in after:  # the shares every process did (the main process combines them)
+        folders = [work_dir / group.name / f"process_{k}" / "outputs" / step for k in range(n)]
+        if all(r.get("partials", {}).get(step) for r in results) and all((f / DONE).exists() for f in folders):
+            result.partials[step] = folders
     return merged, result
 
 
@@ -487,7 +585,8 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
     timings = []
     declared = whole_model_skims(groups, components, store, skims, out_dir)
     prepared = False
-    for g in groups:
+    partials: dict[str, list[Path]] = {}  # output steps the workers did their share of: their folders
+    for gi, g in enumerate(groups):
         if on_group is not None:
             on_group(g, None)
         in_processes = g.sliced and g.slice_tables[0] in IN_PROCESSES and g.num_processes > 1
@@ -499,7 +598,9 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
         t0 = time.perf_counter()
         own_peaks: list = []
         # a new runner, so the households skipped start again with none, as in 1.x's new process per group
-        runner = Runner([components[s] for s in g.steps], out_dir / "run", base_seed=model.base_seed,
+        group_components = [_combined(components[s], partials[s]) if s in partials and components[s].combine
+                            else components[s] for s in g.steps]
+        runner = Runner(group_components, out_dir / "run", base_seed=model.base_seed,
                         skims=skims, engine=engine, declared_skims=declared, save_outputs=save_outputs,
                         output_dir=output_dir, skip_failed_choices=model.skip_failed_choices,
                         fraction_of_failed_choices_allowed=model.fraction_of_failed_choices_allowed,
@@ -516,8 +617,15 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
             if not prepared:
                 prepare_skims(skims, engine, declared)
                 prepared = True
+            # the last group, run here, if its output steps' share can be worked out in the processes first
+            nxt = groups[gi + 1] if gi + 1 == len(groups) - 1 else None
+            after = list(nxt.steps) if nxt is not None and not nxt.sliced and outputs_in_workers() else []
             store, res = run_group_in_processes(g, model, store, out_dir / "processes", threads_per_process,
-                                                declared, output_dir=runner.output_dir)
+                                                declared, output_dir=runner.output_dir, after=after)
+            partials = dict(res.partials)
+            if after:
+                logger.info("group %s: output steps' share done in the processes: %s", g.name,
+                            ", ".join(res.partials) or "none")
             history = history + [group_record(g.name, store)]
             where, per_process = f"{g.num_processes} processes", res.process_wall_s
             own_peaks = [max((r.anon_peak_mb or 0.0) for r in prof) if prof else None for prof in res.profiles]

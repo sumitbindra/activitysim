@@ -96,6 +96,15 @@ class Component:
     # tables the step returns whole (``Table``s): after it, they have exactly the columns it provides, so a
     # column it leaves out (e.g. trips' ``failed`` once failed trips are cleaned up) is gone for later steps
     replaces: Collection[str] = ()
+    # Optional, for an output step run in the main process after the household steps of a multiprocess run
+    # (multiprocess.py, "outputs in workers"): ``partial(ctx, folder, split)`` runs in each worker process
+    # once the group's steps are done, over that process's rows (``split``: the tables split between the
+    # processes; the others each process has whole), and writes what it worked out to ``folder``; it returns
+    # True if it did. The main process then calls ``combine(ctx, folders)`` (the processes' folders, in
+    # process order) in place of ``run``: the step's outputs, or None to have ``run`` run after all. Every
+    # process must make the same ``ctx.processes`` calls in the same order.
+    partial: Callable[..., bool] | None = None
+    combine: Callable[..., Outputs | None] | None = None
 
     def is_optional(self, table: str, column: str) -> bool:
         cols = self.optional.get(table, ())

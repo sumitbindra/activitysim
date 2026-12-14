@@ -324,17 +324,7 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
             out[weight_col] = trips.get(weight_col).to_numpy()
 
         zones = pd.Index(ctx.ids("land_use"))
-        index_name = ctx.index_name("land_use")
-        original = f"_original_{index_name}"
-        maz_taz = None
-        if two_zone:  # 1.x: TAZ matrices, the TAZs in the order the MAZs (by ID) give them
-            maz_taz = pd.Series(np.asarray(plain(ctx.column("land_use", "TAZ"))), index=zones)
-            labels = pd.Index(pd.unique(maz_taz.sort_index().to_numpy()), name="TAZ")
-        elif original in ctx.declared("land_use"):
-            labels = pd.Series(np.asarray(plain(ctx.column("land_use", original))), index=zones, name=original)
-        else:
-            labels = pd.Index(zones, name=index_name)
-        mapping = {labels.name or "ZONE": pd.Index(labels).to_numpy()}
+        labels, maz_taz, mapping = labels_and_mapping(ctx)
         shared: dict = {}
 
         def provide(fields) -> dict:
@@ -349,11 +339,21 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
 
         groups = ODGroups(trips, labels, weight_col, maz_taz,  # the trips grouped once, for every table
                           lazy=lazy, provide=provide if lazy else None)
-        writers = matrix_writers(len(matrices), processes) if getattr(trips, "write_each_matrix", False) else 0
+        write_files(ctx, groups, mapping, getattr(trips, "write_each_matrix", False))
+        if two_zone and "otaz" in resolved["saved"]:  # 1.x: the trips' TAZs, from their own zones
+            taz = pd.Series(np.asarray(plain(ctx.column("land_use", "TAZ"))), index=zones)
+            out["otaz"] = np.array(taz.reindex(true_od[0]).tolist())
+            out["dtaz"] = np.array(taz.reindex(true_od[1]).tolist())
+        return {"trips": {c: out[c] for c in resolved["saved"]}} if resolved["saved"] else {}
+
+    def write_files(ctx: StepContext, groups, mapping, each: bool) -> None:
+        """Every file's matrices from ``groups`` (``ODGroups``, or the worker processes' shares put together),
+        written by processes or here."""
+        writers = matrix_writers(len(matrices), processes) if each else 0
         if writers > 1:
             write_files_in_processes(groups, [(ctx.output_path(f), t) for f, t in matrices], mapping, writers)
         for file_name, tables in (matrices if writers <= 1 else ()):
-            if getattr(trips, "write_each_matrix", False):  # one matrix in memory at a time
+            if each:  # one matrix in memory at a time
                 with OmxWriter(ctx.output_path(file_name)) as w:
                     for name, data in groups.each_matrix(tables):
                         w.add_matrix(name, data)
@@ -361,15 +361,198 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
                         w.add_mapping(name, entries)
             else:  # 1.x: the file's matrices made, then written
                 write_omx(ctx.output_path(file_name), groups.matrices(tables), mapping)
-        if two_zone and "otaz" in resolved["saved"]:  # 1.x: the trips' TAZs, from their own zones
-            taz = pd.Series(np.asarray(plain(ctx.column("land_use", "TAZ"))), index=zones)
-            out["otaz"] = np.array(taz.reindex(true_od[0]).tolist())
-            out["dtaz"] = np.array(taz.reindex(true_od[1]).tolist())
-        return {"trips": {c: out[c] for c in resolved["saved"]}} if resolved["saved"] else {}
+
+    def labels_and_mapping(ctx: StepContext):
+        """The matrices' zones (and each MAZ's TAZ, two-zone) and the files' zone mapping."""
+        zones = pd.Index(ctx.ids("land_use"))
+        index_name = ctx.index_name("land_use")
+        original = f"_original_{index_name}"
+        maz_taz = None
+        if two_zone:  # 1.x: TAZ matrices, the TAZs in the order the MAZs (by ID) give them
+            maz_taz = pd.Series(np.asarray(plain(ctx.column("land_use", "TAZ"))), index=zones)
+            labels = pd.Index(pd.unique(maz_taz.sort_index().to_numpy()), name="TAZ")
+        elif original in ctx.declared("land_use"):
+            labels = pd.Series(np.asarray(plain(ctx.column("land_use", original))), index=zones, name=original)
+        else:
+            labels = pd.Index(zones, name=index_name)
+        return labels, maz_taz, {labels.name or "ZONE": pd.Index(labels).to_numpy()}
+
+    def partial(ctx: StepContext, folder: Path, split) -> bool:
+        """
+        A worker process's share (multiprocess.py, outputs in workers): its trips' preprocessor columns made
+        and grouped by matrix cell, which is most of the work; for each origin-destination pair of columns
+        the matrices use, each counted trip's cell and weight, in the trips' order, and each table's column
+        at the trips where it isn't 0 (``ODGroups.shares``). The main process adds them up
+        (``CombinedShares``). Not with SAVE_TRIPS_TABLE (the trips change).
+        """
+        if resolved["saved"] or "trips" not in split:
+            return False
+        ids = ctx.ids("trips")
+        keep = {c for _, tables in matrices for _, field, o, d in tables for c in (field, o, d)}
+        keep |= {weight_col, "household_id"}
+        cols, inputs = annotated_trips(ctx, ids)
+        if parking is not None:
+            _, cols["origin"], cols["destination"] = parked_zones(ctx, cols, *parking)
+        trips = ctx.engine.trip_matrix_table(cols, ids, keep)
+        lazy = resolved["lazy"]
+        if lazy and not getattr(trips, "write_each_matrix", False):
+            cols.update(preprocess(ctx, ids, lazy, inputs))
+            trips = ctx.engine.trip_matrix_table(cols, ids, keep)
+            lazy = set()
+        del cols
+        if weight_col not in trips.columns:
+            weights = pd.Series(np.asarray(plain(ctx.column("households", weight_col))), index=ctx.ids("households"))
+            trips.set(weight_col, trips.get("household_id").map(weights))
+        rates = np.asarray(plain(ctx.column("households", weight_col)))
+        zero, households = ctx.processes.total(f"{STEP}.zero_weights", np.array([(rates == 0).sum(), len(rates)]))
+        kept_rows = None
+        if zero and zero != households:  # as run: the trips of households of weight 0 are left out
+            kept_rows = (trips.get(weight_col) != 0).to_numpy()
+            trips.keep_rows(kept_rows)
+        shared: dict = {}
+
+        def provide(fields) -> dict:
+            if resolved["shared"] and not shared:
+                shared.update(preprocess(ctx, ids, resolved["shared"], inputs, raw=True))
+            out = {}
+            for name, values in preprocess(ctx, ids, fields, inputs, given=shared).items():
+                values = np.asarray(values) if np.ndim(values) else np.full(len(ids), values)
+                out[name] = values if kept_rows is None else values[kept_rows]
+            return out
+
+        labels, maz_taz, _ = labels_and_mapping(ctx)
+        groups = ODGroups(trips, labels, weight_col, maz_taz, lazy=lazy, provide=provide if lazy else None)
+        import pickle
+
+        with open(folder / "shares.pkl", "wb") as f:
+            pickle.dump({"n": groups.n, "pairs": groups.shares(matrices)}, f, protocol=pickle.HIGHEST_PROTOCOL)
+        return True
+
+    def combine(ctx: StepContext, folders) -> dict | None:
+        """The OMX files from the worker processes' shares (``partial``), the same as ``run`` writes."""
+        if resolved["saved"] or (resolved["skipped"] and ctx.skipped_households):
+            return None  # (the weights then depend on the households set aside: as run)
+        import pickle
+
+        for warning in resolved["missing"]:
+            ctx.warn(f"skipped table {warning} is not a column of the trips")
+        rates = pd.Series(np.asarray(plain(ctx.column("households", weight_col))))
+        zero = rates == 0
+        if zero.all():
+            ctx.warn(f"every household has {weight_col} 0: trips counted unweighted")
+        elif zero.any():
+            ctx.warn(f"some households have {weight_col} 0: their trips are left out")
+        shares = []
+        for f in folders:
+            with open(Path(f) / "shares.pkl", "rb") as fh:
+                shares.append(pickle.load(fh))
+        labels, _, mapping = labels_and_mapping(ctx)
+        groups = CombinedShares([s["pairs"] for s in shares], shares[0]["n"])
+        write_files(ctx, groups, mapping, True)
+        return {}
 
     return Component(STEP, run, provides={}, resolve_needs=resolve_needs, resolve_provides=resolve_provides,
+                     partial=partial, combine=combine,
                      description=f"trip matrices: {len(matrices)} OMX files, "
                                  f"{sum(len(t) for _, t in matrices)} tables")
+
+
+# --- outputs in workers: matrices added up from the worker processes' shares ------------------------
+
+EXACT_STEPS = 65536.0  # values that are whole numbers of 1/65536ths add up exactly (``_exact``)
+
+
+def _exact(values: np.ndarray) -> bool:
+    """Whether adding these values (and any process's sums of them) gives the same sum in any order: every
+    value a whole number of 1/65536ths and their absolute sum, in those units, below 2**53, so every
+    running sum is exact. (pandas' sum, compensated, then gives the exact sum too.)"""
+    v = np.asarray(values)
+    if v.dtype.kind in "biu":
+        return bool(np.abs(v.astype(np.float64)).sum() < 2.0 ** 53)
+    if v.dtype.kind != "f":
+        return False
+    with np.errstate(all="ignore"):
+        scaled = v.astype(np.float64) * EXACT_STEPS
+        return bool(np.isfinite(scaled).all() and (scaled == np.round(scaled)).all()
+                    and np.abs(scaled).sum() < 2.0 ** 53)
+
+
+class CombinedShares:
+    """
+    ``ODGroups``' matrices from the worker processes' shares (``partial``): a table's matrix is its column's
+    sum by cell divided by the cell's mean weight, added into its matrix. The processes' trips, one process's
+    after another, are the whole table's in its order. The sums: where the order of the additions can't
+    change a sum (``_exact``), added up in any order; otherwise each trip's value (0 where none was sent)
+    added up as ``ODGroups`` adds them (pandas, in the trips' order). The mean weights: pandas' means of the
+    trips' weights in the trips' order. So the same values as ``ODGroups`` gives the whole table, value for
+    value.
+    """
+
+    def __init__(self, parts: list[dict], n: int):
+        self.parts = parts
+        self.n = n
+        self._pairs: dict = {}
+
+    def _pair(self, key):
+        if key not in self._pairs:
+            cells = np.concatenate([p[key]["cells"] for p in self.parts])
+            starts = np.cumsum([0] + [len(p[key]["cells"]) for p in self.parts])
+            mean_w = None
+            if self.parts[0][key]["w"] is not None:
+                w = np.concatenate([p[key]["w"] for p in self.parts])
+                means = pd.Series(w).groupby(cells, sort=False).mean().replace(0, np.nan)
+                mean_w = np.full(self.n * self.n, np.nan)
+                mean_w[means.index.to_numpy()] = means.to_numpy()
+            present = np.unique(cells)  # the cells some trip counts in (1.x: a value for each)
+            self._pairs[key] = {"cells": cells, "mean_w": mean_w, "present": present, "starts": starts}
+        return self._pairs[key]
+
+    def _table(self, key, field) -> tuple[np.ndarray, np.ndarray] | None:
+        """A table's value by cell (the cells with trips), or None if it has none (1.x skips it)."""
+        if any(key not in p or field not in p[key]["fields"] for p in self.parts):
+            return None
+        pair = self._pair(key)
+        if not len(pair["present"]):
+            return None
+        rows = np.concatenate([p[key]["fields"][field][0] + start
+                               for p, start in zip(self.parts, pair["starts"][:-1])])
+        values = np.concatenate([p[key]["fields"][field][1] for p in self.parts])
+        sums = np.zeros(self.n * self.n)
+        if _exact(values):
+            if len(rows):
+                sums += np.bincount(pair["cells"][rows], weights=values.astype(np.float64),
+                                    minlength=self.n * self.n)
+        else:  # every trip's value, in order, added up as pandas adds them
+            dense = np.zeros(len(pair["cells"]), dtype=values.dtype if values.dtype.kind == "f" else np.float64)
+            dense[rows] = values
+            grouped = pd.Series(dense).groupby(pair["cells"], sort=False).sum()
+            sums[grouped.index.to_numpy()] = grouped.to_numpy()
+        cells = pair["present"]
+        vals = sums[cells]
+        if pair["mean_w"] is not None:
+            with np.errstate(all="ignore"):
+                vals = vals / pair["mean_w"][cells]
+            vals = np.where(np.isnan(vals), 0.0, vals)
+        return cells, vals
+
+    def each_matrix(self, tables):
+        for name in dict.fromkeys(name for name, *_ in tables):
+            data = None
+            for table_name, field, ocol, dcol in tables:
+                if table_name != name:
+                    continue
+                got = self._table((ocol, dcol), field)
+                if got is None:
+                    continue
+                if data is None:
+                    data = np.zeros((self.n, self.n), dtype=float)
+                flat = data.reshape(-1)
+                flat[got[0]] += got[1]
+            if data is not None:
+                yield name, data
+
+    def matrices(self, tables) -> dict[str, np.ndarray]:
+        return dict(self.each_matrix(tables))
 
 
 def parked_zones(ctx, cols, column: str, auto_modes):
@@ -539,6 +722,47 @@ class ODGroups:
                 if pair["mean_w"] is not None:
                     vals = (vals / pair["mean_w"].to_numpy()).fillna(0.0)
                 out[i] = (pair, vals.to_numpy())
+        return out
+
+    def shares(self, matrices) -> dict:
+        """
+        A worker process's share of the matrices (``CombinedShares`` adds them up): for each origin-destination
+        pair of columns the tables use, its counted trips' (both zones in the matrices) cells and weights, in
+        the trips' order, and each table's column at those trips where it isn't 0 (positions among them,
+        values).
+        """
+        columns = self.trips.columns | self.lazy
+        by_pair: dict[tuple[str, str], list[str]] = {}
+        for _, tables in matrices:
+            for _, field, ocol, dcol in tables:
+                if field in columns and ocol in columns and dcol in columns:  # else 1.x skips it
+                    fields = by_pair.setdefault((ocol, dcol), [])
+                    if field not in fields:
+                        fields.append(field)
+        out = {}
+        for (ocol, dcol), fields in by_pair.items():
+            pair = self._pair(ocol, dcol)
+            group_cell = np.full(pair["groups"], -1, dtype=np.int64)
+            group_cell[pair["rows"]] = pair["cells"]
+            row_cell = group_cell[pair["codes"]] if pair["groups"] else np.zeros(0, dtype=np.int64)
+            counted = row_cell >= 0
+            w = None
+            if self.weight:
+                w = self.trips.frame([ocol, dcol], self.weight)[self.weight].to_numpy()
+                w = (w if pair["keep"] is None else w[pair["keep"]])[counted]
+            share = {"cells": row_cell[counted], "w": w, "fields": {}}
+            for k in range(0, len(fields), SUM_COLUMNS):
+                chunk = fields[k:k + SUM_COLUMNS]
+                extra = self.provide([f for f in chunk if f in self.lazy]) if self.lazy else {}
+                plain_fields = [f for f in chunk if f not in extra]
+                frame = self.trips.frame(plain_fields, None) if plain_fields else None
+                for f in chunk:
+                    v = extra.pop(f) if f in extra else frame[f].to_numpy()
+                    v = np.asarray(v if pair["keep"] is None else v[pair["keep"]])[counted]
+                    nz = np.flatnonzero(v != 0)
+                    share["fields"][f] = (nz, v[nz])
+                del frame
+            out[(ocol, dcol)] = share
         return out
 
     def _add(self, data, pair, vals):
