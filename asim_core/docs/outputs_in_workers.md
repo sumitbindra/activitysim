@@ -65,4 +65,92 @@ byte (OMX files: every matrix and attribute). The rules that keep it so:
 
 ## Results
 
-To be filled in.
+MTC, full zones (1,454), 300,000 households, 4 processes, a 4-core machine
+(the main process's time for each output step; the workers' shares run at the
+same time in every worker):
+
+| | Before | After | Each worker's share |
+|---|---|---|---|
+| write_trip_matrices | 17.2 s | 8.0 s | 2.0–2.2 s |
+| write_tables | 9.2 s | 0.9 s | 1.8–2.1 s |
+| summarize | 9.5 s | 4.4 s | 2.6–2.8 s |
+| **The output steps in the main process** | **36.4 s** | **13.9 s** | 6.5–7.6 s |
+| Main process's peak in summarize | 6.9 GB | 2.8 GB | |
+| The machine's peak (sampled each second) | 5.0 GB | 5.1–5.4 GB | |
+
+So at this size the tail goes from 36 s to about 21 s (14 s in the main process
+after the workers' 7 s). With more processes each worker's share is smaller
+(1/16 of the rows at 16 processes, not 1/4), so the gain grows. The household
+steps took 259 to 309 s in runs of the same code on this shared machine, so the
+whole runs' times say nothing here; the tail's do.
+
+Two of the changes make the main process faster whether or not the workers do
+a share, with the same files:
+
+- **Decoded columns** (`decode_columns`, zone positions back to zone IDs) were
+  mapped with a Python call per row; now all rows at once (the type pandas'
+  `map` would give, taken from `map` over one row of each kind).
+  `write_tables` in one process: 7.9 s to 3.3 s at 300,000 households.
+- **Bin labels** (1.x's `construct_bin_labels`, used by summarize's
+  `spaced_intervals`, `quantiles`, ...) were made row by row; now 1.x's own
+  code makes them over one row of each bin in use, and each row gets its bin's.
+  1.1 s to almost nothing at 300,000 households.
+
+The main process's combine at 300,000 households, where its time goes:
+trip matrices 4.9 s (the OMX files written by 2 processes, and the sums), and
+summarize 4.4 s (the expressions over every row, 3 s; loading the workers'
+merged tables, 1.7 s).
+
+### Checked
+
+- MTC example, 2 processes: all 37 output files the same as the main process
+  alone writes (CSV byte for byte, OMX every matrix and attribute).
+- `test_mtc_in_two_processes_matches_1x_in_two_processes`: 39 of 39 files
+  exactly 1.x's, with all three shares done in the workers.
+- `test_sandag_two_zone_in_two_processes_matches_1x_in_two_processes`: 39 of
+  39 exactly 1.x's, with trip matrices (SAVE_TRIPS_TABLE: the saved columns
+  from the shares) and `write_tables` (sorted: the merge) done in the workers.
+- Full MTC zones, 300,000 households: every CSV (tables and the 24
+  summaries), the data dictionary and the 5 OMX files the same as the run
+  without shares.
+
+### What didn't work at first
+
+- **Nothing was shared.** `write_trip_matrices` had no share yet and stopped
+  the later steps' shares; the rule is now that only a step that changes the
+  tables stops them.
+- **Only households and persons were written by the workers.** The tables
+  split between the processes were worked out before the household steps
+  made tours and trips; now from each worker's tables at the end.
+- **The row-by-row check turned away MTC's trip matrices**, for a lookup of
+  each trip's tour (`trips.tour_id.map(tours.number_of_participants)`). A
+  household's persons, tours and trips are always in the same worker (the
+  household steps rely on it), so such lookups are row by row.
+- **SANDAG had no shares**: its trip matrices save columns to the trips
+  (SAVE_TRIPS_TABLE), so every later step's share would have been out of
+  date. The share now returns the columns (text columns with every worker's
+  categories, sorted, as the whole table's), and the main process takes them
+  from the shares.
+- **The sorted merge failed** on pyarrow's sort order (unsigned integers;
+  taking row offsets from them gave floats).
+- **Disk**: each full-zone run keeps its own 6.7 GB skim cache.
+
+### Not shared (the step runs in the main process as before)
+
+summarize with quantile or interval BINs on the merged tables, or a
+preprocessor with totals (`.sum()`, ...); trip matrices or summarize
+preprocessors with random draws or formulas left to 1.x's evaluation;
+Parquet output; a table whose decoded columns are positions in a table split
+between the processes; a run with households set aside
+(`skip_failed_choices`) in trip matrices.
+
+## Next
+
+- **The main process still reads every worker's tables back** and puts them
+  together (about 35 s at full MTC scale, and about 7.7 GB held). When every
+  output step is combined from shares, MTC's last group needs only the land
+  use and the tables' column lists, so this could be skipped.
+- **The three combines don't depend on each other** and could run side by
+  side in the main process: the tail would take about as long as the longest.
+- **summarize's expressions** still run once over every row in the main
+  process (3 s at 300,000 households).
