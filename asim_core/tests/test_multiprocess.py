@@ -182,6 +182,22 @@ def made_up_proto_store():
     return Store([land_use, hh, persons, tours, merged, sizes])
 
 
+def test_an_empty_tables_categories_survive_its_file(tmp_path):
+    """Parquet keeps a category column's categories with its values, so an empty table's came back with none,
+    and a process given no rows of a table put back plain values instead of categories (1.x's Parquet pipeline
+    does the same). An empty table's categories are kept in its file."""
+    from asim_core.store import read_frame, write_frame
+
+    kinds = pd.CategoricalDtype(["walk", "bike", "drive"], ordered=True)
+    for n in (0, 2):
+        df = pd.DataFrame({"mode": pd.Categorical.from_codes(np.arange(n), dtype=kinds),
+                           "who": np.array(["a", None][:n], dtype=object)}, index=pd.Index(np.arange(n), name="trip_id"))
+        write_frame(df, tmp_path, f"trips{n}")
+        pd.testing.assert_frame_equal(read_frame(tmp_path, f"trips{n}"), df)
+    both = pd.concat([read_frame(tmp_path, "trips0"), read_frame(tmp_path, "trips2")])
+    assert both["mode"].dtype == kinds
+
+
 def test_proto_population_split_and_put_back_as_1x():
     """1.x's mp_disaggregate_accessibility (SANDAG): the proto tables and proto_persons_merged follow the proto
     households; land use and size tables go whole (as 1.x's coalescing log lists them). A table the step makes

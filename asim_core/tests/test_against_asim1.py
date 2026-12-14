@@ -258,23 +258,35 @@ def test_block3_steps_match_1x_exactly(step, tmp_path, mtc_skims):
             assert result.status == "exact", result
 
 
+@pytest.mark.parametrize("max_rows", [1_000_000, 40], ids=["batches", "tiny_batches"])
 @pytest.mark.parametrize("run, step", [
     ("asim1_legacy_failtest", "trip_destination"),  # run_asim1.py --set testing_fail_trip_destination=True
     ("asim1_legacy_failtest", "trip_purpose_and_destination"),
     # the same, resumed after trip_destination with MAX_ITERATIONS: 1 in _overlay_configs: trips still failed
     ("asim1_legacy_failtest_giveup", "trip_purpose_and_destination"),
+    # trips that can't go anywhere: a made-up line at the end of a copy of trip_destination.csv in
+    # asim1_legacy_unreachable/_spec_configs (util_made_up_unreachable, "@df.person_id % 97 == 0", coef_UNAVAILABLE
+    # for every purpose: 34 trips), asim1_legacy's saved run copied there, then
+    # run_asim1.py --configs <that folder>/_spec_configs configs --out <that folder> --resume-after trip_purpose
+    #     --stop-after trip_purpose_and_destination
+    # trip_purpose_and_destination chooses them again 1 to 3 at a time: no usable zone in a short sample, the -99
+    # crash (MTC extended at full scale) whatever the batch size
+    ("asim1_legacy_unreachable", "trip_destination"),
+    ("asim1_legacy_unreachable", "trip_purpose_and_destination"),
 ])
-def test_failed_trips_chosen_again_match_1x_exactly(run, step, tmp_path, mtc_skims):
+def test_failed_trips_chosen_again_match_1x_exactly(run, step, max_rows, tmp_path, mtc_skims):
     """1.x's testing_fail_trip_destination: trip destination marks trips failed, then
     trip_purpose_and_destination chooses them and their leg mates again (marking trips failed again the
-    first time round), and drops the trips still failed after the last time."""
+    first time round), and drops the trips still failed after the last time. The same in tiny batches (a few
+    trips each): a trip's choice doesn't depend on its batch."""
     from asim_core import components
 
     folder = REPO / "asim_core/work" / run
     if not (folder / "pipeline.parquetpipeline").exists():
-        pytest.skip(f"no ActivitySim 1.x run {run} (testing_fail_trip_destination)")
+        pytest.skip(f"no ActivitySim 1.x run {run} (failed trips)")
     st = Asim1State(folder / "pipeline.parquetpipeline")
-    comp = getattr(components, step)([folder / "_overlay_configs", *CONFIGS])
+    comp = getattr(components, step)([folder / "_overlay_configs", *sorted(folder.glob("_spec_configs")), *CONFIGS],
+                                     max_rows=max_rows)
     store = st.load_store(st.previous_step(comp.name))
     Runner([comp], tmp_path / "run", skims=mtc_skims).run([comp.name], store)
     if step == "trip_destination":

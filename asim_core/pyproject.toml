@@ -21,7 +21,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest"]
+# Hypothesis: the property tests (rules checked over generated inputs); without it they are skipped
+test = ["pytest", "hypothesis[numpy,pandas] >= 6.100"]
 # only for importing skims from OMX (HDF5) files, once per skim file
 omx = ["tables >= 3.9"]
 # only for steps run with ActivitySim 1.x's own code (bridge.py): a region's own steps, and steps

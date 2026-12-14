@@ -9,6 +9,7 @@ with index lookups (``Table.positions``) instead of building merged copies.
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -159,7 +160,15 @@ def write_frame(df: pd.DataFrame, folder: Path, name: str) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{name}.parquet"
     try:
-        df.to_parquet(path)
+        categories = _empty_categories(df)
+        if categories is None:
+            df.to_parquet(path)
+        else:
+            import pyarrow.parquet as pq
+
+            table = pa.Table.from_pandas(df)
+            meta = {**(table.schema.metadata or {}), CATEGORIES_KEY: categories}
+            pq.write_table(table.replace_schema_metadata(meta), path)
         return path
     except (pa.ArrowException, ValueError, TypeError):
         if path.exists():
@@ -173,8 +182,33 @@ def read_frame(folder: Path, name: str) -> pd.DataFrame:
     """A table saved by ``write_frame``."""
     path = Path(folder) / f"{name}.parquet"
     if path.exists():
-        return pd.read_parquet(path)
+        df = pd.read_parquet(path)
+        if len(df) == 0:  # an empty table's categories, kept beside it (write_frame)
+            import pyarrow.parquet as pq
+
+            kept = (pq.read_schema(path).metadata or {}).get(CATEGORIES_KEY)
+            for c, (cats, ordered) in (json.loads(kept) if kept else {}).items():
+                if c in df.columns:
+                    df[c] = df[c].astype(pd.CategoricalDtype(cats, ordered=ordered))
+        return df
     return pd.read_pickle(Path(folder) / f"{name}.pickle.gz")
+
+
+CATEGORIES_KEY = b"asim_core_categories"
+
+
+def _empty_categories(df: pd.DataFrame) -> bytes | None:
+    """
+    An empty table's category columns and their categories (JSON), or None. Parquet keeps a category
+    column's categories with its values, so an empty table's come back with none; put together with
+    other processes' rows (multiprocess coalescing), the column would then become plain values, not
+    categories. 1.x's Parquet pipeline loses them the same way.
+    """
+    if len(df):
+        return None
+    cats = {str(c): [df[c].cat.categories.tolist(), bool(df[c].cat.ordered)] for c in df.columns
+            if isinstance(df[c].dtype, pd.CategoricalDtype)}
+    return json.dumps(cats).encode() if cats else None
 
 
 class Store:

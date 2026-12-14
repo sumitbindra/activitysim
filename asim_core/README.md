@@ -357,6 +357,21 @@ Tests:
 python -m pytest asim_core/tests
 ```
 
+The property tests (`tests/test_properties.py`) check rules that must hold for
+any input, over inputs [Hypothesis](https://hypothesis.readthedocs.io) makes up:
+a trip gets one of its own sampled zones or none, whatever the batch size; the
+probabilities and choices are 1.x's; the table files put back after a
+multiprocess run keep their types; and so on. They need asim_core's `test`
+extra (`pip install -e "asim_core[test]"`), and are skipped without it. Everyday
+runs try 100 inputs per test; before a big run, try 3,000:
+
+```bash
+python -m pytest asim_core/tests/test_properties.py --hypothesis-profile=thorough
+```
+
+When a rule fails, Hypothesis prints the smallest input it found that breaks
+it, and tries that input first next time (`tests/.hypothesis`, not committed).
+
 ### The progress log
 
 A run says what it is doing on standard error, as 1.x does (`log.py`):
