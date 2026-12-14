@@ -31,6 +31,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ..repeated import RepeatedText
 from ..component import Component, MissingInputError, StepContext
 from ..logit import FormulaValues
 from ..spec.legacy import (
@@ -249,11 +250,12 @@ def _interaction_rows(ch: dict, batch: np.ndarray, alt_values: dict, used: set) 
     """1.x's interaction_dataset: every chooser with every alternative, in that order; a chooser
     column named like an alternative's becomes '<name>_chooser'."""
     n_alts = len(next(iter(alt_values.values())))
-    rows = {c: np.tile(v, len(batch)) for c, v in alt_values.items()}
+    # text columns compared with one value are compared once per alternative or chooser (repeated.py)
+    rows = {c: RepeatedText.tiled(v, len(batch)) for c, v in alt_values.items()}
     for c, v in ch.items():
         name = f"{c}_chooser" if c in alt_values else c
         if name in used or c in used:
-            rows[name] = np.repeat(np.asarray(v)[batch], n_alts) if np.ndim(v) else v
+            rows[name] = RepeatedText.repeated(np.asarray(v)[batch], n_alts) if np.ndim(v) else v
     return rows
 
 
