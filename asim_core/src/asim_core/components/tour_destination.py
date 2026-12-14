@@ -33,7 +33,9 @@ origin's TAZ), then each TAZ drawn gets one of its MAZs, drawn by size with
 the tour's next random numbers (``_presample``, ``maz_for_taz``). Logsums
 and the choice are by MAZ. With school escorting, non-mandatory tour
 destination leaves school escorting's pure escort tours out: their
-destination is the school.
+destination is the school. After the choices, the settings'
+``annotate_tours`` (``annotate_persons``, ...) run on the whole tables, as
+1.x's ``annotate_tables`` (``annotate.py``).
 
 Not supported yet (the loader says so): preprocessors, three-zone systems,
 sampling methods other than 1.x's default, saving the sample table,
@@ -102,8 +104,6 @@ _UNSUPPORTED = {
     "preprocessor": "preprocessors",
     "alts_preprocessor_sample": "preprocessors",
     "alts_preprocessor_simulate": "preprocessors",
-    "annotate_tours": "annotation after the model",
-    "annotate_persons": "annotation after the model",
 }
 
 
@@ -168,6 +168,12 @@ def tour_destination_component(
     from .location_choice import wants_presampling
 
     presample = wants_presampling(configs_dirs)  # two-zone models: sampled by TAZ, then MAZ
+    annotations = []
+    if not new_format:  # 1.x's annotate_tours (etc.): after the choices, on the whole tables (annotate_tables)
+        from . import annotate
+
+        annotations = annotate.legacy_annotations(configs_dirs, read_settings(configs_dirs, settings_file),
+                                                  load_top_settings(configs_dirs), STEP)
 
     sample_cols = {alt_col, "prob", "pick_count", chooser_id}
     ls_added = {"in_period", "out_period", "duration"}
@@ -239,6 +245,13 @@ def tour_destination_component(
                 needs.setdefault(t, set()).update(c)
         if skims:
             needs[SKIMS] = skims
+        if annotations:
+            from . import annotate
+
+            bound_ann, ann_needs, _ = annotate.bind(annotations, available, {"tours": set(provides)})
+            resolved["annotations"] = bound_ann
+            for t, c in ann_needs.items():
+                needs.setdefault(t, set()).update(c)
         resolved.update(needs={t: sorted(c) for t, c in needs.items()}, bound=bound,
                         tours_view=tours_view, persons_view=persons_view)
         return resolved["needs"]
@@ -312,14 +325,25 @@ def tour_destination_component(
             done = ~np.isnan(values)
             current[rows_all[done]] = values[done]
             out[name] = current
-        return {"tours": out}
+        if not annotations:
+            return {"tours": out}
+        from . import annotate
+
+        made = {"tours": dict(out)}  # 1.x's annotate_tables: the tables as the step left them
+        annotate.run(ctx, resolved["annotations"], made)
+        return made
 
     provides = ["destination"] + ([logsum_column] if logsum_column else [])
+    all_provides = {"tours": list(provides)}
+    for a in annotations:
+        for target in a.spec.targets:
+            if target not in all_provides.setdefault(a.table, []):
+                all_provides[a.table].append(target)
     info: dict = {}
     component = Component(
         name=STEP,
         run=run,
-        provides={"tours": provides},
+        provides=all_provides,
         resolve_needs=resolve_needs,
         description=f"non-mandatory tour destination: {sample_size} sampled zones per tour, "
                     f"{len(segments)} segments{', mode choice logsums' if model else ''}",

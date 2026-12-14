@@ -381,6 +381,7 @@ class TourModeChoiceModel:
         self.generated_source = next(iter(compiled.values()))[1] if compiled else ""
         any_term = np.any([s["keep"] for s in self.segments.values()], axis=0)
         self._spec_columns = self.definition.columns_used(any_term)
+        self._spec_optional = self.definition.optional_columns(any_term) if self.language != "asim_core" else set()
         self._spec_skims = self.definition.skim_uses(any_term)
 
     # --- binding ------------------------------------------------------------------
@@ -444,8 +445,10 @@ class TourModeChoiceModel:
             table_cols = bound.tables_used()
         if roles is not None and self.language == "asim_core":
             check_roles("tour mode choice terms", self.definition.translated, roles)
-        # the model's formulas also see the preprocessor's results
-        columns = (set(self._spec_columns) - pre_targets) | pre_columns | {orig, dest}
+        # the model's formulas also see the preprocessor's results; df.get('column', default) of a column
+        # the choosers lack gives the default (1.x), so the column isn't read
+        absent = {c for c in self._spec_optional if c not in pre_df_columns and c not in pre_targets}
+        columns = (set(self._spec_columns) - pre_targets - absent) | pre_columns | {orig, dest}
         skims: set[str] = set()
         period_columns: set[str] = set()
         built = bound.wrappers if self.preprocessor is not None else {}

@@ -37,3 +37,52 @@ def test_origin_sample_is_1x(two_zone, n_samples):
     expected = ProtoPop.zone_sampler(fake)["zone_id"]
     got = origin_sample(land_use, "pop", n_samples, None, seed, maz_taz if two_zone else None)
     assert list(got) == list(expected)
+
+
+@pytest.mark.parametrize("value, expected", [(0.5, 12), (0.3, 8), (0.02, 0), (100, 100), (5000, 5000), (0, 0),
+                                             (None, 0)])
+def test_a_share_of_the_zones_is_rounded_as_1x(value, expected):
+    """ORIGIN_/DESTINATION_SAMPLE_SIZE between 0 and 1: that share of the zones, Python's round (25 zones)."""
+    from asim_core.components.disaggregate_accessibility import sample_size
+
+    assert sample_size(value, 25) == expected
+
+
+def test_templates_copied_to_every_zone_as_1x():
+    """FROM_TEMPLATES: the households, persons and tours templates copied to every origin zone, with 1.x's IDs,
+    against 1.x's own ProtoPop.expand_template_zones."""
+    pytest.importorskip("activitysim")
+    from activitysim.abm.models.disaggregate_accessibility import ProtoPop
+
+    from asim_core.components.disaggregate_accessibility import expand_template_zones
+
+    households = pd.DataFrame({"proto_household_id": [1, 2, 3], "income": [15000, 45000, 90000],
+                               "hhsize": [1, 2, 2]})
+    persons = pd.DataFrame({"proto_person_id": [1, 2, 3, 4, 5], "proto_household_id": [1, 2, 2, 3, 3],
+                            "age": [70, 40, 38, 30, 8], "ptype": [4, 1, 2, 1, 7]})
+    tours = pd.DataFrame({"proto_household_id": [1, 1, 2, 2, 3, 3, 3], "proto_person_id": [1, 1, 2, 3, 4, 5, 5],
+                          "tour_type": ["shopping", "othdiscr", "shopping", "eatout", "work", "school", "escort"],
+                          "tour_category": ["non_mandatory"] * 4 + ["mandatory"] * 2 + ["non_mandatory"]})
+    zones = [3, 7, 12, 40]
+
+    def tables():
+        return {"proto_households": households.copy(), "proto_persons": persons.copy(),
+                "proto_tours": tours.copy()}
+
+    fake = SimpleNamespace(params={"zone_id": zones})
+    expected = ProtoPop.expand_template_zones(fake, tables())
+    got = expand_template_zones(tables(), zones)
+    assert len(got) == len(expected) == 3
+    for a, b in zip(got, expected, strict=True):
+        pd.testing.assert_frame_equal(a, b)
+    assert len(got[0]) == 3 * len(zones) and got[0].proto_household_id.is_unique
+
+
+def test_templates_must_match_each_other():
+    from asim_core.components.disaggregate_accessibility import expand_template_zones
+
+    households = pd.DataFrame({"proto_household_id": [1, 2]})
+    persons = pd.DataFrame({"proto_person_id": [1], "proto_household_id": [1]})
+    tours = pd.DataFrame({"proto_household_id": [1], "proto_person_id": [1], "tour_type": ["shopping"]})
+    with pytest.raises(ValueError, match="households/persons"):
+        expand_template_zones({"proto_households": households, "proto_persons": persons, "proto_tours": tours}, [1])

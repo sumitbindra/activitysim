@@ -323,6 +323,16 @@ class ChoiceModelDefinition(BaseModel):
                 cols |= tr.columns
         return cols
 
+    def optional_columns(self, term_mask: np.ndarray | None = None) -> set[str]:
+        """Columns the terms read only through df.get('column', default): their default where the
+        choosers lack them (as 1.x)."""
+        cols = set()
+        for i, tr in enumerate(self._translated):
+            if term_mask is None or term_mask[i]:
+                cols |= tr.optional
+        direct = self.columns_used(term_mask) - cols
+        return cols - direct
+
     def skim_uses(self, term_mask: np.ndarray | None = None) -> set[tuple[str, str, str]]:
         """(accessor, skim key, how) for every skim lookup in the formulas."""
         uses = set()

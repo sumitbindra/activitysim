@@ -123,3 +123,18 @@ def test_pandas_mode_reads_and_or_as_pandas_does():
         c = {k: df[k].to_numpy() for k in df}
         got = eval(tr.source, dict(RUNTIME_NAMESPACE), {"c": c})
         np.testing.assert_array_equal(np.asarray(got), df.eval(formula).to_numpy(), err_msg=formula)
+
+
+def test_df_get_in_model_terms_takes_the_default_when_the_rows_lack_the_column():
+    """A model's terms are translated when it loads, before the choosers' columns are known: df.get('x', d)
+    reads the rows' column if they have it, else gives d, as 1.x's df.get does."""
+    tr = translate("@np.where(np.isnan(df.get('escorts', 0)), 0, df.get('escorts', 0)) >= 1", CONSTANTS,
+                   df_get_reads=True)
+    assert tr.columns == {"escorts"} and tr.optional == {"escorts"}
+    fn = compile_function(build_function("f", [("t", tr)]), "f")
+    with_column = next(fn({"escorts": np.array([0.0, 1.0, np.nan, 2.0])}))
+    assert list(with_column) == [False, True, False, True]
+    assert not np.any(next(fn({})))  # no column: the default, 0
+    # read directly as well: always needed, not optional
+    both = translate("@df.get('escorts', 0) + df.escorts", CONSTANTS, df_get_reads=True)
+    assert both.columns == {"escorts"} and both.optional == set()

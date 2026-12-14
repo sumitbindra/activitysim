@@ -13,7 +13,9 @@ As 1.x:
    destination), household counts by person type, and the tour's and
    household's counts by purpose.
 2. **One model per segment** (``SPEC_SEGMENTS``, by ``SEGMENT_COL``), each
-   with its own spec and coefficients; one draw per tour.
+   with its own spec and coefficients, and its own alternatives (the spec's
+   columns; when segments differ, ``stop_frequency`` is typed as 1.x leaves
+   it: a category of the choices made); one draw per tour.
 3. ``tours.stop_frequency`` (``'1out_2in'``, ...) and ``tours.primary_purpose``.
 4. **The trips table**: for each tour, ``out + 1`` outbound trips and
    ``in + 1`` inbound ones (``stop_frequency_alternatives.csv``), numbered
@@ -83,10 +85,8 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
         keep = ~(coef == 0).all(axis=1)  # 1.x skips terms whose coefficients are all zero
         terms_fn, source = d.utility_function(keep)
         segments.append((seg[segment_col], d, coef[keep], terms_fn, source, d.columns_used(keep)))
-    alternatives = segments[0][1].alternatives
-    for value, d, *_ in segments:
-        if d.alternatives != alternatives:
-            raise ValueError(f"{settings_file}: segment {value} has other alternatives than {segments[0][0]}")
+    # each segment chooses among its own spec's alternatives (1.x names its choices by its spec's columns)
+    alternatives = list(dict.fromkeys(a for _, d, *_ in segments for a in d.alternatives))
     shift = not top.get("skip_failed_choices", True)
 
     alts = pd.read_csv(find_config_file(configs_dirs, "stop_frequency_alternatives.csv"), comment="#")
@@ -187,10 +187,12 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
         purpose = np.asarray(plain(cols[segment_col]), dtype=object)
 
         chosen = np.full(n, None, dtype=object)
+        chosen_from = []  # the alternatives of the segments that chose (1.x: each a categorical of its own)
         for value, d, coef, terms_fn, _, columns in segments:
             rows = np.flatnonzero(purpose == value)
             if not len(rows):
                 continue  # 1.x skips empty segments
+            chosen_from.append(list(d.alternatives))
             c = {k: (np.asarray(plain(cols[k]))[rows] if np.ndim(cols[k]) else cols[k]) for k in columns}
             with np.errstate(divide="ignore", invalid="ignore"):
                 utils = ctx.engine.utilities(FormulaValues(terms_fn, c), coef, len(rows))
@@ -199,10 +201,13 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
                 ctx.failed_choices(f"{STEP}: {int(bad.sum())} '{value}' tours have no usable probabilities, "
                                    f"e.g. {ids[rows][bad][:5].tolist()}", table="tours", ids=ids[rows][bad])
             rands = ctx.random.uniform(CHANNEL, ids[rows])
-            chosen[rows] = np.asarray(alternatives, dtype=object)[np.where(bad, 0, ctx.engine.choose(probs, rands))]
+            chosen[rows] = np.asarray(d.alternatives, dtype=object)[np.where(bad, 0, ctx.engine.choose(probs, rands))]
 
         tours = ctx.table_frame("tours")
-        tours["stop_frequency"] = pd.Categorical(chosen, categories=list(alternatives))
+        if all(a == chosen_from[0] for a in chosen_from):  # 1.x's concat keeps the shared categories
+            tours["stop_frequency"] = pd.Categorical(chosen, categories=chosen_from[0] if chosen_from else alternatives)
+        else:  # segments with other alternatives: 1.x's concat gives text, assign_in_place its categories
+            tours["stop_frequency"] = pd.Series(chosen, index=tours.index, dtype=object).astype("category")
         tour_type = tours["tour_type"].dtype
         # 1.x: the tour type's categories (where() keeps them), so 'univ' and 'atwork' must be among them
         if isinstance(tour_type, pd.CategoricalDtype):

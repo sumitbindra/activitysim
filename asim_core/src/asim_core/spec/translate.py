@@ -107,6 +107,9 @@ class Translated:
     names: set[str] = field(default_factory=set)  # earlier assigned variables used
     # (accessor, skim key, how): how is 'get', 'reverse' or 'max'
     skim_uses: set[tuple[str, str, str]] = field(default_factory=set)
+    # columns read only through df.get('column', default) in a model's terms (translated when the model
+    # loads): the code takes the default when the rows lack them, as 1.x's df.get does
+    optional: set[str] = field(default_factory=set)
     coefficients: set[str] = field(default_factory=set)  # used as k['name']
     tables: set[tuple[str, str]] = field(default_factory=set)  # (table, column) looked up by ID
     random_draws: bool = False
@@ -384,6 +387,8 @@ class _Translator:
         self.df_names = set(df_names) | {"df"}
         self.objects = dict(objects or {})
         self.columns: set[str] = set()
+        self.direct: set[str] = set()    # columns read other than through df.get
+        self.optional: set[str] = set()  # columns read through df.get (model terms)
         self.used_constants: set[str] = set()
         self.skims: set[str] = set()
         self.skim_uses: set[tuple[str, str, str]] = set()
@@ -401,6 +406,7 @@ class _Translator:
 
     def column(self, name: str) -> str:
         self.columns.add(name)
+        self.direct.add(name)
         return f"c[{name!r}]"
 
     # --- values known when the model loads ------------------------------------
@@ -1217,8 +1223,11 @@ class _Translator:
         if self.df_columns is None:
             if name in self.df_absent:
                 return self.visit(args[1]) if len(args) > 1 else "None"
-            if self.df_get_reads:
-                return self.column(name)
+            if self.df_get_reads:  # the rows' column if they have it, else the default (decided per run)
+                self.columns.add(name)
+                self.optional.add(name)
+                default = self.visit(args[1]) if len(args) > 1 else "None"
+                return f"(c[{name!r}] if {name!r} in c else {default})"
             raise NeedsColumns(f"formula {self.formula!r}: df.get() needs the chooser's columns")
         if name in self.df_columns:
             return self.column(name)
@@ -1915,7 +1924,8 @@ def translate(
                       constants=t.used_constants, skims=t.skims, names=t.names,
                       skim_uses=t.skim_uses, coefficients=t.coefficients, tables=t.tables,
                       random_draws=t.random_draws, random_broadcast=t.random_broadcast,
-                      random_kind=t.random_kind, aggregates=t.aggregates, scalar=scalar, wrapper=t.wrapper)
+                      random_kind=t.random_kind, aggregates=t.aggregates, scalar=scalar, wrapper=t.wrapper,
+                      optional=t.optional - t.direct)
 
 
 _ARITHMETIC = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)

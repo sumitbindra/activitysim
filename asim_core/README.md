@@ -56,6 +56,10 @@ sharrow (after sharrow's 34-minute compile), with less than half of either's
 memory ([docs/sandag.md](docs/sandag.md)); since trip scheduling's rewrite
 (about 1 s instead of 15 to 18 s, the same departures), 5.4 to 5.7 times
 and about 3 times ([docs/experiments.md](docs/experiments.md)).
+**MTC's extended example** (38 steps, with disaggregate accessibility from
+template proto tables, school escorting, vehicle type choice and
+allocation) runs every step in asim_core: on 2,000 households, all 914
+table columns and all 18 output files are exactly 1.x's.
 **SANDAG's two-zone model** (ABM3: 874 MAZs in 385 TAZs, 52 steps, 17 of
 them steps the other examples don't have: disaggregate accessibility,
 vehicles, external travel, school escorting, joint tour frequency and

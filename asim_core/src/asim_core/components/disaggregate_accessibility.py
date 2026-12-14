@@ -14,6 +14,13 @@ the real persons (initialize_households joins them on).
   ``origin_sample``), its ``mapped_fields`` added; every household gets every person combination,
   tours join persons by ``JOIN_ON`` (1.x's ``filter_rows`` has no effect:
   finding 28);
+* or, with ``FROM_TEMPLATES``, ``CREATE_TABLES`` name template files of
+  households, persons and tours, copied to every origin zone with new IDs
+  (the zone's number, then the template's IDs, zero-padded), as 1.x's
+  ``expand_template_zones``;
+* ``ORIGIN_SAMPLE_SIZE`` and ``DESTINATION_SAMPLE_SIZE`` between 0 and 1
+  are that share of the land use's zones, rounded (Python's ``round``), as
+  1.x reads them;
 * ``annotate_proto_tables`` annotate them, in order, each spec's formulas
   renamed for the proto tables as 1.x does (``persons`` -> ``proto_persons``
   ..., plain text replacement, root by root);
@@ -61,6 +68,72 @@ def named_product(**d):
         yield dict(zip(names, res))
 
 
+def sample_size(value, n_zones: int) -> int:
+    """1.x's read_disaggregate_accessibility_yaml: an ORIGIN_ or DESTINATION_SAMPLE_SIZE between 0 and 1 is
+    that share of the zones (Python's round); otherwise the number given."""
+    value = value or 0
+    if 0 < value < 1:
+        return round(value * n_zones)
+    return int(value)
+
+
+def _params(settings: dict, zone_ids: dict) -> dict:
+    """1.x's read_table_settings: from templates or from the variables."""
+    return _template_params(settings, zone_ids) if settings.get("FROM_TEMPLATES") else _table_params(settings, zone_ids)
+
+
+def _template_params(settings: dict, zone_ids: dict) -> dict:
+    """1.x's read_table_settings from templates: each table's file, its index ``<table less its s>_id``."""
+    params = {k.lower(): {"file": v, "index_col": k.lower()[:-1] + "_id"}
+              for k, v in (settings.get("CREATE_TABLES") or {}).items()}
+    missing = [t for t in PROTO if t not in params]
+    if missing:
+        raise ValueError(f"{SETTINGS}: CREATE_TABLES lacks {[t.upper() for t in missing]}")
+    if "zone_id" not in zone_ids:  # 1.x's expand_template_zones reads the zones as params["zone_id"]
+        raise NotImplementedError(f"{SETTINGS}: FROM_TEMPLATES with zone_id_names' index_col other than zone_id")
+    params = {**params, **zone_ids}
+    params["proto_households"]["zone_col"] = "home_zone_id"
+    return params
+
+
+def read_templates(configs_dirs: Sequence[Path], settings: dict) -> dict[str, pd.DataFrame] | None:
+    """With FROM_TEMPLATES, the households, persons and tours templates (CREATE_TABLES' files)."""
+    if not settings.get("FROM_TEMPLATES"):
+        return None
+    params = _template_params(settings, {"zone_id": []})
+    return {k: pd.read_csv(find_config_file(configs_dirs, params[k]["file"])) for k in PROTO}
+
+
+def expand_template_zones(tables: dict[str, pd.DataFrame], zone_ids) -> list[pd.DataFrame]:
+    """1.x's ProtoPop.expand_template_zones, ported literally: the templates joined into one table, copied to
+    every zone, new IDs (zone, household, person, zero-padded, as numbers), split back into households,
+    persons and tours (tours numbered by their row)."""
+    if set(tables["proto_households"].proto_household_id).difference(tables["proto_persons"].proto_household_id):
+        raise ValueError(f"{SETTINGS}: Unmatched template_household_id in households/persons templates")
+    if set(tables["proto_persons"].proto_person_id).difference(tables["proto_tours"].proto_person_id):
+        raise ValueError(f"{SETTINGS}: Unmatched template_household_id in persons/tours templates")
+    master_template = (tables["proto_households"]
+                       .merge(tables["proto_persons"], on="proto_household_id", how="left")
+                       .merge(tables["proto_tours"], on=["proto_household_id", "proto_person_id"], how="left")
+                       .reset_index(drop=True))
+    index_params = {"index": master_template.index, "home_zone_id": zone_ids}
+    _expanded = pd.DataFrame(named_product(**index_params)).set_index("index")
+    ex_table = _expanded.join(master_template).sort_index().reset_index()
+    cols = ["home_zone_id", "proto_household_id", "proto_person_id"]
+    col_filler = {x: len(ex_table[x].unique().max().astype(str)) for x in ["proto_household_id", "proto_person_id"]}
+    df_ids = ex_table[cols].astype(str)
+    for col, fill in col_filler.items():
+        df_ids[col] = df_ids[col].str.zfill(fill)
+    ex_table["proto_person_id"] = df_ids[cols].apply("".join, axis=1).astype(np.int64)
+    ex_table["proto_household_id"] = df_ids[cols[:-1]].apply("".join, axis=1).astype(np.int64)
+    col_keys = {k: list(v.columns) for k, v in tables.items()}
+    col_keys["proto_households"].append("home_zone_id")
+    proto_tables = {k: ex_table[v].drop_duplicates() for k, v in col_keys.items()}
+    proto_tables["proto_tours"] = proto_tables["proto_tours"].reset_index().rename(columns={"index": "proto_tour_id"})
+    proto_tables["proto_tours"].index += 1
+    return [x.copy() for x in proto_tables.values()]
+
+
 def _table_params(settings: dict, zone_ids) -> dict:
     """1.x's read_table_settings (not from templates)."""
     params = {}
@@ -89,28 +162,32 @@ def _replicates(p: dict) -> pd.DataFrame:
     return df
 
 
-def create_proto_pop(params: dict) -> dict[str, pd.DataFrame]:
-    """1.x's ProtoPop.create_proto_pop (not from templates)."""
+def create_proto_pop(params: dict, templates: dict[str, pd.DataFrame] | None = None) -> dict[str, pd.DataFrame]:
+    """1.x's ProtoPop.create_proto_pop: from the ``templates`` (FROM_TEMPLATES) or from the variables."""
     hhid, perid, tourid = (params[x]["index_col"] or x + "_id" for x in PROTO)
-    households, persons, tours = (_replicates(params[k]) for k in PROTO)
-    households[hhid] = households.index + 1
-    households["household_serial_no"] = households[hhid]
-    rep = (pd.DataFrame(named_product(hhid=households[hhid], index=persons.index))
-           .set_index("index").rename(columns={"hhid": hhid}))
-    persons = rep.join(persons).sort_values([hhid, "index"]).reset_index(drop=True)
-    persons[perid] = persons.index + 1
-    tkey, pkey = list(params["proto_tours"]["join_on"].items())[0]
-    tours = tours.merge(persons[[pkey, hhid, perid]], left_on=tkey, right_on=pkey)
-    tours = tours.sort_values([hhid, perid, tkey]).reset_index(drop=True)
-    tours.index = tours.index.set_names([tourid])
-    tours.index += 1
-    tours = tours.reset_index().drop(columns=[pkey])
+    if templates is not None:
+        households, persons, tours = expand_template_zones({k: templates[k] for k in PROTO}, params.get("zone_id"))
+        households["household_serial_no"] = households[hhid]
+    else:
+        households, persons, tours = (_replicates(params[k]) for k in PROTO)
+        households[hhid] = households.index + 1
+        households["household_serial_no"] = households[hhid]
+        rep = (pd.DataFrame(named_product(hhid=households[hhid], index=persons.index))
+               .set_index("index").rename(columns={"hhid": hhid}))
+        persons = rep.join(persons).sort_values([hhid, "index"]).reset_index(drop=True)
+        persons[perid] = persons.index + 1
+        tkey, pkey = list(params["proto_tours"]["join_on"].items())[0]
+        tours = tours.merge(persons[[pkey, hhid, perid]], left_on=tkey, right_on=pkey)
+        tours = tours.sort_values([hhid, perid, tkey]).reset_index(drop=True)
+        tours.index = tours.index.set_names([tourid])
+        tours.index += 1
+        tours = tours.reset_index().drop(columns=[pkey])
     households.set_index(hhid, inplace=True, drop=False)
     persons.set_index(perid, inplace=True, drop=False)
     tours.set_index(tourid, inplace=True, drop=False)
     out = {"proto_households": households, "proto_persons": persons, "proto_tours": tours}
     for name, df in out.items():
-        if params[name]["rename_columns"]:
+        if params[name].get("rename_columns"):
             df.rename(columns=params[name]["rename_columns"], inplace=True)
     return out
 
@@ -221,12 +298,11 @@ def initialize_proto_population(configs_dirs: Sequence[str | Path], data_dirs: S
     configs_dirs = [Path(d) for d in configs_dirs]
     settings = dict(read_settings(configs_dirs, SETTINGS))
     top = load_top_settings(configs_dirs)
-    if settings.get("FROM_TEMPLATES"):
-        raise NotImplementedError(f"{SETTINGS}: FROM_TEMPLATES is not supported yet")
+    templates = read_templates(configs_dirs, settings)
     suffix_roots = _suffix_roots(settings)
     zone_index_col = (settings.get("zone_id_names") or {}).get("index_col", "zone_id")
     weight_col = settings.get("ORIGIN_WEIGHTING_COLUMN")
-    n_samples = int(settings.get("ORIGIN_SAMPLE_SIZE") or 0)
+    origin_size = settings.get("ORIGIN_SAMPLE_SIZE") or 0
     method = settings.get("ORIGIN_SAMPLE_METHOD")
     if method not in (None, "full"):  # uniform and uniform-taz: unseeded in 1.x; kmeans: scikit-learn
         raise NotImplementedError(f"{SETTINGS}: ORIGIN_SAMPLE_METHOD {method} is not supported yet")
@@ -245,13 +321,13 @@ def initialize_proto_population(configs_dirs: Sequence[str | Path], data_dirs: S
     def dummy_tables(land_columns) -> dict[str, list[str]]:
         """The proto tables' columns: the construction on one zone, then the annotations' targets and the
         merge with the land use (empty), as pandas names them."""
-        made = create_proto_pop(_table_params(settings, {zone_index_col: [0]}))
+        made = create_proto_pop(_params(settings, {zone_index_col: [0]}), templates)
         cols = {t: list(df.columns) for t, df in made.items()}
         for a in annotations:
             cols[a.table] += [t for t in a.spec.targets if t not in cols[a.table]]
         empty = {t: pd.DataFrame(columns=c) for t, c in cols.items()}
         lu = pd.DataFrame(columns=list(land_columns), index=pd.Index([], name=zone_index_col))
-        params = _table_params(settings, {zone_index_col: [0]})
+        params = _params(settings, {zone_index_col: [0]})
         empty["proto_households"].index.name = params["proto_households"]["index_col"]
         cols["proto_persons_merged"] = list(merge_persons(empty["proto_persons"], empty["proto_households"], lu,
                                                           params, zone_index_col).columns)
@@ -274,9 +350,10 @@ def initialize_proto_population(configs_dirs: Sequence[str | Path], data_dirs: S
             if isinstance(t, Table):
                 ctx.create_table(t)
         land_use = out["land_use"].to_pandas()
+        n_samples = sample_size(origin_size, len(land_use.index))
         origins = origin_sample(land_use, weight_col, n_samples, method, base_seed + len(land_use.index), maz_taz)
-        params = _table_params(settings, {zone_index_col: origins})
-        frames = create_proto_pop(params)
+        params = _params(settings, {zone_index_col: origins})
+        frames = create_proto_pop(params, templates)
         for t, df in frames.items():
             ctx.create_table(Table.from_pandas(t, df))
         for a in annotations:  # 1.x: in order, each on the tables as the ones before left them
@@ -394,13 +471,13 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
     configs_dirs = [Path(d) for d in configs_dirs]
     settings = dict(read_settings(configs_dirs, SETTINGS))
     top = load_top_settings(configs_dirs)
-    sample_size = int(settings.get("DESTINATION_SAMPLE_SIZE") or 0)
-    if sample_size <= 0:
+    dest_size = settings.get("DESTINATION_SAMPLE_SIZE") or 0
+    if dest_size <= 0:
         raise NotImplementedError(f"{SETTINGS}: DESTINATION_SAMPLE_SIZE 0 (every zone, unsampled) is not supported yet")
     if settings.get("compute_settings"):
         raise NotImplementedError(f"{SETTINGS}: compute_settings is not supported yet")
-    if settings.get("FROM_TEMPLATES"):
-        raise NotImplementedError(f"{SETTINGS}: FROM_TEMPLATES is not supported yet")
+    templates = read_templates(configs_dirs, settings)
+    n_sampled = sample_size(dest_size, 0) if dest_size >= 1 else None  # a share of the zones: worked out in the run
     presample = lc.wants_presampling(configs_dirs)  # two-zone models: sampled by TAZ, then MAZ
     size_terms = pd.read_csv(find_config_file(configs_dirs, "destination_choice_size_terms.csv"), comment="#",
                              index_col="segment")
@@ -410,10 +487,10 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
     locs = {}
     for name in LOCATION_MODELS:
         cfg = lc._load_legacy(configs_dirs, f"{name}.yaml", f"{step}_{name}")
-        cfg.sample_size = sample_size
+        cfg.sample_size = n_sampled
         locs[name] = (cfg, *_size_weights(size_terms, cfg.size_selector, cfg.segments, f"{name}.yaml"))
     tcfg = td._load_legacy(configs_dirs, f"{TOUR_MODEL}.yaml", f"{step}_{TOUR_MODEL}")
-    tcfg.sample_size = sample_size
+    tcfg.sample_size = n_sampled
     tcfg.chooser_id = PERSON_ID  # 1.x sets CHOOSER_ID_COLUMN
     post = _annotations(configs_dirs, settings.get("postprocess_proto_tables"), top, step, _suffix_roots(settings))
     made_tables = {f"{m}_accessibility" for m in (*LOCATION_MODELS, TOUR_MODEL)} | {RESULT}
@@ -423,7 +500,7 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
                                       f"step makes are supported)")
     # the non-mandatory proto tours' types (from the settings: the same in every zone)
     zone_index_col = (settings.get("zone_id_names") or {}).get("index_col", "zone_id")
-    proto_tours = create_proto_pop(_table_params(settings, {zone_index_col: [0]}))["proto_tours"]
+    proto_tours = create_proto_pop(_params(settings, {zone_index_col: [0]}), templates)["proto_tours"]
     tour_types = sorted(set(proto_tours.loc[proto_tours.tour_category == td.CATEGORY, "tour_type"])
                         & set(tcfg.segments))
 
@@ -595,6 +672,10 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
         return pd.concat(frames) if frames else None
 
     def run(ctx: StepContext):
+        if n_sampled is None:  # 1.x: the share of the land use's zones
+            n = sample_size(dest_size, len(ctx.ids("land_use")))
+            for cfg in [c for c, _, _ in locs.values()] + [tcfg]:
+                cfg.sample_size = n
         persons_merged = ctx.table_frame(MERGED).sort_index()
         logsums: dict[str, pd.DataFrame] = {}
         for name, (_, weights, size_cols) in locs.items():
@@ -630,6 +711,8 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
         optional={**{f"{m}_accessibility": None for m in (*LOCATION_MODELS, TOUR_MODEL)},
                   RESULT: [f"{m}_accessibility" for m in LOCATION_MODELS]},
         description=f"disaggregate accessibility: the proto population's destination logsums "
-                    f"({', '.join([*LOCATION_MODELS, TOUR_MODEL])}), {sample_size} sampled zones each",
+                    f"({', '.join([*LOCATION_MODELS, TOUR_MODEL])}), "
+                    + (f"{n_sampled} sampled zones each" if n_sampled is not None
+                       else f"a sample of {dest_size:.0%} of the zones each"),
         info={"trace_table": MERGED, "resolved": resolved},
     )

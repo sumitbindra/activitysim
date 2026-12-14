@@ -248,8 +248,9 @@ might not expect. Each is in [the findings](../../asim1_findings/README.md):
 ## Not supported yet
 
 - **Three-zone models** (TAPs).
-- **Disaggregate accessibility options**:
-  - proto tables from templates (`FROM_TEMPLATES`);
+- **Disaggregate accessibility options** (proto tables from templates,
+  `FROM_TEMPLATES`, and sample sizes given as a share of the zones, e.g.
+  `DESTINATION_SAMPLE_SIZE: 0.5`, are supported, as MTC extended uses them):
   - origin sample methods other than 1.x's default (`uniform` and
     `uniform-taz` draw unseeded random numbers in 1.x; `kmeans` needs
     scikit-learn);

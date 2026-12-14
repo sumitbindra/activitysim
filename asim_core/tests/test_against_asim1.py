@@ -545,3 +545,42 @@ def test_sandag_two_zone_steps_match_1x_exactly(step, tmp_path, sandag2_skims):
         for col in cols:
             result = compare_column(comp.name, store[table], col, ref[col])
             assert result.status == "exact", result
+
+
+MTC_EXT_RUN = REPO / "asim_core/work/mtc_extended/asim1_2000/pipeline.parquetpipeline"
+MTC_EXT_CONFIGS = [REPO / "activitysim/examples/prototype_mtc_extended/configs",
+                   REPO / "activitysim/examples/prototype_mtc/configs"]
+MTC_EXT_DATA = [REPO / "activitysim/examples/prototype_mtc/data"]
+
+
+@pytest.fixture(scope="module")
+def mtc_ext_skims():
+    from asim_core.skims import prepare_skims_from_settings
+
+    return prepare_skims_from_settings(MTC_EXT_CONFIGS, MTC_EXT_DATA, REPO / "asim_core/work/mtc_extended/skims")
+
+
+@pytest.mark.skipif(not MTC_EXT_RUN.exists(), reason="no ActivitySim 1.x run of MTC extended (run_asim1.py "
+                    "--example-dir activitysim/examples/prototype_mtc_extended --configs configs "
+                    "../prototype_mtc/configs --data ../prototype_mtc/data --households 2000)")
+@pytest.mark.parametrize("step", ["initialize_proto_population", "compute_disaggregate_accessibility",
+                                  "joint_tour_destination", "non_mandatory_tour_destination", "stop_frequency"])
+def test_mtc_extended_steps_match_1x_exactly(step, tmp_path, mtc_ext_skims):
+    """MTC extended's settings: proto population FROM_TEMPLATES, DESTINATION_SAMPLE_SIZE 0.5 (half the zones),
+    annotate_tours after the tour destinations, stop frequency segments with their own alternatives; each
+    step from 1.x's saved state before it."""
+    from asim_core import components
+
+    st = Asim1State(MTC_EXT_RUN)
+    make = getattr(components, step)
+    comp = make(MTC_EXT_CONFIGS, MTC_EXT_DATA) if step == "initialize_proto_population" else make(MTC_EXT_CONFIGS)
+    store = st.load_store(st.previous_step(comp.name))
+    top = load_top_settings(MTC_EXT_CONFIGS)
+    Runner([comp], tmp_path / "run", skims=mtc_ext_skims, save_outputs=False,
+           base_seed=int(top.get("rng_base_seed") or 0)).run([comp.name], store)
+    for table, cols in comp.provides.items():
+        ref = st.read(table, comp.name)
+        assert list(store[table].index) == list(ref.index), table
+        for col in cols:
+            result = compare_column(comp.name, store[table], col, ref[col])
+            assert result.status == "exact", result
