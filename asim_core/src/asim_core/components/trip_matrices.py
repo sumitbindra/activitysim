@@ -535,14 +535,15 @@ class CombinedShares:
         if key not in self._pairs:
             cells = np.concatenate([p[key]["cells"] for p in self.parts])
             starts = np.cumsum([0] + [len(p[key]["cells"]) for p in self.parts])
+            present = np.unique(cells)  # the cells some trip counts in (1.x: a value for each)
+            group = np.searchsorted(present, cells)  # each trip's cell among them (a group per cell)
             mean_w = None
             if self.parts[0][key]["w"] is not None:
                 w = np.concatenate([p[key]["w"] for p in self.parts])
-                means = pd.Series(w).groupby(cells, sort=False).mean().replace(0, np.nan)
-                mean_w = np.full(self.n * self.n, np.nan)
+                means = pd.Series(w).groupby(group, sort=False).mean().replace(0, np.nan)
+                mean_w = np.full(len(present), np.nan)
                 mean_w[means.index.to_numpy()] = means.to_numpy()
-            present = np.unique(cells)  # the cells some trip counts in (1.x: a value for each)
-            self._pairs[key] = {"cells": cells, "mean_w": mean_w, "present": present, "starts": starts}
+            self._pairs[key] = {"group": group, "mean_w": mean_w, "present": present, "starts": starts}
         return self._pairs[key]
 
     def _table(self, key, field) -> tuple[np.ndarray, np.ndarray] | None:
@@ -555,23 +556,21 @@ class CombinedShares:
         rows = np.concatenate([p[key]["fields"][field][0] + start
                                for p, start in zip(self.parts, pair["starts"][:-1])])
         values = np.concatenate([p[key]["fields"][field][1] for p in self.parts])
-        sums = np.zeros(self.n * self.n)
+        groups = len(pair["present"])
         if _exact(values):
-            if len(rows):
-                sums += np.bincount(pair["cells"][rows], weights=values.astype(np.float64),
-                                    minlength=self.n * self.n)
+            vals = np.bincount(pair["group"][rows], weights=values.astype(np.float64), minlength=groups) \
+                if len(rows) else np.zeros(groups)
         else:  # every trip's value, in order, added up as pandas adds them
-            dense = np.zeros(len(pair["cells"]), dtype=values.dtype if values.dtype.kind == "f" else np.float64)
+            dense = np.zeros(len(pair["group"]), dtype=values.dtype if values.dtype.kind == "f" else np.float64)
             dense[rows] = values
-            grouped = pd.Series(dense).groupby(pair["cells"], sort=False).sum()
-            sums[grouped.index.to_numpy()] = grouped.to_numpy()
-        cells = pair["present"]
-        vals = sums[cells]
+            grouped = pd.Series(dense).groupby(pair["group"], sort=False).sum()
+            vals = np.zeros(groups)
+            vals[grouped.index.to_numpy()] = grouped.to_numpy()
         if pair["mean_w"] is not None:
             with np.errstate(all="ignore"):
-                vals = vals / pair["mean_w"][cells]
+                vals = vals / pair["mean_w"]
             vals = np.where(np.isnan(vals), 0.0, vals)
-        return cells, vals
+        return pair["present"], vals
 
     def each_matrix(self, tables):
         for name in dict.fromkeys(name for name, *_ in tables):

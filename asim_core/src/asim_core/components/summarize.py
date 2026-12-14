@@ -354,6 +354,17 @@ def _bin(data: pd.Series, slicer: Mapping) -> pd.Series:
 
 
 def construct_bin_labels(bins: pd.Series, label_format: str) -> pd.Series:
+    labels = _bin_labels_by_bin(bins, label_format)
+    if labels is None:
+        labels = _bin_labels(bins, label_format)
+    try:  # 1.x: pd.to_numeric(labels, errors="ignore")
+        return pd.to_numeric(labels)
+    except (ValueError, TypeError):
+        return labels
+
+
+def _bin_labels(bins: pd.Series, label_format: str) -> pd.Series:
+    """1.x's construct_bin_labels, row by row (before the labels are made numbers where they can be)."""
     left = bins.apply(lambda x: x.left)
     mid = bins.apply(lambda x: x.mid)
     right = bins.apply(lambda x: x.right)
@@ -363,12 +374,24 @@ def construct_bin_labels(bins: pd.Series, label_format: str) -> pd.Series:
     def construct_label(fmt, bounds):
         return fmt.format(**{x: b for x, b in bounds.items() if x in fmt})
 
-    labels = pd.Series([construct_label(label_format, {"left": lt, "mid": md, "right": rt, "rank": rk})
-                        for lt, md, rt, rk in zip(left, mid, right, rank)], index=bins.index)
-    try:  # 1.x: pd.to_numeric(labels, errors="ignore")
-        return pd.to_numeric(labels)
-    except (ValueError, TypeError):
-        return labels
+    return pd.Series([construct_label(label_format, {"left": lt, "mid": md, "right": rt, "rank": rk})
+                      for lt, md, rt, rk in zip(left, mid, right, rank)], index=bins.index)
+
+
+def _bin_labels_by_bin(bins: pd.Series, label_format: str):
+    """``_bin_labels`` made once for each bin the rows fall in, not once per row: ``_bin_labels`` itself over
+    one row of each such bin (of the same type, so the same bins in use, the same ranks, the same text),
+    each row then given its bin's label. None for rows outside every bin (row by row then, as 1.x)."""
+    if not isinstance(bins.dtype, pd.CategoricalDtype):
+        return None
+    codes = bins.cat.codes.to_numpy()
+    if not len(codes) or (codes < 0).any():
+        return None
+    used = np.unique(codes)
+    one_each = pd.Series(pd.Categorical.from_codes(used, dtype=bins.dtype))
+    table = np.empty(int(used.max()) + 1, dtype=object)
+    table[used] = _bin_labels(one_each, label_format).to_numpy()
+    return pd.Series(table[codes], index=bins.index)
 
 
 def quantiles(data: pd.Series, bins, label_format: str = DEFAULT_BIN_LABEL_FORMAT) -> pd.Series:
