@@ -113,6 +113,7 @@ merged tables, 1.7 s).
 - Full MTC zones, 300,000 households: every CSV (tables and the 24
   summaries), the data dictionary and the 5 OMX files the same as the run
   without shares.
+- The whole asim_core test suite: 672 passed.
 
 ### What didn't work at first
 
@@ -151,6 +152,13 @@ between the processes; a run with households set aside
   output step is combined from shares, MTC's last group needs only the land
   use and the tables' column lists, so this could be skipped.
 - **The three combines don't depend on each other** and could run side by
-  side in the main process: the tail would take about as long as the longest.
+  side in the main process. Measured, not built (the combines on the 300,000
+  households run's shares, threads in one process): one after another 10.4 s
+  (14.8 s the first time, files not yet cached), side by side 7.4 s, about the
+  longest one (trip matrices, slowed from 5.1 s by the others). Building it
+  means the runner running some steps at once.
+- **Putting the workers' tables back together** took about 6 s of the
+  households group at 300,000 households (4 processes) and 34 s at full MTC
+  scale (16 processes).
 - **summarize's expressions** still run once over every row in the main
   process (3 s at 300,000 households).
