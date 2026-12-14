@@ -27,6 +27,15 @@ elsewhere count from and to where the car is parked (1.x: the trip's
 period, the expansion weight and (with parking) ``origin_parking_zone`` and,
 two-zone, ``otaz``/``dtaz`` (the trips' TAZs), as 1.x's table has them.
 
+Memory (the files are the same): 1.x makes every preprocessor column for
+every trip before the first matrix (MTC: about 115, a count per mode and
+period). Here, when the trips aren't saved, the columns only the matrices
+read are made and summed ``SUM_COLUMNS`` at a time, each by the
+preprocessor's rows it needs (the same formulas over the same trips, so the
+same values; each column's sums are its own); what several of them read
+(MTC: the tour's participants, the period flags) is worked out once;
+columns nothing reads aren't made.
+
 Not supported yet (reported before the run): three-zone systems.
 """
 
@@ -43,7 +52,7 @@ import pandas as pd
 from ..component import Component, MissingInputError, StepContext
 from ..omx import OmxWriter, write_omx
 from ..spec.legacy import load_global_constants, load_top_settings, read_settings
-from ..spec.translate import INDEX
+from ..spec.translate import INDEX, Translated, build_assignment_function, compile_function
 from ..skims import time_periods_from_settings
 from . import annotate
 from .annotate import _update, load_preprocessor
@@ -55,6 +64,9 @@ PERIOD = "trip_period"
 SKIMS = {"od_skims": ("orig", "dest", None), "odt_skims": ("orig", "dest", PERIOD)}
 
 STEP = "write_trip_matrices"
+# a file's preprocessor columns are summed this many at a time (each column's sums are its own: the same
+# whatever the others)
+SUM_COLUMNS = 8
 # processes that compress and write the OMX files while the main process adds up the next file's matrices
 # (matrix_writers: by default as many as the run's processes, at most 8; none in a one-process run)
 WRITERS_VARIABLE = "ASIM_CORE_MATRIX_WRITERS"
@@ -163,6 +175,23 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
         needs["land_use"] |= {c for c in available["land_use"] if c.startswith("_original_")}
         resolved.update(bound=bound, missing=missing, made=made, skipped=skipped,
                         add_period=add_period and "depart" in needs["trips"])
+        # the preprocessor's columns only matrices read: made a few at a time (see the module's notes)
+        lazy: set[str] = set()
+        if bound is not None and not save_trips and not bound.wrappers and \
+                not any(target == "_" for target, _, _ in bound.items) and \
+                not any(tr.fallback for tr in bound.translated):
+            read_otherwise = {c for _, tables in matrices for _, _, o, d in tables for c in (o, d)}
+            read_otherwise |= {weight_col, "household_id", PERIOD, "depart", "origin", "destination"}
+            if parking is not None:
+                read_otherwise |= {parking[0], "tour_id", "trip_mode"}
+            fields = {field for _, tables in matrices for _, field, _, _ in tables}
+            lazy = (fields & made) - read_otherwise
+        resolved["lazy"] = lazy
+        # made before the matrices: every result (as 1.x), or with some made later, those read otherwise
+        resolved["upfront"] = None if not lazy else (made & read_otherwise) - lazy
+        resolved["subsets"] = {}
+        if lazy:
+            resolved["shared"], resolved["lazy_inputs"] = _shared(bound, lazy)
         saved: list[str] = []
         if save_trips:  # 1.x's order: the period, the preprocessor's results, the weight, the parking zones
             saved = ([PERIOD] if add_period else []) + (list(bound.targets) if bound is not None else [])
@@ -176,28 +205,62 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
     def resolve_provides(available):
         return {"trips": list(resolved["saved"])} if resolved["saved"] else {}
 
-    def annotated_trips(ctx: StepContext, ids: np.ndarray) -> dict:
-        """The trips' columns and the preprocessor's results (its working arrays freed on return)."""
+    def preprocess(ctx: StepContext, ids: np.ndarray, wanted=None, base: dict | None = None,
+                   given: dict | None = None, raw: bool = False) -> dict:
+        """
+        The preprocessor's results, each as 1.x's assign_in_place leaves it over the trips' column of that
+        name. ``wanted``: only these targets, by only the rows they need (None: every row and target).
+        ``base``: the trips' columns, if already read (else those needed are read here). ``given``: values of
+        the preprocessor's variables already worked out, not worked out again. ``raw``: the variables' own
+        values (temporaries too), not put over the trips' columns.
+        """
+        bound = resolved["bound"]
         n = len(ids)
+        if bound is None or not n:
+            return {}
+        if wanted is None:
+            fn, used, skimmed, targets = bound.function, bound.columns_used(), bool(bound.skim_uses()), bound.targets
+        else:
+            key = (frozenset(wanted), frozenset(given or ()))
+            if key not in resolved["subsets"]:
+                resolved["subsets"][key] = _subset(bound, *key)
+            fn, used, skimmed, targets = resolved["subsets"][key]
+            if raw:
+                targets = list(wanted)
+            if not targets:
+                return {}
+        cols = base
+        if cols is None:
+            declared = set(ctx.declared("trips"))
+            need = (used - {INDEX}) | set(targets) | ({"origin", "destination", PERIOD} if skimmed else set())
+            cols = {c: np.asarray(plain(ctx.column("trips", c))) for c in need & declared}
+            if resolved["add_period"] and PERIOD in need:
+                cols[PERIOD] = periods.labels_for(np.asarray(plain(ctx.column("trips", "depart"))))
+        c = {k: cols[k] for k in used - {INDEX}}
+        c[INDEX] = ids
+        skims = None
+        # the skim lookups 1.x's annotate_trips gives the formulas, when they read skims (the step then
+        # declares them; a preprocessor reading none has none)
+        if skimmed and "origin" in cols and "destination" in cols:
+            skims = SkimLookup(ctx, periods, ctx.skim_positions(cols["origin"]),
+                               ctx.skim_positions(cols["destination"]),
+                               {PERIOD: cols[PERIOD]} if PERIOD in cols else {}, wrappers=SKIMS)
+        with np.errstate(all="ignore"):  # 1.x logs numpy warnings and carries on
+            v = fn(c, skims, n, TableLookup(ctx), None, {}, given) if given else \
+                fn(c, skims, n, TableLookup(ctx), None, {})
+        if raw:
+            return {name: v[name] for name in targets}
+        return {target: _update(cols.get(target), np.asarray(v[target])) for target in targets}
+
+    def annotated_trips(ctx: StepContext, ids: np.ndarray) -> tuple[dict, dict]:
+        """The trips' columns and the preprocessor's results (all, or those made later aside; its working
+        arrays freed on return), and the trips' own columns the results made later read."""
         cols = {c: np.asarray(plain(ctx.column("trips", c))) for c in ctx.declared("trips")}
         if resolved["add_period"]:
             cols[PERIOD] = periods.labels_for(cols["depart"])
-        bound = resolved["bound"]
-        if bound is not None and n:
-            c = {k: cols[k] for k in bound.columns_used() - {INDEX}}
-            c[INDEX] = ids
-            skims = None
-            # the skim lookups 1.x's annotate_trips gives the formulas, when they read skims (the step then
-            # declares them; a preprocessor reading none has none)
-            if bound.skim_uses() and "origin" in cols and "destination" in cols:
-                skims = SkimLookup(ctx, periods, ctx.skim_positions(cols["origin"]),
-                                   ctx.skim_positions(cols["destination"]),
-                                   {PERIOD: cols[PERIOD]} if PERIOD in cols else {}, wrappers=SKIMS)
-            with np.errstate(all="ignore"):  # 1.x logs numpy warnings and carries on
-                v = bound.function(c, skims, n, TableLookup(ctx), None, {})
-            for target in bound.targets:
-                cols[target] = _update(cols.get(target), np.asarray(v[target]))
-        return cols
+        inputs = {k: cols[k] for k in resolved.get("lazy_inputs", ()) if k in cols}
+        cols.update(preprocess(ctx, ids, resolved["upfront"], cols))
+        return cols, inputs
 
     def run(ctx: StepContext):
         ids = ctx.ids("trips")
@@ -207,7 +270,7 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
         # matrix reads; the rest (other trip columns, the preprocessor's other results) are freed here
         keep = {c for _, tables in matrices for _, field, o, d in tables for c in (field, o, d)}
         keep |= {weight_col, "household_id"}
-        cols = annotated_trips(ctx, ids)
+        cols, inputs = annotated_trips(ctx, ids)
         out: dict = {}
         if resolved["saved"]:  # as 1.x's assign_in_place leaves them (text as categories, ...)
             for c in resolved["saved"]:
@@ -224,7 +287,13 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
             if "origin_parking_zone" in resolved["saved"]:
                 out["origin_parking_zone"] = out_pz
         trips = ctx.engine.trip_matrix_table(cols, ids, keep)
+        lazy = resolved["lazy"]
+        if lazy and not getattr(trips, "write_each_matrix", False):  # a table holding them all, as 1.x
+            cols.update(preprocess(ctx, ids, lazy, inputs))
+            trips = ctx.engine.trip_matrix_table(cols, ids, keep)
+            lazy = set()
         del cols
+        kept_rows = None  # the trips the matrices count (made-later columns are cut to them)
 
         if weight_col not in trips.columns:  # 1.x: trips_df.household_id.map(households[weight])
             weights = pd.Series(np.asarray(plain(ctx.column("households", weight_col))), index=ctx.ids("households"))
@@ -235,7 +304,8 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
             ctx.warn(f"every household has {weight_col} 0: trips counted unweighted")
         elif zero.any():
             ctx.warn(f"some households have {weight_col} 0: their trips are left out")
-            trips.keep_rows(trips.get(weight_col) != 0)
+            kept_rows = (trips.get(weight_col) != 0).to_numpy()
+            trips.keep_rows(kept_rows)
             if not len(trips):
                 return {}
         if resolved["skipped"] and ctx.skipped_households:  # 1.x: households skipped in this process
@@ -265,7 +335,20 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
         else:
             labels = pd.Index(zones, name=index_name)
         mapping = {labels.name or "ZONE": pd.Index(labels).to_numpy()}
-        groups = ODGroups(trips, labels, weight_col, maz_taz)  # the trips grouped once, for every table
+        shared: dict = {}
+
+        def provide(fields) -> dict:
+            """Some of the preprocessor's columns, for the trips the matrices count."""
+            if resolved["shared"] and not shared:  # the variables many columns read, worked out once
+                shared.update(preprocess(ctx, ids, resolved["shared"], inputs, raw=True))
+            out = {}
+            for name, values in preprocess(ctx, ids, fields, inputs, given=shared).items():
+                values = np.asarray(values) if np.ndim(values) else np.full(len(ids), values)
+                out[name] = values if kept_rows is None else values[kept_rows]
+            return out
+
+        groups = ODGroups(trips, labels, weight_col, maz_taz,  # the trips grouped once, for every table
+                          lazy=lazy, provide=provide if lazy else None)
         writers = matrix_writers(len(matrices), processes) if getattr(trips, "write_each_matrix", False) else 0
         if writers > 1:
             write_files_in_processes(groups, [(ctx.output_path(f), t) for f, t in matrices], mapping, writers)
@@ -376,8 +459,10 @@ class ODGroups:
     12.9 million trips.
     """
 
-    def __init__(self, trips, labels, weight_col: str, maz_taz=None):
+    def __init__(self, trips, labels, weight_col: str, maz_taz=None, lazy=(), provide=None):
         self.trips = trips
+        # columns the trips don't hold, made a few at a time: provide(names) -> {name: array}
+        self.lazy, self.provide = set(lazy), provide
         self.weight = weight_col if weight_col and weight_col in trips.columns else None
         self.maz_taz = maz_taz
         pos_index = labels.index if isinstance(labels, pd.Series) else labels
@@ -417,7 +502,7 @@ class ODGroups:
     def _values(self, tables) -> dict[int, tuple[dict, np.ndarray]]:
         """Each table's value by group (by its position in ``tables``), with its grouping: the file's tables of
         one origin-destination pair summed in one pandas call."""
-        columns = self.trips.columns
+        columns = self.trips.columns | self.lazy
         by_pair: dict[tuple[str, str], list[int]] = {}
         for i, (_, field, ocol, dcol) in enumerate(tables):
             if field in columns and ocol in columns and dcol in columns:  # else 1.x skips it (reported before)
@@ -428,11 +513,27 @@ class ODGroups:
             if not pair["groups"]:
                 continue
             fields = list(dict.fromkeys(tables[i][1] for i in rows))
-            frame = self.trips.frame(fields, None)
-            if pair["keep"] is not None:
-                frame = frame[pair["keep"]]
-            sums = frame.groupby(pair["codes"], sort=False).sum()  # (an array: grouped by position)
-            del frame
+            if not self.lazy.intersection(fields):
+                frame = self.trips.frame(fields, None)
+                if pair["keep"] is not None:
+                    frame = frame[pair["keep"]]
+                sums = frame.groupby(pair["codes"], sort=False).sum()  # (an array: grouped by position)
+                del frame
+            else:  # the columns made and summed a few at a time: each column's sums are its own
+                parts = []
+                for k in range(0, len(fields), SUM_COLUMNS):
+                    chunk = fields[k:k + SUM_COLUMNS]
+                    extra = self.provide([f for f in chunk if f in self.lazy])
+                    frame = self.trips.frame([f for f in chunk if f not in extra], None)
+                    for f in chunk:
+                        if f in extra:
+                            frame[f] = extra.pop(f)
+                    if pair["keep"] is not None:
+                        frame = frame[pair["keep"]]
+                    parts.append(frame.groupby(pair["codes"], sort=False).sum())
+                    del frame
+                sums = pd.concat(parts, axis=1) if len(parts) > 1 else parts[0]
+                del parts
             for i in rows:
                 vals = sums[tables[i][1]]
                 if pair["mean_w"] is not None:
@@ -466,6 +567,59 @@ class ODGroups:
                     data = self._add(data, *values[i])
             if data is not None:  # 1.x writes a matrix only if some table added to it
                 yield name, data
+
+
+def _rows(items, wanted, given=frozenset()) -> list:
+    """The preprocessor's rows that make ``wanted``: each one's row, and before it the rows that make what it
+    reads, as far back as needed (but not those making ``given``, worked out already)."""
+    live, rows = set(wanted), []
+    for target, description, tr in reversed(items):
+        if target in live:
+            rows.append((target, description, tr))
+            live.discard(target)
+            if isinstance(tr, Translated):
+                live |= tr.names - given
+    return rows[::-1]
+
+
+def _subset(bound, wanted: frozenset, given: frozenset = frozenset()):
+    """
+    The preprocessor cut to the rows the ``wanted`` targets need (``_rows``): (function, trip columns read,
+    reads skims, the wanted targets in the preprocessor's order). With ``given``, the function takes their
+    values (``g``).
+    """
+    rows = _rows(bound.items, wanted, given)
+    name = "trip_matrices_part"
+    fn = compile_function(build_assignment_function(name, rows, given=bool(given)), name, f"<{name}>")
+    formulas = [tr for _, _, tr in rows if isinstance(tr, Translated)]
+    used = set().union(set(), *(tr.columns for tr in formulas))
+    skimmed = any(tr.skim_uses for tr in formulas)
+    return fn, used, skimmed, [t for t in bound.targets if t in wanted]
+
+
+def _shared(bound, lazy: set[str]) -> tuple[frozenset, set[str]]:
+    """
+    For the columns made a few at a time: the variables two or more of them read (assigned by one row, so
+    one value), worked out once; and the trips' columns all of them read (and theirs where a result
+    replaces one).
+    """
+    assigned: dict[str, int] = {}
+    for target, _, _ in bound.items:
+        assigned[target] = assigned.get(target, 0) + 1
+    count: dict[str, int] = {}
+    columns, skims = set(lazy), False
+    for f in lazy:
+        rows = _rows(bound.items, {f})
+        for target, _, tr in rows:
+            if target != f:
+                count[target] = count.get(target, 0) + 1
+            if isinstance(tr, Translated):
+                columns |= tr.columns
+                skims |= bool(tr.skim_uses)
+    shared = frozenset(t for t, k in count.items() if k > 1 and assigned[t] == 1)
+    if skims:
+        columns |= {"origin", "destination", PERIOD}
+    return shared, columns - {INDEX}
 
 
 def matrix_writers(files: int, processes: int = 1) -> int:

@@ -2308,7 +2308,7 @@ def build_function(name: str, items: list[tuple[str, Translated]], doc: str = ""
 
 
 def build_assignment_function(name: str, items: list[tuple[str, str, Translated | object]],
-                              doc: str = "") -> str:
+                              doc: str = "", given: bool = False) -> str:
     """
     Python source for ``name(c, s, n, t=None, r=None, k=None)``, which
     evaluates assignments in order and returns ``v``, a dict of every
@@ -2323,11 +2323,14 @@ def build_assignment_function(name: str, items: list[tuple[str, str, Translated 
 
     As in 1.x, a scalar result is made into a column of ``n`` values, except
     for targets in capitals starting with ``_``, which stay scalars.
+
+    ``given``: the function takes ``g``, variables already worked out (by
+    rows not in ``items``), which ``v`` starts with.
     """
-    lines = [f"def {name}(c, s, n, t=None, r=None, k=None):"]
+    lines = [f"def {name}(c, s, n, t=None, r=None, k=None{', g=None' if given else ''}):"]
     if doc:
         lines.append(f'    """{doc}"""')
-    lines.append("    v = {}")
+    lines.append("    v = dict(g or {})" if given else "    v = {}")
     for target, description, tr in items:
         if not isinstance(tr, Translated):
             lines.append(f"    # {description + ': ' if description else ''}{target} = {tr!r} "
