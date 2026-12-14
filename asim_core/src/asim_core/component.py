@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 
 import csv
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -257,10 +257,14 @@ class StepContext:
         """True if the step declared it reads this table."""
         return table in self._needs
 
-    def table_frame(self, table: str):
-        """A declared table's declared columns, in the table's order, as a pandas DataFrame
-        (for 1.x code that works on whole tables, e.g. adding rows)."""
-        return self._store[table].to_pandas(self.column_names(table))
+    def table_frame(self, table: str, columns: Iterable[str] | None = None):
+        """A declared table's declared columns (or those of them in ``columns``), in the table's
+        order, as a pandas DataFrame (for 1.x code that works on whole tables, e.g. adding rows)."""
+        names = self.column_names(table)
+        if columns is not None:
+            wanted = set(columns)
+            names = [c for c in names if c in wanted]
+        return self._store[table].to_pandas(names)
 
     def column_names(self, table: str) -> list[str]:
         """A declared table's declared columns, in the table's order."""
