@@ -170,6 +170,15 @@ Parquet skim files, two-zone models with renumbered zones, three-zone
 names any unsupported setting it finds instead of running a partial model,
 and `asim_core check` lists them before a run.
 
+## Options
+
+Runs use one implementation of each swappable piece, the one that
+reproduces 1.x. Other implementations built and measured along the way
+(a flipped skim layout, other random number and sampling methods, JAX),
+the scripts that time them, and asim_core's own model-file format are
+described in [docs/options.md](docs/options.md). None is used unless
+asked for.
+
 ## Layout
 
 | Path | What it is |
