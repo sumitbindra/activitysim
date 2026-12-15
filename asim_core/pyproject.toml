@@ -7,7 +7,7 @@ name = "asim-core"
 version = "0.1.0"
 description = "Runs ActivitySim 1.x models from their own files, faster and in less memory, with the same results"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "BSD-3-Clause" }
 # Dependency rule: only widely used libraries maintained by large communities.
 # Do not add a dependency here without checking it against that rule.
