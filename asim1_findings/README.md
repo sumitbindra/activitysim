@@ -56,6 +56,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 33 | Location choice logsums: the join with the persons table and the logsum preprocessor run on every sampled (chooser, destination) row at once; `explicit_chunk` reaches only the utilities after them | Memory | From reading the code; seen at SANDAG's full scale (disaggregate accessibility: 5.5 million rows at once; on a 30 GB laptop, three runs ran out of memory there); patch tested (SANDAG example: results identical, that step's memory 6.0 to 2.2 GB; with it, SANDAG's full scale runs on the laptop) | Not reported |
 | 34 | `skip_failed_choices`: failed choices are put down to the wrong households (person IDs recorded as household IDs), so some failing households are never skipped and keep a made-up choice; a failure in nested-logit mode choice, or among joint tour participants, stops the run instead of skipping | Bug | Reproduced (MTC, 2,000 households, made-up rows that make some choices impossible: 43 of 112 recorded IDs not households; run stops in tour mode choice; participation stops after 5,001 rounds) | Fix drafted ([sumitbindra/activitysim#6](https://github.com/sumitbindra/activitysim/pull/6)); not reported |
 | 35 | School escorting uses `np.NaN`, which NumPy 2.0 removed: it runs only where another package (pandera, in some versions) puts the name back | Bug | Reproduced (MTC extended, 287,500 households, Windows, NumPy 2.4: every worker stops in school escorting; on Linux with pandera 0.30.1 it runs) | Not reported |
+| 36 | With `memory_profile` on, a single-process run that fails never exits: 1.x stops the memory profiler's process only after a run succeeds, and Python waits for that process at exit | Bug | Reproduced (MTC, 100 households, a misspelled step: error logged after 6 seconds, still running at 180; SANDAG example, which ships with the setting on: still running 1 h 42 min after its error); two-line fix tested | Not reported |
 
 ---
 
@@ -1663,6 +1664,70 @@ for `NaN`, `NAN`, `Inf`, `PINF`, `NINF`, `infty`, `float_`, `complex_`,
 results don't change). The harness's `numpy2_names` patch
 (`asim_core/harness/asim1_patches.py`) puts the name back for 1.x runs
 until then.
+
+---
+
+## 36. A failed run never exits when `memory_profile` is on
+
+**Evidence: reproduced.** With `memory_profile: True`, a single-process run
+starts a second process that writes `memory_profile.csv` every half second
+(`MemorySidecar`, `core/memory_sidecar.py`). `run` (`cli/run.py`) stops it
+only after the model steps succeed (line 461). When a step raises an error,
+`run` logs it and raises it again (lines 439 to 442) without stopping the
+profiler. At exit Python waits for every child process that isn't a daemon,
+and the profiler is waiting for a stop message that never comes: the run
+logs its error, then never exits, and keeps writing memory lines until it is
+killed. An error found by the settings checker does the same: the checker
+runs after the profiler starts and before the `try` (lines 285 to 403).
+
+Multiprocess runs are not affected (the profiler runs only in single-process
+runs). SANDAG's example ships with `memory_profile: True`. With 1,000
+households and its own settings, `workplace_location` stopped the run at
+16:30 (1.x's limit on households set aside,
+`fraction_of_failed_choices_allowed`); the process was still running at
+18:12, when it was stopped, holding 3.9 GB. A script or a batch job waiting
+for the run waits forever, and on a shared server or a cloud machine the run
+holds its memory until someone notices.
+
+To see it, from `activitysim/examples/prototype_mtc`, with a folder
+`overlay` holding this `settings.yaml` (a misspelled step name):
+
+```yaml
+inherit_settings: True
+households_sample_size: 100
+memory_profile: True
+models:
+  - initialize_landuse
+  - initialize_households
+  - no_such_step
+```
+
+```bash
+timeout 180 python -m activitysim run -c overlay -c configs -d data -o output
+echo $?
+```
+
+The error (`Unknown step no_such_step`) is logged after 6 seconds; `timeout`
+stops the run at 180 seconds (exit code 124), and `memory_profile.csv` has a
+line for every half second until then. A misspelled spec file name instead
+(`SPEC: auto_ownershp.csv` in a copy of `auto_ownership.yaml` in `overlay`,
+with the steps up to `auto_ownership_simulate`) stops it in the settings
+checker, with the same result.
+
+**Suggested change.** Two lines, tested on the cases above:
+
+- start the profiler as a daemon process (`daemon=True` where `MemorySidecar`
+  creates it): Python doesn't wait for a daemon at exit, so no error leaves
+  the run hanging;
+- stop the profiler in `run`'s `except`, before the error is raised again,
+  so `memory_profile.csv` keeps the lines up to the error (a daemon alone is
+  killed before it writes them).
+
+With both, the misspelled step and the misspelled spec file each end the run
+within 4 seconds with 1.x's error code (99); the first keeps its memory
+profile up to the error (the settings checker's error comes before any step
+has run, and its file is empty). A run that succeeds (100 households, six
+steps) exits as before, with its profile.
 
 ---
 
