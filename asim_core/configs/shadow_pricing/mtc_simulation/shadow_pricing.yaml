@@ -1,0 +1,23 @@
+shadow_pricing_models:
+  school: school_location
+  workplace: workplace_location
+LOAD_SAVED_SHADOW_PRICES: False
+MAX_ITERATIONS: 10
+MAX_ITERATIONS_SAVED: 1
+SIZE_THRESHOLD: 10
+PERCENT_TOLERANCE: 5
+FAIL_THRESHOLD: 10
+SHADOW_PRICE_METHOD: simulation
+DAMPING_FACTOR: 1
+DAYSIM_ABSOLUTE_TOLERANCE: 50
+DAYSIM_PERCENT_TOLERANCE: 10
+TARGET_THRESHOLD: 20
+school_segmentation_targets:
+  university: COLLFTE
+  highschool: HSENROLL
+  gradeschool: AGE0519
+workplace_segmentation_targets:
+  work_low: TOTEMP
+  work_med: TOTEMP
+  work_high: TOTEMP
+  work_veryhigh: TOTEMP

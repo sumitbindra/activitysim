@@ -1,0 +1,2 @@
+Description,Target,Expression
+Outbound in the AM peak,is_am_peak,df.out_period == 'AM'

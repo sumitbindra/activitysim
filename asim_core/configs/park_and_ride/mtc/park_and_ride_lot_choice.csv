@@ -1,0 +1,10 @@
+Label,Description,Expression,coefficient
+util_drive_out,Drive time home to lot (outbound period),@olt_skims['SOV_TIME'],coef_drive_time
+util_drive_back,Drive time lot to home (return period),@lot_skims['SOV_TIME'],coef_drive_time
+util_am_drive,More weight on outbound drive time in the AM peak,@df.is_am_peak * olt_skims['SOV_TIME'],coef_am_drive_time
+util_transit_out,Local transit time lot to destination,@ldt_skims['WLK_LOC_WLK_TOTIVT'] / 100,coef_transit_time
+util_transit_back,Local transit time destination to lot,@dlt_skims['WLK_LOC_WLK_TOTIVT'] / 100,coef_transit_time
+util_detour,Distance home to lot to destination,@ol_skims['DIST'] + ld_skims['DIST'],coef_distance
+util_no_transit,No local transit from lot to destination,@ldt_skims['WLK_LOC_WLK_TOTIVT'] <= 0,coef_unavailable
+util_lot_full,Lot at capacity,pnr_lot_full,coef_lot_full
+util_spaces,Log of the lot's spaces,log_spaces,coef_spaces
