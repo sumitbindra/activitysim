@@ -66,8 +66,8 @@ uv add "asim-core @ git+https://github.com/sumitbindra/activitysim.git@asim_core
 Name the Python version, as here: uv fetches that Python if the machine
 doesn't have it. Otherwise uv uses whichever Python it finds first, and on
 Python 3.9 `uv add activitysim` quietly installs ActivitySim 1.2.2, the last
-release for 3.9. asim_core itself needs Python 3.10 or newer, and on an older
-one uv says so at once.
+release for 3.9. asim_core itself needs Python 3.11 or newer, as ActivitySim
+does, and on an older one uv says so at once.
 
 From a local clone of this repository, `uv pip install --no-deps -e asim_core`
 installs it from the clone instead. It runs on Windows, Linux and macOS.
