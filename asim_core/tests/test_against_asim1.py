@@ -303,6 +303,34 @@ def test_failed_trips_chosen_again_match_1x_exactly(run, step, max_rows, tmp_pat
         assert result.status == "exact", result
 
 
+TMC_FAIL = REPO / "asim_core/work/asim1_legacy_tmc_fail"
+
+
+@pytest.mark.skipif(not (TMC_FAIL / "pipeline.parquetpipeline").exists(),
+                    reason="no ActivitySim 1.x run asim1_legacy_tmc_fail (trips without a usable mode)")
+def test_trips_without_a_usable_mode_skip_their_households_as_1x(tmp_path, mtc_skims):
+    """1.x's skip_failed_choices in trip mode choice (nested logit): a trip none of whose modes can be chosen
+    has its household set aside, as 1.x does, and dropped from every table. The made-up line at the end of a
+    copy of trip_mode_choice.csv (asim1_legacy_tmc_fail/_spec: util_made_up_fail,
+    "@df.index.isin([126428510,642440736,36403721])", -999 for every mode) reads df.index, the trips' IDs.
+    1.x's run: asim1_legacy's saved run copied there, then run_asim1.py --configs <that folder>/_spec configs
+    --out <that folder> --resume-after trip_scheduling --stop-after trip_mode_choice (3 households skipped)."""
+    from asim_core import components
+
+    st = Asim1State(TMC_FAIL / "pipeline.parquetpipeline")
+    comp = components.trip_mode_choice([TMC_FAIL / "_overlay_configs", TMC_FAIL / "_spec", *CONFIGS])
+    store = st.load_store(st.previous_step(comp.name))
+    Runner([comp], tmp_path / "run", skims=mtc_skims, save_outputs=False,
+           skip_failed_choices=True).run([comp.name], store)
+    assert len(store["households_skipped"]) == 3
+    for table in ("households", "persons", "tours", "trips", "households_skipped"):
+        ref = st.read(table, comp.name)
+        assert list(store[table].index) == list(ref.index), table
+        for col in [c for c in ref.columns if c in store[table].column_names]:
+            result = compare_column(comp.name, store[table], col, ref[col])
+            assert result.status == "exact", result
+
+
 @pytest.mark.skipif(not BASELINE.exists(), reason="no ActivitySim 1.x baseline run")
 def test_trip_destination_original_sampling_matches_1x_exactly(tmp_path, mtc_skims):
     """The way sampling worked before (every column copied, sizes matched row by row), behind --seams."""

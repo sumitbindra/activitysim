@@ -28,6 +28,7 @@ import pandas as pd
 
 from ..component import SKIMS, Component, MissingInputError, Needs, StepContext
 from ..spec.legacy import read_settings
+from ..spec.translate import INDEX
 from .runtime import plain
 from .simple_choice import ChooserView
 from .tour_mode_choice import TourModeChoiceModel
@@ -104,7 +105,7 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
             raise ValueError(f"trips already have {PERIOD} (1.x expects to add it)")
         df_cols = trip_cols | set(tour_cols) | {PERIOD}
         bound = model.bind(df_cols, available, dest=DEST, orig=ORIG, names=names)
-        columns = bound.columns - {PERIOD}
+        columns = bound.columns - {PERIOD, INDEX}  # (df.index: the trips' IDs, given by the model)
         needs: dict[str, set[str]] = {"trips": ({c for c in columns if c in trip_cols}
                                                 | {"tour_id", "primary_purpose", "depart", ORIG, DEST})}
         from_tours = sorted(c for c in columns if c not in trip_cols)
