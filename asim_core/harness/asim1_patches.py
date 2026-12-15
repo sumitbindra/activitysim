@@ -18,6 +18,10 @@ Patches:
 ``no_numexpr``
     pandas arithmetic in NumPy at any size (see the function).
 
+``numpy2_names``
+    Names NumPy 2.0 removed, put back (see the function): 1.x's school
+    escorting uses one, and runs only where another package puts it back.
+
 ``location_logsum_blocks``
     The location and tour destination choices compute a mode choice logsum
     for every sampled (chooser, destination) row. 1.x joins the persons
@@ -137,6 +141,24 @@ def no_numexpr() -> None:
     pandas_eval._check_engine = check_engine
 
 
+def numpy2_names() -> None:
+    """
+    1.x's school escorting uses ``np.NaN`` (``school_escorting.py``,
+    ``create_school_escorting_bundles_table``), which NumPy 2.0 removed. It runs
+    only where another package puts the name back: pandera's
+    ``_patch_numpy2``, which 1.x loads with its input checker, does in some
+    pandera versions. Elsewhere 1.x stops in school escorting with
+    ``AttributeError: `np.NaN` was removed in the NumPy 2.0 release`` (MTC
+    extended, Windows, NumPy 2.4). This puts back the names that pandera does
+    (only those missing), so the result doesn't depend on which versions are
+    installed. ``np.NaN`` is ``np.nan``: the numbers are the same.
+    """
+    names = {"NaN": np.nan, "float_": np.float64, "string_": np.bytes_, "unicode_": np.str_}
+    for name, value in names.items():
+        if name not in np.__dict__:
+            setattr(np, name, value)
+
+
 def _in_blocks(original, sample_arg: str, rows: int):
     """``original`` (adds logsum columns to the sample table it's given and returns it), run on blocks of the
     sample's choosers (its index) of about ``rows`` rows each; the new columns put back in the sample's order."""
@@ -185,7 +207,8 @@ def location_logsum_blocks() -> None:
         setattr(module, name, run)
 
 
-PATCHES = {"logsum_dedupe": logsum_dedupe, "no_numexpr": no_numexpr, "location_logsum_blocks": location_logsum_blocks}
+PATCHES = {"logsum_dedupe": logsum_dedupe, "no_numexpr": no_numexpr, "numpy2_names": numpy2_names,
+           "location_logsum_blocks": location_logsum_blocks}
 
 
 def apply(names) -> None:

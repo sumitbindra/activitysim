@@ -55,6 +55,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 32 | Memory-mapped skims: mapping the cache file once (1.x's own unused `JIT = False` branch) runs as fast as skims in memory with a seventh of the memory; with memory short, files by time period and zone pair keep that speed, where 1.x's order reads the file 30 times over and takes 2.2 times as long | Speed and memory | Measured (MTC full zones, 10,000 households, whole model, prototype; results identical, also on the shipped examples, two-zone and in two processes; SANDAG full scale on a 30 GB laptop: mapped once 4.8 h against 7.0 h, flipped files 1.09 h, identical, once skims looked up for every zone pair were read whole (before, accessibility alone took 3.8 h)); pull requests drafted, both ready; a third commit builds the files before a multiprocess run's workers start; a separate pull request 5, off by default, shares the skims read whole among the processes (SANDAG on the laptop: identical, no faster; 3 processes still the most that fit) | Not reported |
 | 33 | Location choice logsums: the join with the persons table and the logsum preprocessor run on every sampled (chooser, destination) row at once; `explicit_chunk` reaches only the utilities after them | Memory | From reading the code; seen at SANDAG's full scale (disaggregate accessibility: 5.5 million rows at once; on a 30 GB laptop, three runs ran out of memory there); patch tested (SANDAG example: results identical, that step's memory 6.0 to 2.2 GB; with it, SANDAG's full scale runs on the laptop) | Not reported |
 | 34 | `skip_failed_choices`: failed choices are put down to the wrong households (person IDs recorded as household IDs), so some failing households are never skipped and keep a made-up choice; a failure in nested-logit mode choice, or among joint tour participants, stops the run instead of skipping | Bug | Reproduced (MTC, 2,000 households, made-up rows that make some choices impossible: 43 of 112 recorded IDs not households; run stops in tour mode choice; participation stops after 5,001 rounds) | Fix drafted ([sumitbindra/activitysim#6](https://github.com/sumitbindra/activitysim/pull/6)); not reported |
+| 35 | School escorting uses `np.NaN`, which NumPy 2.0 removed: it runs only where another package (pandera, in some versions) puts the name back | Bug | Reproduced (MTC extended, 287,500 households, Windows, NumPy 2.4: every worker stops in school escorting; on Linux with pandera 0.30.1 it runs) | Not reported |
 
 ---
 
@@ -1631,6 +1632,37 @@ skims' own rows and the skims restored after it; participation's rounds
 stop choosing for skipped households' tours. With it, runs A and B finish,
 skip the same households as asim_core, and every output file is the same
 (40 of 40 in each).
+
+
+## 35. School escorting uses `np.NaN`, which NumPy 2.0 removed
+
+**Evidence: reproduced.** `create_school_escorting_bundles_table`
+(`abm/models/school_escorting.py`, line 236) fills missing times with
+`np.NaN`. NumPy 2.0 removed that name (`np.nan` stays), so on NumPy 2 the
+step stops as soon as a household chooses an escorting bundle:
+
+```
+AttributeError: `np.NaN` was removed in the NumPy 2.0 release. Use `np.nan` instead.
+```
+
+Whether it stops depends on what else is installed. pandera, which 1.x
+imports with its input checker (`abm/models/input_checker.py`), puts
+`np.NaN` back in some versions (`pandera/_patch_numpy2.py`, "a temporary
+fix for numpy 2", for pyspark). With pandera 0.30.1 on Linux, MTC extended
+runs; on a Windows machine with NumPy 2.4 and another pandera, every worker
+process of a 287,500-household MTC extended run stopped in school
+escorting. The same code, the same model: the outcome is set by a third
+package's workaround.
+
+It is the only name NumPy 2 removed that 1.x's code still uses (a search
+for `NaN`, `NAN`, `Inf`, `PINF`, `NINF`, `infty`, `float_`, `complex_`,
+`unicode_`, `string_`, `product`, `alltrue`, `sometrue`, `round_`,
+`row_stack`, `trapz` and similar finds only this line).
+
+**Suggested change.** `np.nan` in place of `np.NaN` (the same value: the
+results don't change). The harness's `numpy2_names` patch
+(`asim_core/harness/asim1_patches.py`) puts the name back for 1.x runs
+until then.
 
 ---
 
