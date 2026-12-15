@@ -42,6 +42,16 @@ sys.path.insert(0, str(REPO / "asim_core" / "src"))
 
 from asim_core.profiler import Profiler  # noqa: E402
 
+# --patch names, for 1.x's worker processes: where they are started fresh (Windows; --spawn), each imports
+# this script again, as __mp_main__, and applies the patches here; started by fork (Linux), they have them
+PATCHES_VARIABLE = "ASIM1_HARNESS_PATCHES"
+if __name__ == "__mp_main__" and os.environ.get(PATCHES_VARIABLE):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import asim1_patches  # noqa: E402
+
+    asim1_patches.apply(os.environ[PATCHES_VARIABLE].split(","))
+    print(f"worker process {os.getpid()}: 1.x patches {os.environ[PATCHES_VARIABLE]}", file=sys.stderr, flush=True)
+
 
 def _write_overlay(out: Path, overrides: dict) -> Path:
     """A settings overlay directory, placed first in the configs list."""
@@ -66,14 +76,18 @@ def main(argv=None) -> int:
         default=["configs"],
         help="config folders inside the example folder; the first takes precedence",
     )
-    p.add_argument("--data", default="data", help="data folder inside the example")
+    p.add_argument("--data", nargs="+", default=["data"],
+                   help="data folders inside the example (or full paths); the first takes precedence")
     p.add_argument("--out", required=True, help="output folder")
     p.add_argument("--households", type=int, default=None, help="household sample size")
     p.add_argument("--trace-hh-id", type=int, default=None, help="household to trace")
     p.add_argument("--stop-after", default=None, help="run the model list only up to this step")
     p.add_argument("--resume-after", default=None,
                    help="start after this step, from the saved run already in --out (1.x's resume_after)")
-    p.add_argument("--patch", nargs="*", default=[], help="optional changes to 1.x (see asim1_patches.py)")
+    p.add_argument("--patch", nargs="*", default=[],
+                   help="optional changes to 1.x (see asim1_patches.py), in the worker processes too")
+    p.add_argument("--spawn", action="store_true",
+                   help="start 1.x's worker processes fresh, as on Windows (Linux's default: copies of this one)")
     p.add_argument("--ext", default=None,
                    help="the example's extensions folder (its own model steps), inside the example (SANDAG: extensions)")
     p.add_argument("--data-model", default=None,
@@ -95,6 +109,12 @@ def main(argv=None) -> int:
     import asim1_patches
 
     asim1_patches.apply(args.patch)
+    if args.patch:
+        os.environ[PATCHES_VARIABLE] = ",".join(args.patch)
+    if args.spawn:
+        import multiprocessing
+
+        multiprocessing.set_start_method("spawn", force=True)
     from activitysim.cli.run import add_run_args, run
     from activitysim.core.workflow.runner import Runner
 
@@ -137,7 +157,9 @@ def main(argv=None) -> int:
     cli_args = []
     for c in config_dirs:
         cli_args += ["-c", str(c)]
-    cli_args += ["-d", str(example / args.data), "-o", str(out)]
+    for d in args.data:
+        cli_args += ["-d", str(example / d)]
+    cli_args += ["-o", str(out)]
     if args.ext:
         cli_args += ["--ext", str(example / args.ext)]
     if args.data_model:
