@@ -57,6 +57,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 34 | `skip_failed_choices`: failed choices are put down to the wrong households (person IDs recorded as household IDs), so some failing households are never skipped and keep a made-up choice; a failure in nested-logit mode choice, or among joint tour participants, stops the run instead of skipping | Bug | Reproduced (MTC, 2,000 households, made-up rows that make some choices impossible: 43 of 112 recorded IDs not households; run stops in tour mode choice; participation stops after 5,001 rounds) | Fix drafted ([sumitbindra/activitysim#6](https://github.com/sumitbindra/activitysim/pull/6)); not reported |
 | 35 | School escorting uses `np.NaN`, which NumPy 2.0 removed: it runs only where another package (pandera, in some versions) puts the name back | Bug | Reproduced (MTC extended, 287,500 households, Windows, NumPy 2.4: every worker stops in school escorting; on Linux with pandera 0.30.1 it runs) | Not reported |
 | 36 | With `memory_profile` on, a single-process run that fails never exits: 1.x stops the memory profiler's process only after a run succeeds, and Python waits for that process at exit | Bug | Reproduced (MTC, 100 households, a misspelled step: error logged after 6 seconds, still running at 180; SANDAG example, which ships with the setting on: still running 1 h 42 min after its error); two-line fix tested | Not reported |
+| 37 | MTC extended's trip mode choice counts every trip as escorting a school child (`len(''.split('_'))` is 1), so no trip can be drive-alone, and a trip escorting one child can't be a two-person shared ride | Model specification | Reproduced (MTC extended example as shipped, 100 households: 0 drive-alone trips of 541; MTC extended's settings on the full MTC zones, 50,000 households: drive alone 0% of trips against 39.2% with the line corrected, TNC and taxi 26.5% against 6.2%) | Not reported |
 
 ---
 
@@ -1728,6 +1729,69 @@ within 4 seconds with 1.x's error code (99); the first keeps its memory
 profile up to the error (the settings checker's error comes before any step
 has run, and its file is empty). A run that succeeds (100 households, six
 steps) exits as before, with its profile.
+
+---
+
+## 37. MTC extended: every trip counts as escorting a school child, so no trip is drive-alone
+
+**Evidence: reproduced.** In MTC extended's
+`configs/trip_mode_choice_annotate_trips_preprocessor.csv` (row 95), the number
+of school children escorted on a trip is:
+
+```
+num_escortees = df.escort_participants.fillna('').apply(lambda x: len(x.split('_')))
+```
+
+`escort_participants` holds the escorted children's person IDs joined by `_`,
+and is empty for a trip with none. Python's `''.split('_')` is `['']`, of
+length 1, so every trip without escortees counts one. Two rows of
+`trip_mode_choice.csv` act on the count:
+
+- `num_escortees >= 1` makes drive alone unavailable (-999, "No SOV if on
+  school escort tour"): for every trip;
+- `num_escortees >= 2` makes the two-person shared ride unavailable ("Can't
+  take HOV2 if taking two children and yourself"): also for a trip escorting
+  one child, which counts two, though the driver and the child are two people.
+
+Tour mode choice counts escortees correctly (its spec treats a missing count as
+0), so tours can be drive-alone; their trips can't, and go to TNC, taxi or
+walking.
+
+Seen:
+
+- The example as shipped (100 households): 0 drive-alone trips of 541. Its 2
+  drive-alone tours have 8 trips, all walking.
+- 2,000 households: 0 drive-alone trips of 10,778.
+- A trace (`trace_hh_id: 2224873`, 2,000 households): the drive-alone utility
+  of the household's work trips includes the -999 of `(num_escortees >= 1)`;
+  the preprocessor's values show `escort_participants` blank and
+  `num_escortees` 1.
+- MTC extended's settings on the full MTC zones (1,475 zones, 50,000
+  households, in asim_core, which gives 1.x's results): drive alone 0% of
+  trips, TNC and taxi 26.5%. With the line corrected (below): drive alone
+  39.2%, TNC and taxi 6.2%.
+
+SANDAG's ABM3 example has the corrected line (`... if len(x)>0 else 0`); the
+example in ActivitySim's repository doesn't. ActivitySim's regression test for
+MTC extended compares with expected outputs made with the line as it is, so it
+passes.
+
+To see it, from `activitysim/examples/prototype_mtc_extended`:
+
+```bash
+python -m activitysim run -c configs -c ../prototype_mtc/configs -d ../prototype_mtc/data -o output
+python -c "import pandas as pd; print(pd.read_csv('output/final_trips.csv').trip_mode.value_counts())"
+```
+
+No `DRIVEALONEFREE` or `DRIVEALONEPAY` trip appears.
+
+**Suggested change.** Count none for an empty list, as SANDAG's example does:
+
+```
+df.escort_participants.fillna('').apply(lambda x: len(x.split('_')) if len(x) > 0 else 0)
+```
+
+The example's expected test outputs change with it.
 
 ---
 
