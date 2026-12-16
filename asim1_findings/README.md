@@ -57,7 +57,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 34 | `skip_failed_choices`: failed choices are put down to the wrong households (person IDs recorded as household IDs), so some failing households are never skipped and keep a made-up choice; a failure in nested-logit mode choice, or among joint tour participants, stops the run instead of skipping | Bug | Reproduced (MTC, 2,000 households, made-up rows that make some choices impossible: 43 of 112 recorded IDs not households; run stops in tour mode choice; participation stops after 5,001 rounds) | Fix drafted ([sumitbindra/activitysim#6](https://github.com/sumitbindra/activitysim/pull/6)); not reported |
 | 35 | School escorting uses `np.NaN`, which NumPy 2.0 removed: it runs only where another package (pandera, in some versions) puts the name back | Bug | Reproduced (MTC extended, 287,500 households, Windows, NumPy 2.4: every worker stops in school escorting; on Linux with pandera 0.30.1 it runs) | Not reported |
 | 36 | With `memory_profile` on, a single-process run that fails never exits: 1.x stops the memory profiler's process only after a run succeeds, and Python waits for that process at exit | Bug | Reproduced (MTC, 100 households, a misspelled step: error logged after 6 seconds, still running at 180; SANDAG example, which ships with the setting on: still running 1 h 42 min after its error); two-line fix tested | Not reported |
-| 37 | MTC extended's trip mode choice counts every trip as escorting a school child (`len(''.split('_'))` is 1), so no trip can be drive-alone, and a trip escorting one child can't be a two-person shared ride | Model specification | Reproduced (MTC extended example as shipped, 100 households: 0 drive-alone trips of 541; MTC extended's settings on the full MTC zones, 50,000 households: drive alone 0% of trips against 39.2% with the line corrected, TNC and taxi 26.5% against 6.2%) | Not reported |
+| 37 | MTC extended's trip mode choice counts every trip as escorting a school child (`len(''.split('_'))` is 1), so no trip can be drive-alone | Model specification | Reproduced (MTC extended example as shipped, 100 households: 0 drive-alone trips of 541; MTC extended's settings on the full MTC zones, 50,000 households: drive alone 0% of trips against 39.2% with the line corrected, TNC and taxi 26.5% against 6.2%) | Fix drafted ([sumitbindra/activitysim#13](https://github.com/sumitbindra/activitysim/pull/13)); not reported |
 
 ---
 
@@ -1744,14 +1744,12 @@ num_escortees = df.escort_participants.fillna('').apply(lambda x: len(x.split('_
 
 `escort_participants` holds the escorted children's person IDs joined by `_`,
 and is empty for a trip with none. Python's `''.split('_')` is `['']`, of
-length 1, so every trip without escortees counts one. Two rows of
-`trip_mode_choice.csv` act on the count:
-
-- `num_escortees >= 1` makes drive alone unavailable (-999, "No SOV if on
-  school escort tour"): for every trip;
-- `num_escortees >= 2` makes the two-person shared ride unavailable ("Can't
-  take HOV2 if taking two children and yourself"): also for a trip escorting
-  one child, which counts two, though the driver and the child are two people.
+length 1, so every trip without escortees counts one. In
+`trip_mode_choice.csv`, `num_escortees >= 1` makes both drive-alone modes
+unavailable (-999, "No SOV if on school escort tour"), so drive alone is
+unavailable for every trip. Trips with escortees count correctly (one child
+counts 1, two count 2), so the row for `num_escortees >= 2`, which makes the
+two-person shared ride unavailable, is not affected.
 
 Tour mode choice counts escortees correctly (its spec treats a missing count as
 0), so tours can be drive-alone; their trips can't, and go to TNC, taxi or
@@ -1792,6 +1790,13 @@ df.escort_participants.fillna('').apply(lambda x: len(x.split('_')) if len(x) > 
 ```
 
 The example's expected test outputs change with it.
+
+**Fix drafted** on the fork's main
+([sumitbindra/activitysim#13](https://github.com/sumitbindra/activitysim/pull/13)):
+the corrected line, a test of it, and the example's expected outputs updated
+(at the test's 10 households, 7 trips' logsums change and no trip's mode
+does). With ActivitySim on the example as shipped (100 households), drive-alone
+trips go from 0 to 3 of 541.
 
 ---
 
