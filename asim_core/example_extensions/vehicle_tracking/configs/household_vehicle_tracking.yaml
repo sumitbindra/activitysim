@@ -1,0 +1,17 @@
+# Household vehicle tracking: each household car followed through the day
+# (asim_core_steps/household_vehicle_tracking.py). A step asim_core runs; 1.x has none.
+
+# Tour modes in which a household member may drive or ride: two such tours of the
+# same household leaving in the same period may be one car trip.
+SHARED_RIDE_MODES:
+  - SHARED2FREE
+  - SHARED2PAY
+  - SHARED3FREE
+  - SHARED3PAY
+
+# True: shared-ride tours of a household that leave in the same period can share
+# a car. False: every tour that uses a household car needs one to itself.
+SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: True
+
+# The label 1.x's vehicle_allocation gives a car from outside the household.
+NON_HOUSEHOLD_VEHICLE: non_hh_veh

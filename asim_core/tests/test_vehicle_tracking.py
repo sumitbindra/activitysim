@@ -1,0 +1,135 @@
+"""
+The household vehicle tracking example (example_extensions/vehicle_tracking): its rules
+on made-up households, one rule per test.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+HERE = Path(__file__).resolve().parent
+STEP_FILE = HERE.parent / "example_extensions" / "vehicle_tracking" / "asim_core_steps" / "household_vehicle_tracking.py"
+SHARED = ["SHARED2FREE", "SHARED2PAY", "SHARED3FREE", "SHARED3PAY"]
+NON_HH = "non_hh_veh"
+
+
+def _module():
+    spec = importlib.util.spec_from_file_location("household_vehicle_tracking_example", STEP_FILE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+TRACK = _module().track_vehicles
+
+
+def _tours(rows):
+    """rows: (tour_id, household_id, category, start, end, mode, selected_vehicle[, parent_tour_id])"""
+    df = pd.DataFrame([r if len(r) == 8 else (*r, np.nan) for r in rows],
+                      columns=["tour_id", "household_id", "tour_category", "start", "end", "tour_mode",
+                               "selected_vehicle", "parent_tour_id"]).set_index("tour_id")
+    return df
+
+
+def _vehicles(rows):
+    """rows: (vehicle_id, household_id, vehicle_type, vehicle_num)"""
+    return pd.DataFrame(rows, columns=["vehicle_id", "household_id", "vehicle_type", "vehicle_num"]).set_index("vehicle_id")
+
+
+def _track(tours, vehicles, carpool=True):
+    return TRACK(tours, vehicles, shared_ride_modes=SHARED, non_household=NON_HH, carpool_together=carpool)
+
+
+def test_one_car_two_drivers_at_once_the_first_to_leave_keeps_it():
+    t = _tours([(1, 10, "mandatory", 7, 17, "DRIVEALONEFREE", "Car_A"),
+                (2, 10, "non_mandatory", 9, 12, "DRIVEALONEFREE", "Car_A")])
+    r = _track(t, _vehicles([(100, 10, "Car_A", 1)]))
+    assert r.loc[1].tolist() == [100, "kept", "Car_A"]
+    assert r.loc[2].tolist() == [-1, "no_car", NON_HH]
+
+
+def test_a_tour_whose_car_is_out_takes_another_free_household_car():
+    t = _tours([(1, 10, "mandatory", 7, 17, "DRIVEALONEFREE", "Car_A"),
+                (2, 10, "non_mandatory", 9, 12, "DRIVEALONEFREE", "Car_A")])
+    r = _track(t, _vehicles([(100, 10, "Car_A", 1), (101, 10, "Car_B", 2)]))
+    assert r.loc[2].tolist() == [101, "other_car", "Car_B"]
+
+
+def test_two_cars_of_one_type_are_two_cars():
+    t = _tours([(1, 10, "mandatory", 7, 17, "DRIVEALONEFREE", "Car_A"),
+                (2, 10, "mandatory", 8, 16, "DRIVEALONEFREE", "Car_A")])
+    r = _track(t, _vehicles([(100, 10, "Car_A", 1), (101, 10, "Car_A", 2)]))
+    assert r["vehicle_id"].tolist() == [100, 101]
+    assert r["vehicle_tracking"].tolist() == ["kept", "kept"]
+
+
+def test_a_car_back_in_the_period_another_tour_leaves_can_take_it():
+    t = _tours([(1, 10, "non_mandatory", 7, 9, "DRIVEALONEFREE", "Car_A"),
+                (2, 10, "non_mandatory", 9, 12, "DRIVEALONEFREE", "Car_A")])
+    r = _track(t, _vehicles([(100, 10, "Car_A", 1)]))
+    assert r["vehicle_tracking"].tolist() == ["kept", "kept"]
+    assert r["vehicle_id"].tolist() == [100, 100]
+
+
+def test_shared_rides_leaving_together_share_the_car_until_the_later_one_is_back():
+    t = _tours([(1, 10, "mandatory", 7, 13, "SHARED2FREE", "Car_A"),
+                (2, 10, "mandatory", 7, 15, "SHARED2FREE", "Car_A"),
+                (3, 10, "non_mandatory", 14, 16, "DRIVEALONEFREE", "Car_A")])
+    r = _track(t, _vehicles([(100, 10, "Car_A", 1)]))
+    assert r["vehicle_tracking"].tolist() == ["kept", "carpool", "no_car"]
+    assert r["vehicle_id"].tolist() == [100, 100, -1]
+
+
+def test_without_carpools_each_shared_ride_needs_a_car_of_its_own():
+    t = _tours([(1, 10, "mandatory", 7, 13, "SHARED2FREE", "Car_A"),
+                (2, 10, "mandatory", 7, 15, "SHARED2FREE", "Car_A")])
+    r = _track(t, _vehicles([(100, 10, "Car_A", 1)]), carpool=False)
+    assert r["vehicle_tracking"].tolist() == ["kept", "no_car"]
+
+
+def test_a_drive_alone_tour_is_not_a_carpool():
+    t = _tours([(1, 10, "mandatory", 7, 13, "DRIVEALONEFREE", "Car_A"),
+                (2, 10, "mandatory", 7, 15, "SHARED2FREE", "Car_A")])
+    r = _track(t, _vehicles([(100, 10, "Car_A", 1)]))
+    assert r["vehicle_tracking"].tolist() == ["kept", "no_car"]
+
+
+def test_at_the_same_period_a_mandatory_tour_keeps_the_car():
+    t = _tours([(1, 10, "non_mandatory", 7, 9, "DRIVEALONEFREE", "Car_A"),
+                (2, 10, "mandatory", 7, 17, "DRIVEALONEFREE", "Car_A")])
+    r = _track(t, _vehicles([(100, 10, "Car_A", 1)]))
+    assert r.loc[2, "vehicle_tracking"] == "kept"
+    assert r.loc[1, "vehicle_tracking"] == "no_car"
+
+
+def test_at_work_subtours_use_their_parent_tours_car():
+    t = _tours([(1, 10, "mandatory", 7, 17, "DRIVEALONEFREE", "Car_A"),
+                (2, 10, "mandatory", 8, 16, "DRIVEALONEFREE", "Car_A"),
+                (3, 10, "atwork", 12, 13, "DRIVEALONEFREE", "Car_A", 1),
+                (4, 10, "atwork", 12, 13, "DRIVEALONEFREE", "Car_A", 2)])
+    r = _track(t, _vehicles([(100, 10, "Car_A", 1)]))
+    assert r.loc[3].tolist() == [100, "parent_car", "Car_A"]
+    assert r.loc[4].tolist() == [-1, "parent_car", NON_HH]  # its parent tour found no household car
+
+
+def test_tours_without_a_household_car_are_left_as_they_are():
+    t = _tours([(1, 10, "mandatory", 7, 17, "WALK_LOC", np.nan),
+                (2, 10, "non_mandatory", 9, 12, "TNC_SINGLE", np.nan),
+                (3, 10, "non_mandatory", 9, 12, "DRIVEALONEFREE", NON_HH),
+                (4, 11, "mandatory", 7, 17, "DRIVEALONEFREE", "Car_A")])  # household 11 owns no car
+    r = _track(t, _vehicles([(100, 10, "Car_A", 1)]))
+    assert r.loc[[1, 2, 3], "vehicle_tracking"].tolist() == ["", "", ""]
+    assert pd.isna(r.loc[1, "selected_vehicle"]) and r.loc[3, "selected_vehicle"] == NON_HH
+    assert r.loc[4].tolist() == [-1, "no_car", NON_HH]
+
+
+def test_households_are_tracked_apart():
+    t = _tours([(1, 10, "mandatory", 7, 17, "DRIVEALONEFREE", "Car_A"),
+                (2, 11, "mandatory", 7, 17, "DRIVEALONEFREE", "Car_A")])
+    r = _track(t, _vehicles([(100, 10, "Car_A", 1), (200, 11, "Car_A", 1)]))
+    assert r["vehicle_id"].tolist() == [100, 200]
+    assert r.attrs["vehicle_uses"] == {100: 1, 200: 1}
