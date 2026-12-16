@@ -28,9 +28,9 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-
-from ..spec.legacy import read_text
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from ..files import read_text
 
 STANDARD_FILE = Path(__file__).with_name("standard_tables.yaml")
 REGION_FILE = "input_tables.yaml"

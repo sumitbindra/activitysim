@@ -73,7 +73,7 @@ from ..spec.legacy import (
 )
 from ..spec.translate import INDEX
 from .runtime import TableLookup, plain
-from .tour_mode_choice import LOT_WRAPPERS, MODE_WRAPPERS, VIEW, SkimLookup
+from .tour_mode_choice import MODE_WRAPPERS, VIEW, SkimLookup
 
 SETTINGS_FILE = "park_and_ride_lot_choice.yaml"
 STEP = "park_and_ride_lot_choice"

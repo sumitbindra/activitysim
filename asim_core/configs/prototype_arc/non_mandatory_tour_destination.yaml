@@ -1,4 +1,4 @@
-# asim_core model file (formulas in asim_core's language; see docs/model_files.md)
+# asim_core model file (formulas in asim_core's language; see docs/options.md)
 # alt.<column>: the candidate zone; size_term, prob, pick_count and
 # mode_choice_logsum: worked out by the step
 

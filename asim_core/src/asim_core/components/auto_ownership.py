@@ -184,7 +184,7 @@ def convert(configs_dirs: Sequence[str | Path], columns: Mapping[str, set[str]],
     if not data["constants"]:
         del data["constants"]
     yaml_path = out_dir / Path(settings_file).name
-    write_yaml(yaml_path, data, "# asim_core model file (formulas in asim_core's language; see docs/model_files.md)")
+    write_yaml(yaml_path, data, "# asim_core model file (formulas in asim_core's language; see docs/options.md)")
     return [yaml_path, terms_path, coef_path]
 
 

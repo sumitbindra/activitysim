@@ -71,8 +71,8 @@ def _data_model_dir(configs_dirs: Sequence[Path], data_model_dirs: Sequence[Path
 
 
 _NEEDS_ASIM1 = (f"the region's checks import {ASIM1_MODULE} (TABLE_STORE, log_info), so ActivitySim 1.x "
-                "has to be installed in this Python environment: pip install activitysim, or from a copy of "
-                "ActivitySim's code, pip install -e <that folder>")
+                "has to be installed in this Python environment: uv pip install activitysim, or from a copy of "
+                "ActivitySim's code, uv pip install -e <that folder>")
 
 
 def _asim1_installed() -> bool:

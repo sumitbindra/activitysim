@@ -1,6 +1,6 @@
 """
 Input tables: their definitions, reading them, and checking them before
-the first step runs. See docs/input_checks.md.
+the first step runs. See the README (input checks).
 """
 
 from .checks import InputError, Problem, Report, check_inputs

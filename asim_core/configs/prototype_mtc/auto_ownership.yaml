@@ -1,4 +1,4 @@
-# asim_core model file (formulas in asim_core's language; see docs/model_files.md)
+# asim_core model file (formulas in asim_core's language; see docs/options.md)
 
 kind: auto_ownership
 description: How many cars each household owns (converted from auto_ownership.yaml, auto_ownership.csv,

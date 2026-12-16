@@ -317,7 +317,7 @@ def check_model(args) -> int:
     lines += startup
     status = max(status, status_startup)
     if bridged and not asim1_available():
-        lines.append("\nActivitySim 1.x isn't installed here: the bridged steps need it (pip install activitysim, "
+        lines.append("\nActivitySim 1.x isn't installed here: the bridged steps need it (uv pip install activitysim, "
                      "or the region's own build)")
         status = 1
     text = "\n".join(lines)
@@ -435,7 +435,7 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
                     ", ".join(bridged))
         if not asim1_available():
             raise SystemExit("asim_core: steps " + ", ".join(bridged) + " need ActivitySim 1.x's own code, but "
-                             "ActivitySim isn't installed here (pip install activitysim, or the region's build)")
+                             "ActivitySim isn't installed here (uv pip install activitysim, or the region's build)")
     skims_t0 = time.perf_counter()
     skims = prepare_skims_from_settings(configs, data_dirs, output_dir)
     skims_s = time.perf_counter() - skims_t0

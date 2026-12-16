@@ -4,7 +4,7 @@ ActivitySim's example models carry steps of their own in their `extensions`
 folders, written for 1.x. asim_core runs those as they are through the bridge
 (1.x's own code). This folder has them written for asim_core instead, one
 `asim_core_steps` package per model, as a region writes its own
-([docs/extensions.md](../docs/extensions.md), section 3). They are not part
+(see [docs/region_steps.md](../docs/region_steps.md), section 3). They are not part
 of the asim_core package: to use one, copy its `asim_core_steps` folder into
 the model's `extensions` folder, next to the 1.x steps.
 

@@ -148,7 +148,7 @@ def test_shadow_pricing_in_two_processes_matches_1x_in_two_processes(tmp_path, m
     work = repo / "asim_core" / "work" / "shadow"
     mp_run = work / f"asim1_mp2_{method}"
     if not (mp_run / "final_trips.csv").exists():
-        pytest.skip(f"needs 1.x's 2-process MTC run with {method} shadow pricing (docs/multiprocess.md)")
+        pytest.skip(f"needs 1.x's 2-process MTC run with {method} shadow pricing (tests/README.md)")
     sys.path.insert(0, str(repo / "asim_core" / "harness"))
     import run_multiprocess
 
@@ -237,7 +237,7 @@ def test_sandag_two_zone_in_two_processes_matches_1x_in_two_processes(tmp_path):
     mp_run = work / "asim1_5k_mp2"
     example = Path("/home/user/sandag/sandag-abm3-example")
     if not (mp_run / "final_trips.csv").exists() or not example.exists():
-        pytest.skip("needs SANDAG's two-zone example and 1.x's 2-process run of it (docs/multiprocess.md)")
+        pytest.skip("needs SANDAG's two-zone example and 1.x's 2-process run of it (tests/README.md)")
     sys.path.insert(0, str(repo / "asim_core" / "harness"))
     import run_multiprocess
 

@@ -9,9 +9,6 @@ import sys
 from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
 from pathlib import Path
 
-import numpy as np
-import pytest
-
 from asim_core.multiprocess import _set_barrier
 from asim_core.processes import ONE_PROCESS
 

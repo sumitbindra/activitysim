@@ -10,7 +10,7 @@ prompt to give the agent is at the end.
 asim_core runs the model as it is: the same folders, the same command-line
 arguments, and the region's own steps from its `extensions` folder,
 unchanged ("Using it in place of ActivitySim" in the [README](../README.md),
-and [extensions.md](extensions.md)). Nothing is ported first.
+and [region_steps.md](region_steps.md)). Nothing is ported first.
 
 ## What stays where
 
@@ -115,7 +115,7 @@ a) Clone the code next to the model copy (or, if activitysim\ is there, check th
    and pull):
      git clone --branch claude/friendly-carson-cmkzsr https://github.com/sumitbindra/activitysim.git activitysim
    Read activitysim/asim_core/README.md ("Using it in place of ActivitySim", "Rules"),
-   docs/extensions.md and docs/region_test.md (this plan).
+   docs/region_steps.md and docs/region_test.md (this plan).
 b) Find PY: the Python the model's loop uses to run ActivitySim. Check it belongs to this
    copy and has the region's 1.x build:
      PY -c "import sys, activitysim, numpy, pandas; print(sys.version, sys.prefix, activitysim.__file__, activitysim.__version__, numpy.__version__, pandas.__version__)"

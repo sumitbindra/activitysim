@@ -1,4 +1,4 @@
-# asim_core model file (formulas in asim_core's language; see docs/model_files.md)
+# asim_core model file (formulas in asim_core's language; see docs/options.md)
 # alt.<column>: the departure-return option; mode_choice_logsum, out_period,
 # in_period, start_previous, end_previous: worked out by the step
 

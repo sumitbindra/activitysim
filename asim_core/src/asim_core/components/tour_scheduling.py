@@ -36,7 +36,7 @@ departure period, return period and, without a segments file, duration);
 ``distinct_inputs`` uses only the option columns the mode choice formulas
 actually read, which the formula translator knows exactly.
 
-Not supported yet (the loader says so): park-and-ride in the logsums,
+Not supported yet (the loader says so):
 annotation after the model, a LOGSUM_PREPROCESSOR other than
 ``preprocessor``.
 """
@@ -1027,7 +1027,7 @@ def convert(configs_dirs: Sequence[str | Path], available: Mapping[str, set[str]
         data["constants"] = settings["CONSTANTS"]
     data["options"] = {"utility_shift": cfg.shift, "max_rows": None, "tours_without_spec": "error"}
     yaml_path = out_dir / Path(settings_file).name
-    write_yaml(yaml_path, data, "# asim_core model file (formulas in asim_core's language; see docs/model_files.md)\n"
+    write_yaml(yaml_path, data, "# asim_core model file (formulas in asim_core's language; see docs/options.md)\n"
                                 "# alt.<column>: the departure-return option; mode_choice_logsum, out_period,\n"
                                 "# in_period, start_previous, end_previous: worked out by the step")
     return [yaml_path] + written

@@ -10,13 +10,13 @@ From the MTC example's own files and asim_core/configs/park_and_ride/mtc, writes
 - data/: MTC's data, land use with lots in six zones (pnr_spaces) and a destination screen
   (pnr_eligible_destination).
 
-Runs, in this order of configs folders (1.x; asim_core the same with run_standalone.py or run_multiprocess.py):
+Runs, in this order of configs folders (1.x; asim_core the same with asim_core run or run_multiprocess.py):
 
     python asim_core/harness/make_pnr_example.py
     python asim_core/harness/run_asim1.py --configs $PWD/asim_core/work/pnr/configs configs \
         --data $PWD/asim_core/work/pnr/data --households 0 --out asim_core/work/pnr/asim1_latest
 
-The asim_core runs and the 2-process and random-strategy variants are listed in asim_core/docs/park_and_ride.md.
+The asim_core runs and the 2-process and random-strategy variants are listed in asim_core/tests/README.md.
 """
 
 from __future__ import annotations

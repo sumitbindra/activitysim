@@ -30,7 +30,7 @@ At-work subtours (1.x's atwork_subtour_mode_choice) use the same model:
 ``atwork_subtour_mode_choice`` runs it for those tours only, from the
 workplace, with the ``atwork`` coefficients.
 
-Park-and-ride (docs/park_and_ride.md): each tour's lot (``pnr_zone_id``,
+Park-and-ride: each tour's lot (``pnr_zone_id``,
 from the park_and_ride_lot_choice step) is the zone of the lot skims
 (``LOT_WRAPPERS``); with ``ITERATE_WITH_TOUR_MODE_CHOICE``, tours at lots
 over capacity choose a lot and a mode again (``_with_capacity``). Steps
@@ -1141,7 +1141,7 @@ def convert(configs_dirs: Sequence[str | Path], contexts: list[dict], out_dir: s
         data["constants"] = settings["CONSTANTS"]
     data["options"] = {"drop_zero_terms": True, "random_draws": "chooser_stream"}
     yaml_path = out_dir / Path(settings_file).name
-    write_yaml(yaml_path, data, "# asim_core model file (formulas in asim_core's language; see docs/model_files.md)\n"
+    write_yaml(yaml_path, data, "# asim_core model file (formulas in asim_core's language; see docs/options.md)\n"
                                 "# parameters: 1.x tested which columns the choosers have; each step using\n"
                                 "# this model now says so (these values are for this model's own step).")
     return [p for p in [yaml_path] + list(paths.values()) if p.exists()]

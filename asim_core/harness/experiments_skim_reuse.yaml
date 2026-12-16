@@ -1,4 +1,4 @@
-# Each distinct skim looked up once per batch and shared by the formulas (docs/skim_experiments.md).
+# Each distinct skim looked up once per batch and shared by the formulas (docs/options.md).
 step: tour_mode_choice_simulate
 repeat: 3
 experiments:

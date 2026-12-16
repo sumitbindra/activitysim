@@ -1,9 +1,9 @@
 # A region's own steps: run them as they are, port them for speed
 
 Most of a travel model is ActivitySim's core steps: location and destination
-choice, scheduling, mode choice, the trip models. asim_core has those
-(46 of 1.x's 50; the other four are SANDAG's cross-border and visitor models'
-and 1.x's input checker), validated against 1.x on MTC, MWCOG, ARC and
+choice, scheduling, mode choice, the trip models. asim_core has those (50 of
+1.x's 54 steps; the other four are used by visitor and cross-border models
+and by estimation), checked against 1.x on MTC, MWCOG, ARC, SEMCOG and
 SANDAG. What a region adds is usually smaller: its own steps in its
 `extensions` folder (in ActivitySim's own examples, SEMCOG's university
 parking, for instance), and settings or formulas the core steps read. Some regions also run their own build of 1.x.
@@ -133,8 +133,8 @@ Written this way, the step gets what asim_core's own steps get:
 - **profiling**: its time and memory are reported like every other step's.
 
 For a choice model, asim_core's builders and spec readers do most of the
-work (`simple_choice_component`, `asim_core.spec`; see "Adding a component"
-in the README), and asim_core's own steps can do it outright: SANDAG's
+work (`simple_choice_component` and `asim_core.spec`, as
+`src/asim_core/components/auto_ownership.py` uses them), and asim_core's own steps can do it outright: SANDAG's
 external destination steps are asim_core's tour destination choice with
 SANDAG's settings files. `ExtensionModel` gives the configs and data folders,
 `settings(file)` and `find(file)`.
@@ -179,7 +179,8 @@ handed over and back, 1.x's own skims) is gone either way.
 **Worked examples:** [`example_extensions/`](../example_extensions) has the
 example models' own steps written this way: SEMCOG's four (university zones
 and parking, parking trips) and SANDAG's nine (AV and transponder ownership,
-operating costs, external travel).
+operating costs, external travel). Section 4 walks through one of them,
+from the 1.x code to asim_core's, change by change.
 
 **Which runs where:** a step in `asim_core_steps` runs instead of the
 bridge; one named like an asim_core step replaces asim_core's (the region's
@@ -220,3 +221,266 @@ this for the examples).
 
 Until a step is rewritten, the model still runs: the bridge is the fallback,
 never a blocker.
+
+## 4. Converting a step, start to finish: SEMCOG's university parking
+
+This section converts one real step: SEMCOG's
+`parking_location_choice_at_university`, from ActivitySim's own example
+(`activitysim/examples/production_semcog/extensions/parking_location_choice_at_university.py`,
+192 lines). The result is in
+[`example_extensions/production_semcog/asim_core_steps/parking_location_choice_at_university.py`](../example_extensions/production_semcog/asim_core_steps/parking_location_choice_at_university.py)
+(94 lines). A region converts its own steps the same way.
+
+**What the step does.** Tours by car with a trip to a university's zones get
+a parking zone (`tours.univ_parking_zone_id`), drawn in proportion to the
+university's parking spaces; for the tour purposes in
+`TOUR_PURPOSES_TO_NEAREST_LOT`, the lot nearest the destination instead. Their
+trips on campus are marked `parked_at_university`.
+
+**The approach.** Keep the model's logic, the pandas code that decides who
+parks where, as it is. Change only how the step gets its settings, tables,
+skims and random numbers, and how it hands its results back. Convert one step
+at a time: the steps not yet converted keep running through the bridge.
+
+### Step 1: the folder
+
+The 1.x files stay as they are, so `activitysim run` works as before. The
+converted step goes in a new `asim_core_steps` folder next to them:
+
+```
+extensions/
+    __init__.py                                 1.x's steps, unchanged
+    parking_location_choice_at_university.py    unchanged
+    stop_frequency_university_parking.py        unchanged
+    university_location_zone_override.py        unchanged
+    asim_core_steps/
+        __init__.py                             from . import parking_location_choice_at_university
+        _common.py                              small helpers (copied from the example)
+        parking_location_choice_at_university.py
+```
+
+### Step 2: register the step under the same name
+
+1.x passes the tables to the step as arguments, and the step does its work
+when called:
+
+```python
+@workflow.step
+def parking_location_choice_at_university(
+    state: workflow.State, trips: pd.DataFrame, tours: pd.DataFrame,
+    land_use: pd.DataFrame, network_los: los.Network_LOS,
+):
+    ...
+```
+
+For asim_core, the function takes the model's folders and returns a
+`Component`. Its body runs when the model is put together, before any step
+runs. The work moves into an inner `run(ctx)`, which runs when the model
+reaches the step:
+
+```python
+from asim_core.component import SKIMS, Component
+from asim_core.extension import ExtensionModel, step
+from asim_core.store import Table
+
+
+@step("parking_location_choice_at_university")
+def parking_location_choice_at_university(model: ExtensionModel) -> Component:
+    ...                      # settings, read before the run (step 3)
+
+    def run(ctx):            # the step's work (steps 4 to 7)
+        ...
+
+    return Component(...)    # what it reads and writes (step 8)
+```
+
+The name must be 1.x's step name: asim_core then runs this step in place of
+the 1.x version, and gives it the random numbers 1.x uses for that step.
+
+### Step 3: settings
+
+1.x:
+
+```python
+model_settings = state.filesystem.read_model_settings("parking_location_choice_at_university.yaml")
+univ_codes_col = model_settings["LANDUSE_UNIV_CODE_COL_NAME"]
+```
+
+asim_core:
+
+```python
+s = model.settings("parking_location_choice_at_university.yaml")
+univ_codes_col = s["LANDUSE_UNIV_CODE_COL_NAME"]
+```
+
+The same file, found in the configs folders in the same order. Because it is
+read before the run, a missing file or setting stops the run at the start,
+not halfway through.
+
+### Step 4: tables
+
+1.x gets `trips`, `tours` and `land_use` as arguments. asim_core reads them in
+`run`:
+
+```python
+def run(ctx):
+    trips = ctx.table_frame("trips")
+    tours = ctx.table_frame("tours")
+    land_use = ctx.table_frame("land_use")
+```
+
+These are the same pandas DataFrames 1.x passes, with the same index
+(`trip_id`, `tour_id`, `zone_id`) and columns. From here on, the model's
+pandas code is copied unchanged, for example:
+
+```python
+trips["parked_at_university"] = False
+tours["univ_parking_zone_id"] = pd.NA
+all_univ_zones = land_use[land_use[univ_codes_col].isin(univ_codes)].index
+all_parking_zones = land_use[land_use[parking_spaces_col] > 0].index
+trip_choosers = trips[trips["destination"].isin(all_univ_zones)]
+```
+
+### Step 5: skims
+
+1.x looks up distances one university zone at a time:
+
+```python
+skim_dict = network_los.get_default_skim_dict()
+for univ_zone in univ_zones.to_numpy():
+    ...
+    parking_zone_idx = np.argmin(skim_dict.lookup(univ_zone, parking_zones.to_numpy(), "DIST"))
+```
+
+asim_core reads the run's skims with `ctx.skim`, for every pair at once.
+`ctx.skim_positions` turns zone IDs into positions in the skims:
+
+```python
+univ, lots = univ_zones.to_numpy(), parking_zones.to_numpy()
+o = np.repeat(ctx.skim_positions(univ), len(lots))
+d = np.tile(ctx.skim_positions(lots), len(univ))
+dist = np.asarray(ctx.skim("DIST", o, d)).reshape(len(univ), len(lots))
+nearest = lots[np.argmin(dist, axis=1)]
+closest = np.where(np.isin(univ, lots), univ, nearest)
+```
+
+`np.argmin` picks the first of equally near lots, as 1.x's code does, so
+ties go the same way. The skims are the run's own, one copy shared by every
+process, so the step loads none of its own.
+
+### Step 6: random numbers
+
+1.x draws each tour's choice with `logit.make_choices`, which takes the
+random stream from the rows' index (`tour_id`: the tours' stream):
+
+```python
+choices, rands = logit.make_choices(state, probs)
+```
+
+asim_core names the table whose stream to use. `_common.py` in the example
+has a short helper that does what `make_choices` does:
+
+```python
+def make_choices(ctx, channel, probs):
+    rands = ctx.random.uniform(channel, probs.index.to_numpy()).ravel()
+    return pd.Series(choose(probs.to_numpy(dtype=np.float64), rands), index=probs.index)
+
+choices = make_choices(ctx, "tours", probs)
+```
+
+`ctx.random` gives each tour the number 1.x draws for that tour in this step,
+so each tour gets the parking zone it gets in 1.x.
+
+### Step 7: results
+
+1.x writes the tables back:
+
+```python
+state.add_table("trips", trips)
+state.add_table("tours", tours)
+```
+
+asim_core's `run` returns them:
+
+```python
+return {"trips": Table.from_pandas("trips", trips), "tours": Table.from_pandas("tours", tours)}
+```
+
+A step that only adds columns can return just those (as section 3's example
+does). The summary print and trace lines at the end of the 1.x step are left
+out: they don't change results, and asim_core's log reports each step.
+
+### Step 8: declare what the step reads and writes
+
+This part has no 1.x counterpart. It lets asim_core check, when the run
+starts, that the land use columns and the `DIST` skim are there (`ctx.skim`
+reads only the skims declared here):
+
+```python
+def needs(available):
+    return {"trips": sorted(available["trips"]), "tours": sorted(available["tours"]),
+            "land_use": sorted({univ_codes_col, parking_spaces_col, parking_univ_code_col}),
+            SKIMS: ["DIST"]}
+
+return Component(name="parking_location_choice_at_university", run=run,
+                 resolve_needs=needs,
+                 resolve_provides=adding({"trips": ["parked_at_university"],
+                                          "tours": ["univ_parking_zone_id"]}),
+                 replaces=("trips", "tours"))
+```
+
+- `resolve_needs` and `resolve_provides` are functions, not lists, because
+  the step reads whole `trips` and `tours` tables, whose columns depend on
+  the steps before it; `adding` (in `_common.py`) says it keeps those columns
+  and adds two.
+- `replaces` says the step returns those tables whole.
+
+### Step 9: check where it runs
+
+```bash
+asim_core check -c configs -d data -e extensions
+```
+
+The converted step now runs in asim_core, and the two not yet converted still
+run through the bridge:
+
+```
+university_location_zone_override      1.x (bridge)  not in asim_core
+...
+parking_location_choice_at_university  asim_core     the region's own, from .../extensions/asim_core_steps
+...
+stop_frequency_university_parking      1.x (bridge)  not in asim_core
+
+42 steps: 39 in asim_core (1 the region's own, from its extensions), 3 with 1.x's code
+```
+
+### Step 10: verify it gives 1.x's results
+
+```bash
+asim_core verify -c configs -d data -e extensions --households_sample_size 2000
+```
+
+`verify` runs the model twice: once with the converted step
+(`output/verify/asim_core_steps`), once with the same step run by its 1.x
+code through the bridge (`output/verify/with_1x_code`). It then compares
+every output file. On SEMCOG's example (2,000 households: 853 tours given a
+university parking zone, 1,942 trips parked) it takes about a minute:
+
+```
+Steps checked (asim_core_steps against 1.x's code): parking_location_choice_at_university
+
+final_tours.csv                    exact      byte for byte (713,263 bytes)
+final_trips.csv                    exact      byte for byte (1,924,527 bytes)
+...
+trips_am.omx                       exact      24 matrices, every cell (total 22,686.89), mapping ['TAZ']
+...
+16 of 16 files the same: the steps give 1.x's results
+```
+
+If a file differs, `verify` names the table and the columns that differ. The
+usual causes are a different random stream (step 6: the table named in
+`make_choices`), a different tie rule, or a column type (an integer column
+written as floats, for one).
+
+Then do the same with the next step. SEMCOG's other three are in the same
+folder of `example_extensions`, and SANDAG's nine in `sandag_abm3`.

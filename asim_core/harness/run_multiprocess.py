@@ -29,6 +29,7 @@ if __name__ == "__main__":  # threads for the numeric libraries, before NumPy lo
 
 import argparse
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -38,6 +39,7 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / "asim_core" / "src"))
 sys.path.insert(0, str(HERE))
 
+import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from asim_core.asim1 import Asim1State  # noqa: E402
@@ -49,7 +51,64 @@ from asim_core.spec.legacy import load_top_settings  # noqa: E402
 from asim_core.store import Store  # noqa: E402
 from compare_outputs import compare_output_files  # noqa: E402
 from asim_core.model import build_steps  # noqa: E402
-from run_milestone1 import NOT_BUILT, asim1_sample_size, example_extensions, md_table, skim_store  # noqa: E402
+from asim_core.skims import SkimStore, prepare_skims_from_settings  # noqa: E402
+
+NOT_BUILT: dict[str, str] = {}  # step -> why it could not be built for this example
+# the example's data folders (--data), inside the example folder
+DATA_DIRS = ["data"]
+# the example models' own steps written for asim_core (asim_core/example_extensions), by the example's folder name
+EXAMPLE_EXTENSIONS = {"sandag-abm3-example": "sandag_abm3", "production_semcog": "production_semcog"}
+
+
+def asim1_sample_size(asim1_run) -> int | None:
+    """
+    The households_sample_size a 1.x run was started with (None: settings.yaml's),
+    from run_asim1.py's run_info.json, or else 1.x's own log (a run stopped early
+    has no run_info.json).
+    """
+    if not asim1_run:
+        return None
+    p = Path(asim1_run) / "run_info.json"
+    if p.exists():
+        return json.loads(p.read_text(encoding="utf-8")).get("households_sample_size")
+    log = Path(asim1_run) / "activitysim.log"
+    found = re.search(r"SETTING households_sample_size: (\d+)", log.read_text(encoding="utf-8", errors="replace")) if log.exists() else None
+    return int(found.group(1)) if found else None
+
+
+def example_extensions(configs) -> list[Path]:
+    """The folder with the example's own steps written for asim_core (its asim_core_steps), if it has one:
+    passed to build_steps as the example's extensions."""
+    for c in configs:
+        for part in Path(c).resolve().parts:
+            if part in EXAMPLE_EXTENSIONS:
+                return [REPO / "asim_core" / "example_extensions" / EXAMPLE_EXTENSIONS[part]]
+    return []
+
+
+def skim_store(example: Path, configs, read_skim_cache: bool | None = None) -> SkimStore:
+    """
+    The example's skims, prepared as 1.x would from its network_los.yaml:
+    imported from OMX on every run unless read_skim_cache is on, in which case
+    an unchanged cache is reused. The cache lives in asim_core/work/<example>/cache.
+    """
+    return prepare_skims_from_settings(
+        configs, [example / d for d in DATA_DIRS], REPO / "asim_core" / "work" / example.name,
+        read_skim_cache=read_skim_cache,
+    )
+
+
+def md_table(df: pd.DataFrame, floatfmt: str = "{:.3f}") -> str:
+    def fmt(v):
+        if isinstance(v, float):
+            return "" if np.isnan(v) else floatfmt.format(v)
+        return str(v)
+
+    cols = list(df.columns)
+    lines = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
+    for _, r in df.iterrows():
+        lines.append("| " + " | ".join(fmt(r[c]) for c in cols) + " |")
+    return "\n".join(lines)
 
 KEYS = {"households": "household_id", "persons": "person_id", "tours": "tour_id", "trips": "trip_id",
         "joint_tour_participants": "participant_id", "land_use": "zone_id", "accessibility": "zone_id"}
@@ -79,9 +138,7 @@ def main(argv=None) -> int:
                    help="threads for each worker's numeric libraries (default: as the main process, as 1.x); "
                         "can change results' last digits")
     args = p.parse_args(argv)
-    import run_milestone1
-
-    run_milestone1.DATA_DIRS[:] = args.data
+    DATA_DIRS[:] = args.data
     example = Path(args.example_dir).resolve()
     configs = [example / c for c in args.configs]
     data_dirs = [example / d for d in args.data]

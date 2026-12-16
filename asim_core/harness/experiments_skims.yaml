@@ -1,4 +1,4 @@
-# Skim lookups and access on full MTC zones (docs/skim_experiments.md).
+# Skim lookups and access on full MTC zones (docs/options.md).
 # Run per step with --step, --page-cache cold warm.
 step: tour_mode_choice_simulate
 repeat: 3

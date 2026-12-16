@@ -18,13 +18,13 @@ Alternatives, all giving exactly the same values:
 * ``whole``: read a skim whole from the file (one plain read) when a lookup
   first asks for it, and keep the most recently used ones up to a memory
   budget (1 GB). Meant for skim files several times bigger than memory
-  (SANDAG at full scale, ``probes/sandag_full``), where a memory map reads
+  (SANDAG at full scale), where a memory map reads
   scattered pages from disk.
 * ``flipped``: read from flipped files (``skim_flipped.py``), where each zone
   pair's skims of a time period sit side by side. When a batch asks for a
   skim of a period the step reads many skims of, all of that period's
   skims are read for those pairs at once, and the batch's later skims come
-  from what was read (``probes/skim_layout``). Periods the step reads few
+  from what was read. Periods the step reads few
   skims of, and batches too big to hold, are looked up as with
   ``memory_map``.
 * ``flipped_prefetch``: ``flipped``, and before a batch's rows are read,

@@ -51,7 +51,8 @@ def test_settings_files_read_as_utf8_or_the_system_encoding(tmp_path, monkeypatc
     falls back to the system's encoding, as 1.x opens settings files (here Windows' usual cp1252)."""
     import locale
 
-    from asim_core.spec.legacy import read_text, read_yaml
+    from asim_core.files import read_text
+    from asim_core.spec.legacy import read_yaml
 
     (tmp_path / "utf8.yaml").write_bytes("label: Zürich – downtown  # a comment with → and µ\n".encode("utf-8"))
     assert read_yaml(tmp_path / "utf8.yaml") == {"label": "Zürich – downtown"}

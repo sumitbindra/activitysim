@@ -1,4 +1,4 @@
-# asim_core model file (formulas in asim_core's language; see docs/model_files.md)
+# asim_core model file (formulas in asim_core's language; see docs/options.md)
 # values: one row per origin-destination pair; dest_zone is the destination's land use
 
 kind: accessibility

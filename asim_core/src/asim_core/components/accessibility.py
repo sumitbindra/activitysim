@@ -243,6 +243,6 @@ def convert(configs_dirs: Sequence[str | Path], columns, out_dir: str | Path,
         data["constants"] = settings["CONSTANTS"]
     data["options"] = {"origins_per_batch": None}
     yaml_path = out_dir / Path(settings_file).name
-    write_yaml(yaml_path, data, "# asim_core model file (formulas in asim_core's language; see docs/model_files.md)\n"
+    write_yaml(yaml_path, data, "# asim_core model file (formulas in asim_core's language; see docs/options.md)\n"
                                 "# values: one row per origin-destination pair; dest_zone is the destination's land use")
     return [yaml_path, values_path]

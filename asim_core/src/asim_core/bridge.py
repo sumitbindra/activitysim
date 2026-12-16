@@ -20,7 +20,7 @@ Every other step stays asim_core's. The bridged steps' results are 1.x's own
 (the same code on the same tables), at 1.x's speed and memory: porting a step
 to asim_core later only makes it faster.
 
-1.x must be installed in the same environment (``pip install activitysim``,
+1.x must be installed in the same environment (``uv pip install activitysim``,
 or the region's own build). 1.x runs with sharrow off (asim_core reproduces
 1.x's results without sharrow) and in one process per asim_core process: a
 bridged step in worker processes runs on that process's share of the
@@ -105,7 +105,7 @@ class Asim1Bridge:
             raise BridgeError(
                 "this model has steps asim_core runs with ActivitySim 1.x's own code (the bridge), "
                 "but ActivitySim 1.x isn't installed in this environment: install it "
-                "(pip install activitysim, or the region's own build)"
+                "(uv pip install activitysim, or the region's own build)"
             ) from err
         import activitysim.abm  # noqa: F401  (registers 1.x's steps)
 

@@ -2,7 +2,7 @@
 Shadow pricing (components/shadow_pricing.py): the settings, the arithmetic
 of each method on small tables, and school and workplace location with each
 method against saved ActivitySim 1.x runs of the MTC example (skipped unless
-they exist; docs/location_choice.md has the commands).
+they exist; tests/README.md has the commands).
 """
 
 import re

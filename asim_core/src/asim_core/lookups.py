@@ -22,7 +22,7 @@ def skim_lookup(matrix: np.ndarray, orig: np.ndarray, dest: np.ndarray, pairs=No
     ``pairs`` (a ``skims.ZonePairs`` for the same positions), when given, holds
     the flat positions, so a step looking up many skims for the same zone pairs
     works them out once. Faster than two-dimensional indexing on random zone
-    pairs (30 to 40% on its own; docs/skim_experiments.md), with the same values.
+    pairs (30 to 40% on its own), with the same values.
     """
     if pairs is not None:
         flat = pairs.flat

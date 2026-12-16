@@ -1,4 +1,4 @@
-# asim_core model file (formulas in asim_core's language; see docs/model_files.md)
+# asim_core model file (formulas in asim_core's language; see docs/options.md)
 # parameters: 1.x tested which columns the choosers have; each step using
 # this model now says so (these values are for this model's own step).
 

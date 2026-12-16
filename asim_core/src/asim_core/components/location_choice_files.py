@@ -303,7 +303,7 @@ def convert(configs_dirs: Sequence[str | Path], available: Mapping[str, set[str]
                        "sample_method": "inverse_cdf", "sample_size_cap": "zones_with_size",
                        "sample_order": "by_zone", "sample_probabilities": "float32"}
     yaml_path = out_dir / Path(settings_file).name
-    write_yaml(yaml_path, data, "# asim_core model file (formulas in asim_core's language; see docs/model_files.md)\n"
+    write_yaml(yaml_path, data, "# asim_core model file (formulas in asim_core's language; see docs/options.md)\n"
                                 "# alt.<column>: the candidate zone; size_term, prob, pick_count, mode_choice_logsum\n"
                                 "# and the shadow price adjustments: worked out by the step")
     return [yaml_path] + written

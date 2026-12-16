@@ -1,4 +1,4 @@
-# Sampling by binary search, and formulas + utilities compiled with JAX (docs/jax_experiment.md).
+# Sampling by binary search, and formulas + utilities compiled with JAX (docs/options.md).
 # The defaults stay the reference; these are alternatives to measure. Run per step with --step.
 step: workplace_location
 repeat: 3
