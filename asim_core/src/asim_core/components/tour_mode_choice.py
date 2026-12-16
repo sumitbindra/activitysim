@@ -462,11 +462,14 @@ def escortee_tour_modes(modes, tour_ids, school_tour_ids, chauf_tour_id) -> np.n
 
 def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file: str = "tour_mode_choice.yaml",
                                step: str = STEP, category: str | None = None, orig: str = ORIG,
-                               purpose: str | None = None) -> Component:
+                               purpose: str | None = None, with_annotations: bool = True) -> Component:
     """
     ``category``: only the tours of this category choose (others keep their
     mode); None: every tour. ``purpose``: every chooser's segment (none: each
     tour's purpose, as 1.x's tour_mode_choice_simulate works it out).
+    ``with_annotations``: False for a component used only through its
+    ``choose_again`` (a region's step), which needs the model, not 1.x's
+    annotations of the whole table after it.
     """
     model = TourModeChoiceModel(configs_dirs, settings_file)
     alternatives = model.alternatives
@@ -475,7 +478,7 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
 
     # 1.x's annotate_tours (etc.): the whole table, after the choices
     annotations = annotate.legacy_annotations(configs_dirs, read_settings(configs_dirs, settings_file),
-                                              load_top_settings(configs_dirs), step)
+                                              load_top_settings(configs_dirs), step) if with_annotations else []
     made_columns = [model.choice_column] + ([model.logsum_column] if model.logsum_column else [])
     # 1.x: with school escorting, escorted children's school tours take their chauffeur's tour mode
     force_escortee_mode = category is None and bool(
@@ -651,6 +654,54 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         annotate.run(ctx, resolved["annotations"], made)
         return made
 
+    def choose_again(ctx: StepContext, tour_ids, unavailable=()) -> tuple[np.ndarray, np.ndarray]:
+        """
+        The model again, for some tours only, with the modes in ``unavailable``
+        taken away (a utility of -999, as 1.x's specs make a mode unavailable):
+        for a region's step that sends tours back to choose, as park-and-ride
+        capacity does inside this step. The calling step declares this
+        component's needs among its own (``resolve_needs``), and the draws come
+        from the calling step's random streams. Returns the modes (None for a
+        tour with no usable mode left) and the logsums, in ``tour_ids``' order.
+        """
+        needs, bound = resolved["needs"], resolved["bound"]
+        all_ids = ctx.ids("tours")
+        rows = pd.Index(all_ids).get_indexer(np.asarray(tour_ids))
+        if (rows < 0).any():
+            raise ValueError(f"{step}: choose_again for tours not in the tours table, e.g. "
+                             f"{np.asarray(tour_ids)[rows < 0][:5].tolist()}")
+        if category is None:
+            view_needs = {t: c for t, c in needs.items() if t != SKIMS}
+            cols = {c: plain(v) for c, v in VIEW.gather(ctx, view_needs).items()}
+            cols.update(model.chooser_columns(cols))
+        else:
+            cols = {c: np.asarray(plain(v)) for c, v in VIEW.gather(ctx, resolved["view_needs"]).items()}
+            for k, c in model.time_columns.items():
+                cols[k] = periods.labels_for(cols[c])
+            cols["tour_purpose"] = np.full(len(all_ids), purpose, dtype=object)
+        cols = {k: np.asarray(v)[rows] for k, v in cols.items()}
+        ids = np.asarray(all_ids)[rows]
+        if resolved["lots"] == "choose":
+            cols[LOT] = model.choose_lots(ctx, bound, cols, ids, CHANNEL, trace_label="pnr_lot_choice")
+        names = np.asarray(alternatives, dtype=object)
+        gone = np.isin(names, list(unavailable))
+        modes = np.full(len(ids), None, dtype=object)
+        logsums = np.full(len(ids), np.nan)
+        purposes = cols["tour_purpose"]
+        for seg_purpose in sorted(set(purposes)):
+            r = np.flatnonzero(purposes == seg_purpose)
+            c = {k: v[r] for k, v in cols.items() if not (purpose is not None and k == "tour_purpose")}
+            utils, probs, bad, seg_logsums, _ = model.evaluate(ctx, bound, c, len(r), seg_purpose, ids[r])
+            if gone.any():
+                utils = np.array(utils, dtype=np.float64, copy=True)
+                utils[:, gone] = -999.0
+                probs, bad, seg_logsums = ctx.engine.nested_probabilities(
+                    utils, alternatives, model.segments[seg_purpose]["nests"])
+            chosen = np.where(bad, 0, ctx.engine.choose(probs, ctx.random.uniform(CHANNEL, ids[r])))
+            modes[r] = np.where(bad, None, names[chosen])
+            logsums[r] = np.where(bad, np.nan, seg_logsums)
+        return modes, logsums
+
     provides = {"tours": list(made_columns)}
 
     def resolve_provides(available: Mapping[str, set[str]]):
@@ -683,6 +734,7 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
             "trace_table": "tours",
             "resolved": resolved,
             "periods": periods,
+            "choose_again": choose_again,
         },
     )
 

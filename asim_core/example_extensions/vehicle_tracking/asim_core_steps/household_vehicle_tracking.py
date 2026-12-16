@@ -1,16 +1,17 @@
 """
-Household vehicle tracking: each household car followed through the day.
+Household vehicle tracking: each household car followed through the day, and
+tours that find no household car free choosing their mode again.
 
 In ActivitySim 1.x, ``vehicle_allocation`` picks a car for each tour on its own,
 by vehicle type, and nothing checks that the car is free: two members of a
 household can take its only car at the same time. This step follows each
 household car through the day and gives each tour that uses one a specific car
-that is free for the whole tour.
+that is free for the whole tour. A tour whose mode needs a household car (drive
+alone, drive to transit) and finds none free chooses its mode again without
+those modes.
 
-It runs once every tour has its mode (after ``atwork_subtour_mode_choice``,
-before ``stop_frequency``), so the trips that come after use the car the
-household actually has free (in MTC extended, its operating cost in trip mode
-choice).
+It runs right after ``tour_mode_choice_simulate``, so everything after it (at-work
+subtours, stops, trips) sees the tours' new modes and cars.
 
 The rules, applied household by household:
 
@@ -19,31 +20,42 @@ The rules, applied household by household:
 - Tours are taken in the order they leave; at the same period, mandatory tours
   first, then joint, then the rest, then by tour ID. The tour that leaves first
   keeps its car.
-- A tour gets a car of the type 1.x chose for it if one is free; otherwise
-  another household car that is free (``other_car``); otherwise none is free
-  and it uses a car from outside the household (1.x's own ``non_hh_veh``
-  alternative; ``no_car``).
+- A tour gets a car of the type 1.x chose for it if one is free (``kept``);
+  otherwise another household car that is free (``other_car``); otherwise none
+  is free (``no_car``).
 - Shared-ride tours of the same household that leave in the same period may be
   one car trip (one person drives the other): with
   ``SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR``, a shared-ride tour can take the
   car another such tour took in that period (``carpool``), which then stays away
   until the later of the two comes back.
-- At-work subtours use the car their parent tour has (``parent_car``): a
-  household car, or a car from outside the household if the parent tour found
-  none (as 1.x's own rule gives a subtour its parent tour's vehicle).
+- A tour with no car free whose mode is in ``MODES_NEEDING_A_HOUSEHOLD_CAR``
+  chooses its mode again with tour mode choice's own model, those modes taken
+  away (``chose_again``; ``CHOOSE_MODE_AGAIN``). Other tours with no car free
+  (shared rides) keep their mode, with a car from outside the household (1.x's
+  own ``non_hh_veh`` alternative). A school-escorted child's tour takes its
+  chauffeur's new mode, as tour mode choice makes it (``with_chauffeur``).
+- At-work subtours (if the step runs after they are made) use the car their
+  parent tour has (``parent_car``).
 
 Columns written:
 
 - ``tours.vehicle_id``: the household car the tour uses (-1: none);
-- ``tours.vehicle_tracking``: ``kept``, ``carpool``, ``other_car``, ``no_car``
-  or ``parent_car`` for tours with a car, empty for the others;
-- ``tours.selected_vehicle``: the type of that car, or ``non_hh_veh``;
-- ``tours.selected_vehicle_allocated``: 1.x's choice, before tracking;
+- ``tours.vehicle_tracking``: what happened to the tour, as above (empty for
+  tours that use no household car);
+- ``tours.selected_vehicle``: the type of that car, ``non_hh_veh``, or none;
+- ``tours.selected_vehicle_allocated``: 1.x's allocation, before tracking;
+- ``tours.vehicle_occup_*`` (1.x's vehicle allocation, a car for each
+  occupancy): the tour's car, for the tours tracked here, so that 1.x's
+  annotations after this step (at-work subtour mode choice sets
+  ``selected_vehicle`` again for the whole tours table) keep it;
+- ``tours.tour_mode`` and its logsum: new for the tours that chose again;
+  ``tours.tour_mode_before_tracking``: tour mode choice's choice;
 - ``vehicles.vehicle_uses``: how many times the car leaves home.
 
-No random numbers are drawn: the rules decide. A household is never split
-between worker processes, so the step gives the same results in one process
-or several.
+The tracking draws no random numbers; the tours that choose again draw theirs
+from this step's own streams, as a 1.x step would. A household is never split
+between worker processes, so the step gives the same results in one process or
+several.
 """
 
 from __future__ import annotations
@@ -54,6 +66,7 @@ import numpy as np
 import pandas as pd
 
 from asim_core.component import Component
+from asim_core.components.tour_mode_choice import escortee_tour_modes, tour_mode_choice_component
 from asim_core.extension import ExtensionModel, step
 
 logger = logging.getLogger(__name__)
@@ -61,20 +74,22 @@ logger = logging.getLogger(__name__)
 STEP = "household_vehicle_tracking"
 SETTINGS_FILE = "household_vehicle_tracking.yaml"
 
-TOUR_COLUMNS = ["household_id", "tour_category", "start", "end", "tour_mode", "selected_vehicle", "parent_tour_id"]
+TOUR_COLUMNS = ["household_id", "tour_category", "start", "end", "tour_mode", "selected_vehicle"]
 VEHICLE_COLUMNS = ["household_id", "vehicle_type", "vehicle_num"]
 CATEGORY_ORDER = {"mandatory": 0, "joint": 1}  # the rest after these
 
 KEPT, CARPOOL, OTHER_CAR, NO_CAR, PARENT_CAR = "kept", "carpool", "other_car", "no_car", "parent_car"
-STATUSES = ["", KEPT, CARPOOL, OTHER_CAR, NO_CAR, PARENT_CAR]
+CHOSE_AGAIN, WITH_CHAUFFEUR = "chose_again", "with_chauffeur"
+STATUSES = ["", KEPT, CARPOOL, OTHER_CAR, NO_CAR, CHOSE_AGAIN, WITH_CHAUFFEUR, PARENT_CAR]
 
 
 def track_vehicles(tours: pd.DataFrame, vehicles: pd.DataFrame, *, shared_ride_modes, non_household: str,
                    carpool_together: bool = True) -> pd.DataFrame:
     """
-    The rules above, on whole tables: ``tours`` indexed by tour ID with TOUR_COLUMNS,
-    ``vehicles`` indexed by vehicle ID with VEHICLE_COLUMNS. Returns, in the tours' order,
-    ``vehicle_id``, ``vehicle_tracking`` and ``selected_vehicle`` (as plain values).
+    The tracking rules, on whole tables: ``tours`` indexed by tour ID with TOUR_COLUMNS
+    (and ``parent_tour_id`` if there are at-work subtours), ``vehicles`` indexed by vehicle
+    ID with VEHICLE_COLUMNS. Returns, in the tours' order, ``vehicle_id``,
+    ``vehicle_tracking`` and ``selected_vehicle`` (as plain values).
     """
     selected = tours["selected_vehicle"].astype(object)
     uses_car = selected.notna() & (selected != non_household)
@@ -153,42 +168,131 @@ def track_vehicles(tours: pd.DataFrame, vehicles: pd.DataFrame, *, shared_ride_m
     return result
 
 
+def vehicle_for_mode(modes, *, car_modes, shared_ride_modes, non_household: str) -> np.ndarray:
+    """The vehicle of a tour with no household car, by its mode: a car from outside the household
+    for the modes that use a car, none for the others."""
+    modes = np.asarray(modes, dtype=object)
+    uses_a_car = np.isin(modes, list(car_modes) + list(shared_ride_modes))
+    return np.where(uses_a_car, non_household, None).astype(object)
+
+
+OCCUPANCY_PREFIX = "vehicle_occup_"
+
+
+def _occupancy_columns(available) -> list[str]:
+    """1.x's vehicle allocation columns (vehicle_occup_1, ...) the tours have."""
+    return sorted(c for c in available.get("tours", ()) if c.startswith(OCCUPANCY_PREFIX))
+
+
+def _categorical(values, current) -> pd.Categorical:
+    """``values`` with ``current``'s categories (and any new ones)."""
+    cats = list(current.cat.categories) if isinstance(current.dtype, pd.CategoricalDtype) else []
+    cats += sorted({v for v in values if v is not None and not (isinstance(v, float) and np.isnan(v))} - set(cats))
+    return pd.Categorical(values, categories=cats)
+
+
 @step(STEP)
 def household_vehicle_tracking(model: ExtensionModel) -> Component:
     s = model.settings(SETTINGS_FILE)
     shared_ride_modes = list(s.get("SHARED_RIDE_MODES") or [])
     carpool_together = bool(s.get("SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR", True))
     non_household = s.get("NON_HOUSEHOLD_VEHICLE", "non_hh_veh")
+    car_modes = list(s.get("MODES_NEEDING_A_HOUSEHOLD_CAR") or [])
+    # tour mode choice's own model, for the tours that choose again
+    mode_choice = (tour_mode_choice_component(model.configs, with_annotations=False)
+                   if s.get("CHOOSE_MODE_AGAIN", True) else None)
+    logsum_column = mode_choice.info["model"].logsum_column if mode_choice is not None else None
+    # the columns tour mode choice itself makes (its choice, logsum and annotations): hidden from the
+    # model when it chooses again, so it sees the tours as it did the first time
+    made_by_mode_choice = set(tour_mode_choice_component(model.configs).provides.get("tours", ())) \
+        if mode_choice is not None else set()
+
+    def resolve_needs(available):
+        tour_cols = set(TOUR_COLUMNS) | ({"parent_tour_id"} & set(available.get("tours", ()))) \
+            | set(_occupancy_columns(available))
+        needs = {"tours": tour_cols, "vehicles": set(VEHICLE_COLUMNS)}
+        if mode_choice is not None:
+            as_first_time = dict(available)
+            as_first_time["tours"] = set(available.get("tours", ())) - made_by_mode_choice
+            for t, cols in mode_choice.resolve_needs(as_first_time).items():
+                needs.setdefault(t, set()).update(cols)
+            if logsum_column in available.get("tours", ()):
+                needs["tours"].add(logsum_column)
+        return {t: sorted(c) for t, c in needs.items()}
 
     def run(ctx):
         tours = ctx.table_frame("tours")
-        vehicles = ctx.table_frame("vehicles")
+        vehicles = ctx.table_frame("vehicles", VEHICLE_COLUMNS)
         result = track_vehicles(tours, vehicles, shared_ride_modes=shared_ride_modes,
                                 non_household=non_household, carpool_together=carpool_together)
-        before = tours["selected_vehicle"]
-        categories = list(before.cat.categories) if isinstance(before.dtype, pd.CategoricalDtype) \
-            else sorted(set(before.dropna().astype(str)) | {non_household})
-        if non_household not in categories:
-            categories.append(non_household)
-        counts = pd.Series(result["vehicle_tracking"]).value_counts()
+        status = result["vehicle_tracking"].to_numpy(dtype=object).copy()
+        vehicle = result["selected_vehicle"].to_numpy(dtype=object).copy()
+        modes_before = tours["tour_mode"].astype(object).to_numpy()
+        modes = modes_before.copy()
+        out = {}
+        if mode_choice is not None:
+            ids = tours.index.to_numpy()
+            atwork = tours["tour_category"].astype(object).eq("atwork").to_numpy()
+            again = np.flatnonzero((status == NO_CAR) & np.isin(modes_before, car_modes) & ~atwork)
+            if len(again):
+                new_modes, new_logsums = mode_choice.info["choose_again"](ctx, ids[again], unavailable=car_modes)
+                ok = np.array([m is not None for m in new_modes], dtype=bool)
+                if (~ok).any():
+                    logger.warning("%s: %d tours have no mode left without a household car; they keep theirs",
+                                   STEP, int((~ok).sum()))
+                modes[again[ok]] = new_modes[ok]
+                status[again[ok]] = CHOSE_AGAIN
+                if logsum_column in tours.columns:
+                    logsums = tours[logsum_column].to_numpy(dtype=np.float64).copy()
+                    logsums[again[ok]] = new_logsums[ok]
+                    out[logsum_column] = logsums
+            # a school-escorted child's tour takes its chauffeur's mode (as tour mode choice makes it)
+            if mode_choice.info["resolved"].get("escort"):
+                forced = np.asarray(escortee_tour_modes(
+                    modes, ids, ctx.column("escort_bundles", "school_tour_ids"),
+                    ctx.column("escort_bundles", "chauf_tour_id")), dtype=object)
+                follow = forced != modes
+                modes = forced
+                status[follow] = WITH_CHAUFFEUR
+            changed = modes != modes_before
+            vehicle[changed] = vehicle_for_mode(modes[changed], car_modes=car_modes,
+                                                shared_ride_modes=shared_ride_modes, non_household=non_household)
+            result.loc[changed, "vehicle_id"] = -1
+            out["tour_mode"] = _categorical(modes, tours["tour_mode"])
+            out["tour_mode_before_tracking"] = _categorical(modes_before, tours["tour_mode"])
+        counts = pd.Series(status).value_counts()
         logger.info("%s: %s", STEP, ", ".join(f"{k} {v}" for k, v in counts.items() if k))
         uses = result.attrs["vehicle_uses"]
+        before = tours["selected_vehicle"]
+        # 1.x's vehicle allocation columns: the tour's car at every occupancy, for the tours tracked here
+        # (1.x's annotations after this step, at at-work subtour mode choice, set selected_vehicle again
+        # from them, for the whole tours table)
+        tracked = status != ""
+        for col in [c for c in tours.columns if c.startswith(OCCUPANCY_PREFIX)]:
+            values = tours[col].astype(object).to_numpy().copy()
+            values[tracked] = np.where(pd.isna(vehicle[tracked]), non_household, vehicle[tracked])
+            out[col] = _categorical(list(values) + [non_household], tours[col])[:-1]
+        out.update({
+            "vehicle_id": result["vehicle_id"].to_numpy(dtype=np.int64),
+            "vehicle_tracking": pd.Categorical(status, categories=STATUSES),
+            "selected_vehicle": _categorical(list(vehicle) + [non_household], before)[:-1],
+            "selected_vehicle_allocated": _categorical(list(before.astype(object)) + [non_household], before)[:-1],
+        })
         return {
-            "tours": {
-                "vehicle_id": result["vehicle_id"].to_numpy(),
-                "vehicle_tracking": pd.Categorical(result["vehicle_tracking"], categories=STATUSES),
-                "selected_vehicle": pd.Categorical(result["selected_vehicle"], categories=categories),
-                "selected_vehicle_allocated": pd.Categorical(before.astype(object), categories=categories),
-            },
+            "tours": out,
             "vehicles": {
                 "vehicle_uses": np.array([uses.get(v, 0) for v in vehicles.index.to_numpy()], dtype=np.int64),
             },
         }
 
+    tour_out = ["vehicle_id", "vehicle_tracking", "selected_vehicle", "selected_vehicle_allocated"]
+    if mode_choice is not None:
+        tour_out += ["tour_mode", "tour_mode_before_tracking"] + ([logsum_column] if logsum_column else [])
+    def resolve_provides(available):
+        return {"tours": tour_out + _occupancy_columns(available), "vehicles": ["vehicle_uses"]}
+
     return Component(
-        name=STEP, run=run,
-        needs={"tours": TOUR_COLUMNS, "vehicles": VEHICLE_COLUMNS},
-        provides={"tours": ["vehicle_id", "vehicle_tracking", "selected_vehicle", "selected_vehicle_allocated"],
-                  "vehicles": ["vehicle_uses"]},
-        description="household cars followed through the day: one tour at a time per car",
+        name=STEP, run=run, resolve_needs=resolve_needs, resolve_provides=resolve_provides,
+        provides={"tours": tour_out, "vehicles": ["vehicle_uses"]},
+        description="household cars followed through the day; tours with no car free choose their mode again",
     )

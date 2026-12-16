@@ -6,10 +6,11 @@ each tour on its own, by vehicle type, and nothing checks that the car is at
 home: two members of a household can drive its only car at the same time.
 
 This folder adds a step, `household_vehicle_tracking`, that follows each
-household car through the day and gives each tour that uses one a specific
-car that is free for the whole tour. It is written for asim_core, as a region's
-own step (see [docs/region_steps.md](../../docs/region_steps.md)), and runs
-only in asim_core.
+household car through the day, gives each tour that uses one a specific car
+that is free for the whole tour, and sends a tour that needs a household car
+to drive but finds none free back to choose its mode again. It is written for
+asim_core, as a region's own step (see
+[docs/region_steps.md](../../docs/region_steps.md)), and runs only in asim_core.
 
 ## The problem, measured
 
@@ -22,7 +23,9 @@ After tracking: **none**.
 
 ## The rules
 
-Household by household:
+The step runs right after `tour_mode_choice_simulate`, so everything after it
+(at-work subtours, stops, trips) sees the tours' new modes and cars. Household
+by household:
 
 - A car is away from home from the period its tour leaves to the period it
   comes back. A tour can take a car that comes back in the period it leaves.
@@ -30,37 +33,48 @@ Household by household:
   first, then joint, then the rest. The tour that leaves first keeps its car.
 - A tour gets a car of the type 1.x chose for it if one is free (`kept`);
   otherwise another household car that is free (`other_car`); otherwise none is
-  free and it uses a car from outside the household, 1.x's own `non_hh_veh`
-  alternative (`no_car`).
+  free.
 - Shared-ride tours of the household that leave in the same period can be one
   car trip (`carpool`): the car stays away until the later one is back.
   `SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: False` turns this off.
-- At-work subtours use the car their parent tour has (`parent_car`).
+- **A tour that needs a household car to drive** (a mode in
+  `MODES_NEEDING_A_HOUSEHOLD_CAR`: drive alone, drive to transit) **and finds
+  none free chooses its mode again** with those modes taken away
+  (`chose_again`): tour mode choice's own model, settings and coefficients,
+  with this step's random numbers, as a 1.x step would draw them.
+  `CHOOSE_MODE_AGAIN: False` turns this off.
+- A shared-ride tour that finds no household car free keeps its mode, riding
+  in a car from outside the household (1.x's own `non_hh_veh` alternative;
+  `no_car`).
+- A school-escorted child's tour takes its chauffeur's mode, as tour mode
+  choice makes it (`with_chauffeur`).
 
-No random numbers are drawn, and a household is never split between worker
-processes, so the results are the same in one process or several.
+A household is never split between worker processes, so the results are the
+same in one process or several.
 
 ## What it writes
 
 | Column | |
 |---|---|
 | `tours.vehicle_id` | the household car the tour uses (-1: none) |
-| `tours.vehicle_tracking` | `kept`, `carpool`, `other_car`, `no_car` or `parent_car` (empty for tours without a household car) |
-| `tours.selected_vehicle` | that car's type, or `non_hh_veh`; the trips that follow use it (in MTC extended, its operating cost in trip mode choice) |
-| `tours.selected_vehicle_allocated` | 1.x's choice, before tracking |
+| `tours.vehicle_tracking` | `kept`, `carpool`, `other_car`, `no_car`, `chose_again` or `with_chauffeur` (empty for tours without a household car) |
+| `tours.selected_vehicle` | that car's type, `non_hh_veh`, or none; the trips use it (in MTC extended, its operating cost in trip mode choice) |
+| `tours.selected_vehicle_allocated` | 1.x's allocation, before tracking |
+| `tours.tour_mode`, `tours.mode_choice_logsum` | new for the tours that chose again |
+| `tours.tour_mode_before_tracking` | tour mode choice's choice |
+| `tours.vehicle_occup_*` | 1.x's vehicle allocation: set to the tour's car, for the tours tracked here (1.x's annotations at at-work subtour mode choice set `selected_vehicle` again for the whole tours table, from these) |
 | `vehicles.vehicle_uses` | how many times the car leaves home |
 
 ## Using it
 
 1. Copy `asim_core_steps/` into the model's `extensions` folder, and
    `configs/household_vehicle_tracking.yaml` into a configs folder.
-2. Add the step to `models` after the tours have their modes and before the
-   trips are made:
+2. Add the step to `models` right after tour mode choice:
 
    ```yaml
-     - atwork_subtour_mode_choice
+     - tour_mode_choice_simulate
      - household_vehicle_tracking
-     - stop_frequency
+     - atwork_subtour_frequency
    ```
 
 3. Run with asim_core as usual:
@@ -73,6 +87,15 @@ processes, so the results are the same in one process or several.
 table and `tours.selected_vehicle` (MTC extended's vehicle type choice and
 vehicle allocation).
 
+**What it uses from asim_core.** Choosing again uses tour mode choice itself:
+the step builds asim_core's tour mode choice component and calls its
+`choose_again(ctx, tour_ids, unavailable=...)`, which runs the model for those
+tours only, with the given modes taken away. That function, and the
+`with_annotations=False` switch for a component used only that way, are a small
+addition to asim_core's tour mode choice
+(`src/asim_core/components/tour_mode_choice.py`); nothing calls them in a model
+without this step, whose results are unchanged.
+
 ## Results on MTC extended (2,000 households)
 
 | | tours |
@@ -80,71 +103,81 @@ vehicle allocation).
 | kept their car | 322 |
 | shared a car with a household tour leaving together (`carpool`) | 33 |
 | took another household car (`other_car`) | 4 |
-| no household car free, so a car from outside the household (`no_car`) | 31 |
-| at-work subtours, with their parent tour's car | 20 |
+| shared ride, no household car free: a car from outside the household (`no_car`) | 23 |
+| needed a household car to drive, none free: **chose their mode again** (`chose_again`) | 8 |
 
-- The step takes under 0.1 s.
-- One process and two give every table the same, column by column, the new
-  columns included.
-- Everything before the step is unchanged: households and persons are byte for
-  byte the run without it.
-- In this small, mostly car-free example no trip changes mode: a tour given
-  another car only changes its trips' operating cost (70 trip mode choice
-  logsums and 8 trip destination logsums change; no trip's destination or
-  mode).
-- `tests/test_vehicle_tracking.py` checks each rule on made-up households.
+The 8 that chose again were 7 drive-alone tours and 1 drive-to-transit tour.
+They now walk (6), share a ride in a car from outside the household (1) and
+take a TNC (1).
 
-## Three households
+What changes after the step, against the same run without it:
+
+- **Choices:** those 8 tours' modes; 8 of their trips change mode (drive to
+  transit, taxi and TNC trips become walk trips; 2 walk trips take transit), 3
+  trip destinations change, and one tour has one trip fewer (10,777 trips
+  against 10,778).
+- **Consistency:** no household car is on two car trips at once. At-work
+  subtours have their parent tour's car (or, for a driving subtour whose
+  parent tour has none, 1.x's `non_hh_veh`).
+- **Nothing else:** households, persons and every tour before the step are
+  the same as without it.
+- **Processes:** one process and two give every table the same, column by
+  column, apart from 2 logsums that differ at about 1e-15, as they do without
+  the step.
+- **Time:** the step takes 0.1 s.
+
+`tests/test_vehicle_tracking.py` checks each rule on made-up households, and
+runs MTC extended (500 households) with the step: the tours that chose again
+have no car mode and no car, every tracked tour ends the run with its tracked
+car, and no car is on two car trips at once.
+
+## Two households
 
 `vehicle_days.py` shows where each car is, period by period:
 
 ```bash
-python vehicle_days.py output --household 2408905
-```
-
-**Two cars, three tours leaving at 8** (household 2408905). 1.x gave the
-diesel car to both workers. With tracking, the first worker keeps it; the
-second worker takes the other car, and the child's school tour, a shared ride
-leaving at the same time, rides in it:
-
-```
-tour_id    tour_type start end tour_mode      allocated     vehicle_id  selected_vehicle vehicle_tracking
-282678958  work        8   18  DRIVEALONEFREE Car_5_Diesel  24089051    Car_5_Diesel     kept
-282679006  work        8   16  SHARED2FREE    Car_5_Diesel  24089052    Car_1_Gas        other_car
-282679040  school      8   16  SHARED2FREE    Car_1_Gas     24089052    Car_1_Gas        carpool
-282678916  eat        11   11  DRIVEALONEFREE Car_5_Diesel  24089051    Car_5_Diesel     parent_car
+python vehicle_days.py output --household 431929
 ```
 
 **One van, four tours** (household 431929). 1.x had the van on four tours that
 overlap. The school tour leaving at 5 keeps it until 14, with the escort tour
-leaving at 5 riding along; the 8 o'clock shopping tour and the 13 o'clock
-escort tour find it away and use a car from outside the household:
+leaving at 5 riding along. The 8 o'clock shopping tour, by car on its own,
+finds the van away and chooses again: it walks. The 13 o'clock escort tour, a
+shared ride, rides in a car from outside the household:
 
 ```
-tour_id   tour_type start end tour_mode      allocated   vehicle_id  selected_vehicle vehicle_tracking
-40615330  escort      5    6  SHARED2FREE    Van_14_Gas  4319291     Van_14_Gas       carpool
-40615472  school      5   14  SHARED2FREE    Van_14_Gas  4319291     Van_14_Gas       kept
-40615384  shopping    8    8  DRIVEALONEFREE Van_14_Gas  -1          non_hh_veh       no_car
-40615331  escort     13   14  SHARED3FREE    Van_14_Gas  -1          non_hh_veh       no_car
+tour_id   tour_type start end mode before     mode now     allocated   vehicle_id selected_vehicle tracking
+40615330  escort      5    6  SHARED2FREE     SHARED2FREE  Van_14_Gas  4319291    Van_14_Gas       carpool
+40615472  school      5   14  SHARED2FREE     SHARED2FREE  Van_14_Gas  4319291    Van_14_Gas       kept
+40615384  shopping    8    8  DRIVEALONEFREE  WALK         Van_14_Gas  -1                          chose_again
+40615331  escort     13   14  SHARED3FREE     SHARED3FREE  Van_14_Gas  -1         non_hh_veh       no_car
 ```
 
-**A parent and child leaving together** (household 303923): a work tour and a
-school tour, both shared rides at 7 in the household's only car, are one car
-trip; the car is back at 15.
+**Two cars, three tours leaving at 8** (household 2408905). 1.x gave the
+diesel car to both workers. With tracking, the first worker keeps it; the
+second takes the other car, and the child's school tour, a shared ride leaving
+at the same time, rides in it:
+
+```
+tour_id    tour_type start end mode            allocated     vehicle_id  selected_vehicle tracking
+282678958  work        8   18  DRIVEALONEFREE  Car_5_Diesel  24089051    Car_5_Diesel     kept
+282679006  work        8   16  SHARED2FREE     Car_5_Diesel  24089052    Car_1_Gas        other_car
+282679040  school      8   16  SHARED2FREE     Car_1_Gas     24089052    Car_1_Gas        carpool
+```
 
 `python vehicle_days.py output` writes `vehicle_days.csv`: every car, every
 period, at home or away (with the zone and the tour that has it).
 
-## Limits, and the next steps
+## Limits, and next steps
 
-- **A tour without a free car keeps its mode,** with a car from outside the
-  household, as 1.x's own fallback does. The behavioural fix is to have it
-  choose its mode again with the car modes taken away, as 1.x already does for
-  tours whose park-and-ride lot is full. asim_core would need a small hook for
-  a region's step to rerun mode choice for some tours.
 - **Who drives whom isn't known.** Shared-ride tours leaving together are
-  treated as possibly one car trip; linking them properly needs a driver and
-  passenger model (1.x does this only for school escorting).
+  treated as possibly one car trip, and a shared ride with no household car
+  free rides with someone from outside the household. Linking them properly
+  needs a driver and passenger model (1.x does this only for school
+  escorting).
 - **Tour level.** The car is followed tour by tour, at the tour's destination
   while away. Following it stop by stop, once trips are scheduled, is the
   next refinement.
+- **Choosing again is one round.** A tour that chooses again takes no
+  household car, so it can't take one from another tour; nothing has to be
+  checked again.

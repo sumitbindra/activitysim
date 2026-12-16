@@ -15,3 +15,17 @@ SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: True
 
 # The label 1.x's vehicle_allocation gives a car from outside the household.
 NON_HOUSEHOLD_VEHICLE: non_hh_veh
+
+# Tours whose mode needs a household car to drive (drive alone, drive to transit)
+# and that find none free choose their tour mode again, with these modes taken
+# away (tour mode choice's own model and settings). False: they keep their mode,
+# with a car from outside the household.
+CHOOSE_MODE_AGAIN: True
+MODES_NEEDING_A_HOUSEHOLD_CAR:
+  - DRIVEALONEFREE
+  - DRIVEALONEPAY
+  - DRIVE_LOC
+  - DRIVE_LRF
+  - DRIVE_EXP
+  - DRIVE_HVY
+  - DRIVE_COM
