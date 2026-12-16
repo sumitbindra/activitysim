@@ -150,8 +150,12 @@ MTC_EXT = REPO / "activitysim" / "examples" / "prototype_mtc_extended"
 MTC = REPO / "activitysim" / "examples" / "prototype_mtc"
 
 
-@pytest.mark.skipif(not (MTC_EXT / "configs" / "settings.yaml").exists(), reason="no MTC extended example")
-def test_mtc_extended_with_vehicle_tracking(tmp_path):
+CAR_MODES = ["DRIVEALONEFREE", "DRIVEALONEPAY", "DRIVE_LOC", "DRIVE_LRF", "DRIVE_EXP", "DRIVE_HVY", "DRIVE_COM"]
+TRACED_HH = 703041  # in the 500-household sample, a household with a tour that chooses again
+
+
+def _run_mtc_extended(tmp_path, car_modes_setting: str):
+    """MTC extended, 500 households, the step after tour mode choice, household TRACED_HH traced."""
     import shutil
     import subprocess
     import sys
@@ -163,11 +167,15 @@ def test_mtc_extended_with_vehicle_tracking(tmp_path):
     overlay = tmp_path / "overlay"
     overlay.mkdir()
     (overlay / "settings.yaml").write_text(
-        "inherit_settings: True\nhouseholds_sample_size: 500\n"
+        f"inherit_settings: True\nhouseholds_sample_size: 500\ntrace_hh_id: {TRACED_HH}\n"
         + yaml.safe_dump({"models": models[:i] + ["household_vehicle_tracking"] + models[i:]}, sort_keys=False),
         encoding="utf-8")
     example = STEP_FILE.parents[1]
-    shutil.copy(example / "configs" / "household_vehicle_tracking.yaml", overlay)
+    settings = (example / "configs" / "household_vehicle_tracking.yaml").read_text(encoding="utf-8")
+    assert "CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR: unavailable" in settings
+    (overlay / "household_vehicle_tracking.yaml").write_text(
+        settings.replace("CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR: unavailable",
+                         f"CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR: {car_modes_setting}"), encoding="utf-8")
     ext = tmp_path / "extensions"
     ext.mkdir()
     (ext / "__init__.py").write_text("", encoding="utf-8")
@@ -177,14 +185,22 @@ def test_mtc_extended_with_vehicle_tracking(tmp_path):
                           "-c", str(MTC_EXT / "configs"), "-c", str(MTC / "configs"), "-d", str(MTC / "data"),
                           "-e", str(ext), "-o", str(out)], capture_output=True, text=True)
     assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
+    return out, run.stdout + run.stderr
 
+
+def _trace(out: Path, name: str) -> pd.DataFrame:
+    return pd.read_csv(out / "asim_core" / "trace" / f"household_vehicle_tracking.{name}.csv")
+
+
+@pytest.mark.skipif(not (MTC_EXT / "configs" / "settings.yaml").exists(), reason="no MTC extended example")
+def test_mtc_extended_with_vehicle_tracking(tmp_path):
+    out, log = _run_mtc_extended(tmp_path, "unavailable")
     tours = pd.read_csv(out / "final_tours.csv").set_index("tour_id")
     status = tours["vehicle_tracking"].fillna("")
     assert {"kept", "no_car", "chose_again"} <= set(status)
     # tours that chose again have no mode that needs a household car, and no household car
     again = tours[status == "chose_again"]
-    assert not again["tour_mode"].isin(["DRIVEALONEFREE", "DRIVEALONEPAY", "DRIVE_LOC", "DRIVE_LRF", "DRIVE_EXP",
-                                        "DRIVE_HVY", "DRIVE_COM"]).any()
+    assert not again["tour_mode"].isin(CAR_MODES).any()
     assert (again["tour_mode"] != again["tour_mode_before_tracking"]).all()
     assert (again["vehicle_id"] == -1).all()
     # the tracked car is the tour's selected_vehicle at the end of the run (after at-work subtour mode choice)
@@ -199,3 +215,33 @@ def test_mtc_extended_with_vehicle_tracking(tmp_path):
         trip = np.where(away["tour_mode"].isin(SHARED), away["vehicle_id"].astype(str) + "|" + away["start"].astype(str),
                         away.index.astype(str))
         assert (pd.Series(trip, index=away.index).groupby(away["vehicle_id"]).nunique() <= 1).all(), period
+    # the rule is in the run's log
+    assert "choose their tour mode again with tour mode choice's own model and spec, without DRIVEALONEFREE" in log
+    # the traced household: its tracking, and its re-chosen tour's utilities with the car modes at -999
+    tracking = _trace(out, "tracking")
+    assert set(tracking["tour_id"]) == set(tours.index[tours["household_id"] == TRACED_HH]) - set(
+        tours.index[tours["tour_category"] == "atwork"])
+    traced_again = tracking.loc[tracking["vehicle_tracking"] == "chose_again", "tour_id"].tolist()
+    assert traced_again
+    choices = pd.concat([pd.read_csv(f) for f in (out / "asim_core" / "trace").glob(
+        "household_vehicle_tracking.choose_again.*.choices.csv")]).set_index("tour_id")
+    assert set(traced_again) <= set(choices.index)
+    assert (choices.loc[traced_again, [f"utility_{m}" for m in CAR_MODES]] == -999).all().all()
+    assert (choices.loc[traced_again, "choice"] == tours.loc[traced_again, "tour_mode"]).all()
+
+
+@pytest.mark.skipif(not (MTC_EXT / "configs" / "settings.yaml").exists(), reason="no MTC extended example")
+def test_mtc_extended_with_a_penalty_on_the_car_modes(tmp_path):
+    out, log = _run_mtc_extended(tmp_path, "-2.0")
+    assert "with -2 added to the utility of DRIVEALONEFREE" in log
+    tours = pd.read_csv(out / "final_tours.csv").set_index("tour_id")
+    again = tours[tours["vehicle_tracking"] == "chose_again"]
+    assert len(again)
+    # a tour that still chooses a car mode drives a car from outside the household
+    still = again[again["tour_mode"].isin(CAR_MODES)]
+    assert (still["selected_vehicle"] == NON_HH).all() and (still["vehicle_id"] == -1).all()
+    # in the trace, the car modes are penalised, not taken away
+    choices = pd.concat([pd.read_csv(f) for f in (out / "asim_core" / "trace").glob(
+        "household_vehicle_tracking.choose_again.*.choices.csv")])
+    assert len(choices)
+    assert (choices[[f"utility_{m}" for m in ["DRIVEALONEFREE"]]] > -100).all().all()

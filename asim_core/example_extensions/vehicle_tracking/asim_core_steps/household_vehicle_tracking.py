@@ -30,7 +30,11 @@ The rules, applied household by household:
   until the later of the two comes back.
 - A tour with no car free whose mode is in ``MODES_NEEDING_A_HOUSEHOLD_CAR``
   chooses its mode again with tour mode choice's own model, those modes taken
-  away (``chose_again``; ``CHOOSE_MODE_AGAIN``). Other tours with no car free
+  away, or with a utility penalty added to them
+  (``CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR``: ``unavailable`` or a number)
+  (``chose_again``; ``CHOOSE_MODE_AGAIN``). A tour that still chooses one of
+  them uses a car from outside the household. Traced tours' choices are in the
+  trace files ``household_vehicle_tracking.choose_again.<purpose>.*``. Other tours with no car free
   (shared rides) keep their mode, with a car from outside the household (1.x's
   own ``non_hh_veh`` alternative). A school-escorted child's tour takes its
   chauffeur's new mode, as tour mode choice makes it (``with_chauffeur``).
@@ -206,6 +210,24 @@ def household_vehicle_tracking(model: ExtensionModel) -> Component:
     # model when it chooses again, so it sees the tours as it did the first time
     made_by_mode_choice = set(tour_mode_choice_component(model.configs).provides.get("tours", ())) \
         if mode_choice is not None else set()
+    # how the car modes are treated when a tour chooses again: taken away, or a utility penalty
+    treatment = s.get("CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR", "unavailable")
+    if str(treatment).strip().lower() == "unavailable":
+        change = {"unavailable": car_modes}
+        rule_text = f"without {', '.join(car_modes)}"
+    else:
+        try:
+            penalty = float(treatment)
+        except (TypeError, ValueError):
+            raise ValueError(f"{SETTINGS_FILE}: CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR is 'unavailable' or a number "
+                             f"(a utility penalty), not {treatment!r}") from None
+        change = {"penalties": {m: penalty for m in car_modes}}
+        rule_text = f"with {penalty:g} added to the utility of {', '.join(car_modes)}"
+    # the run's traced household (1.x's trace_hh_id): its tracking, and its tours' re-choices, in the trace files
+    trace_hh = (model.settings("settings.yaml", mandatory=False) or {}).get("trace_hh_id")
+    rule = (f"tours with no household car free that need one ({', '.join(car_modes)}) choose their tour mode "
+            f"again with tour mode choice's own model and spec, {rule_text}" if mode_choice is not None
+            else "tours with no household car free keep their mode, with a car from outside the household")
 
     def resolve_needs(available):
         tour_cols = set(TOUR_COLUMNS) | ({"parent_tour_id"} & set(available.get("tours", ()))) \
@@ -221,6 +243,7 @@ def household_vehicle_tracking(model: ExtensionModel) -> Component:
         return {t: sorted(c) for t, c in needs.items()}
 
     def run(ctx):
+        logger.info("%s: %s", STEP, rule)
         tours = ctx.table_frame("tours")
         vehicles = ctx.table_frame("vehicles", VEHICLE_COLUMNS)
         result = track_vehicles(tours, vehicles, shared_ride_modes=shared_ride_modes,
@@ -235,7 +258,8 @@ def household_vehicle_tracking(model: ExtensionModel) -> Component:
             atwork = tours["tour_category"].astype(object).eq("atwork").to_numpy()
             again = np.flatnonzero((status == NO_CAR) & np.isin(modes_before, car_modes) & ~atwork)
             if len(again):
-                new_modes, new_logsums = mode_choice.info["choose_again"](ctx, ids[again], unavailable=car_modes)
+                traced = ids[tours["household_id"].to_numpy() == trace_hh] if trace_hh else ()
+                new_modes, new_logsums = mode_choice.info["choose_again"](ctx, ids[again], trace=traced, **change)
                 ok = np.array([m is not None for m in new_modes], dtype=bool)
                 if (~ok).any():
                     logger.warning("%s: %d tours have no mode left without a household car; they keep theirs",
@@ -260,6 +284,14 @@ def household_vehicle_tracking(model: ExtensionModel) -> Component:
             result.loc[changed, "vehicle_id"] = -1
             out["tour_mode"] = _categorical(modes, tours["tour_mode"])
             out["tour_mode_before_tracking"] = _categorical(modes_before, tours["tour_mode"])
+        if trace_hh:
+            here = np.flatnonzero(tours["household_id"].to_numpy() == trace_hh)
+            ctx.tracer.write(ctx.step, "tracking",
+                             ["tour_id", "tour_category", "start", "end", "tour_mode_before_tracking", "tour_mode",
+                              "selected_vehicle_allocated", "vehicle_id", "selected_vehicle", "vehicle_tracking"],
+                             [[tours.index[i], tours["tour_category"].iloc[i], tours["start"].iloc[i],
+                               tours["end"].iloc[i], modes_before[i], modes[i], tours["selected_vehicle"].iloc[i],
+                               result["vehicle_id"].iloc[i], vehicle[i], status[i]] for i in here])
         counts = pd.Series(status).value_counts()
         logger.info("%s: %s", STEP, ", ".join(f"{k} {v}" for k, v in counts.items() if k))
         uses = result.attrs["vehicle_uses"]
@@ -294,5 +326,5 @@ def household_vehicle_tracking(model: ExtensionModel) -> Component:
     return Component(
         name=STEP, run=run, resolve_needs=resolve_needs, resolve_provides=resolve_provides,
         provides={"tours": tour_out, "vehicles": ["vehicle_uses"]},
-        description="household cars followed through the day; tours with no car free choose their mode again",
+        description=f"household cars followed through the day, one tour at a time per car; {rule}",
     )

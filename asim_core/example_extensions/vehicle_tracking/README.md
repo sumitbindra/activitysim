@@ -39,10 +39,13 @@ by household:
   `SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: False` turns this off.
 - **A tour that needs a household car to drive** (a mode in
   `MODES_NEEDING_A_HOUSEHOLD_CAR`: drive alone, drive to transit) **and finds
-  none free chooses its mode again** with those modes taken away
-  (`chose_again`): tour mode choice's own model, settings and coefficients,
-  with this step's random numbers, as a 1.x step would draw them.
-  `CHOOSE_MODE_AGAIN: False` turns this off.
+  none free chooses its mode again** (`chose_again`): tour mode choice's own
+  model, settings and coefficients, with this step's random numbers, as a 1.x
+  step would draw them. `CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR` says how those
+  modes are treated: `unavailable` (taken away, the default) or a number added
+  to their utility, a penalty (say -2.0: a borrowed or rented car is possible
+  but costly); a tour that still chooses one of them drives a car from outside
+  the household. `CHOOSE_MODE_AGAIN: False` turns choosing again off.
 - A shared-ride tour that finds no household car free keeps its mode, riding
   in a car from outside the household (1.x's own `non_hh_veh` alternative;
   `no_car`).
@@ -89,12 +92,41 @@ vehicle allocation).
 
 **What it uses from asim_core.** Choosing again uses tour mode choice itself:
 the step builds asim_core's tour mode choice component and calls its
-`choose_again(ctx, tour_ids, unavailable=...)`, which runs the model for those
-tours only, with the given modes taken away. That function, and the
-`with_annotations=False` switch for a component used only that way, are a small
-addition to asim_core's tour mode choice
+`choose_again(ctx, tour_ids, unavailable=..., penalties=..., trace=...)`, which
+runs the model for those tours only, with the given modes taken away or
+penalised, and writes the traced tours' values to the trace files. That
+function, and the `with_annotations=False` switch for a component used only
+that way, are a small addition to asim_core's tour mode choice
 (`src/asim_core/components/tour_mode_choice.py`); nothing calls them in a model
 without this step, whose results are unchanged.
+
+## Where the rule is written down
+
+The step changes tour mode choice's outcome for some tours without changing
+its model files, so the rule is written down where a modeller looks:
+
+- **The settings file** (`configs/household_vehicle_tracking.yaml`), next to
+  `tour_mode_choice.yaml` in the configs, says at the top that the step changes
+  tour mode choice for some tours, and which modes, and how.
+- **The run's log** states the rule when the step runs, e.g.
+  `household_vehicle_tracking: tours with no household car free that need one
+  (DRIVEALONEFREE, ...) choose their tour mode again with tour mode choice's own
+  model and spec, without DRIVEALONEFREE, ...` (or `with -2 added to the
+  utility of ...`).
+- **`asim_core check`** prints the same rule for the step, before any run.
+- **The trace files.** With 1.x's `trace_hh_id` in the settings, the step
+  writes, in `output/asim_core/trace/`:
+  - `household_vehicle_tracking.tracking.csv`: each of the household's tours,
+    its mode before and after, the car 1.x allocated and the car it has, and
+    what happened (`kept`, `chose_again`, ...);
+  - `household_vehicle_tracking.choose_again.<purpose>.preprocessor.csv` and
+    `.choices.csv` for a tour that chose again: tour mode choice's preprocessor
+    values, every mode's utility after the change (-999 for the modes taken
+    away), the probabilities, the random draw and the choice.
+
+  For household 431929, the 8 o'clock shopping tour's trace shows the seven car
+  modes at -999, walk at a probability of 0.70 and shared rides at 0.12 and
+  0.08, the draw (0.881), and the choice: walk.
 
 ## Results on MTC extended (2,000 households)
 
@@ -108,7 +140,10 @@ without this step, whose results are unchanged.
 
 The 8 that chose again were 7 drive-alone tours and 1 drive-to-transit tour.
 They now walk (6), share a ride in a car from outside the household (1) and
-take a TNC (1).
+take a TNC (1). With a penalty of -2.0 on the car modes instead of taking them
+away, the same 8 tours choose again: one still drives alone, in a car from
+outside the household, one takes a three-person shared ride instead of
+walking, and the other six choose as before.
 
 What changes after the step, against the same run without it:
 
@@ -127,9 +162,14 @@ What changes after the step, against the same run without it:
 - **Time:** the step takes 0.1 s.
 
 `tests/test_vehicle_tracking.py` checks each rule on made-up households, and
-runs MTC extended (500 households) with the step: the tours that chose again
-have no car mode and no car, every tracked tour ends the run with its tracked
-car, and no car is on two car trips at once.
+runs MTC extended (500 households) twice with the step. With the car modes
+taken away: the tours that chose again have no car mode and no car, every
+tracked tour ends the run with its tracked car, no car is on two car trips at
+once, the rule is in the log, and the traced household's re-chosen tour has
+its car modes at -999 in the trace. With a penalty of -2.0 instead: the rule
+in the log says so, the car modes are penalised in the trace, not taken
+away, and a tour that still chooses one drives a car from outside the
+household.
 
 ## Two households
 
@@ -168,6 +208,48 @@ tour_id    tour_type start end mode            allocated     vehicle_id  selecte
 `python vehicle_days.py output` writes `vehicle_days.csv`: every car, every
 period, at home or away (with the zone and the tour that has it).
 
+## Compared with doing it in 1.x
+
+What this way does better:
+
+- **The mode choice model isn't edited.** In 1.x, making the car modes
+  unavailable for some tours means adding rows to `tour_mode_choice.csv` (a
+  flag times -999) and a default for that flag, so the estimated, calibrated
+  model's files change. Here they don't, and everything before the step, and
+  every other tour, is as it was without it.
+- **The rule lives with the feature,** in its own settings file; removing the
+  step from `models` turns it off, with nothing to revert.
+- **No copying of 1.x's internals.** 1.x has no public "run tour mode choice
+  for these tours" entry point: a region would copy 40 to 60 lines of 1.x's
+  own step (joining tours to persons, skims, purposes, the loop over them, the
+  escort rule) and keep them in step with 1.x's changes. Here it is one call.
+- **Checked and quick to try.** The step's inputs are checked before the run;
+  a test run of MTC extended's 2,000 households takes about 25 s, against 124 s
+  in 1.x.
+- **The same hook serves other rules** of the same kind, again without spec
+  edits: a closed toll road, a transit strike, park-and-ride removed.
+
+What it costs:
+
+- **The rule isn't in the spec.** A modeller reading `tour_mode_choice.csv`
+  won't see it; it's in the settings file, the log, the check report and the
+  trace files instead (above).
+- **Estimation doesn't see it.** Re-estimating tour mode choice from survey
+  data with 1.x's estimation tools uses the spec; a rule outside it isn't in
+  the estimation data. A spec row with a flag could be.
+- **The hook exists for tour mode choice only** (and at-work subtour mode
+  choice, built by the same code). Trip mode choice, the simple choice models,
+  destination choice and scheduling don't have it yet.
+- **It runs only in asim_core.** A model with this step can't fall back to 1.x
+  for it (the bridge can't run a step 1.x has no version of); the spec route
+  would also run in 1.x.
+- **It depends on MTC extended's quirks.** The step hides the columns tour
+  mode choice makes when it chooses again (a preprocessor row reads
+  `selected_vehicle` if it is there), and sets 1.x's `vehicle_occup_*` columns
+  to the tracked car (1.x's at-work subtour mode choice sets `selected_vehicle`
+  again from them, for every tour). Another region's specs and annotations may
+  need the same care.
+
 ## Limits, and next steps
 
 - **Who drives whom isn't known.** Shared-ride tours leaving together are
@@ -178,6 +260,15 @@ period, at home or away (with the zone and the tour that has it).
 - **Tour level.** The car is followed tour by tour, at the tour's destination
   while away. Following it stop by stop, once trips are scheduled, is the
   next refinement.
-- **Choosing again is one round.** A tour that chooses again takes no
-  household car, so it can't take one from another tour; nothing has to be
-  checked again.
+- **Choosing again is one round, and only the mode.** A tour that chooses
+  again takes no household car, so it can't take one from another tour.
+  Someone who loses the car might also change destination or time; only the
+  mode is chosen again.
+- **Who keeps the car is a rule** (whoever leaves first), not a household's
+  decision.
+- **Checked for consistency, not validated.** The results are consistent (no
+  car in two places) on a small, mostly car-free example; a car-heavy region,
+  and a comparison with observed data, are needed before relying on them.
+- **Tracing in asim_core.** This step writes trace files for `trace_hh_id`;
+  asim_core's own steps don't yet (asim_core uses `trace_hh_id` only to keep
+  that household in the sample).

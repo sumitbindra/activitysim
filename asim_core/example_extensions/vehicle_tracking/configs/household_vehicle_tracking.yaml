@@ -1,5 +1,18 @@
-# Household vehicle tracking: each household car followed through the day
-# (asim_core_steps/household_vehicle_tracking.py). A step asim_core runs; 1.x has none.
+# Household vehicle tracking (asim_core_steps/household_vehicle_tracking.py)
+#
+# A step asim_core runs right after tour_mode_choice_simulate; 1.x has none.
+# It follows each household car through the day, so that a car is on one tour
+# at a time.
+#
+# IT CHANGES TOUR MODE CHOICE FOR SOME TOURS. A tour whose mode needs a household
+# car (MODES_NEEDING_A_HOUSEHOLD_CAR) and that finds none free chooses its tour
+# mode again, with tour mode choice's own model: tour_mode_choice.yaml, its spec,
+# coefficients and preprocessor, unchanged. Only these modes are treated
+# differently for those tours, as CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR says. The
+# rule is in the run's log, and asim_core check prints it for the step.
+#
+# Traced households' re-choices are in the trace files
+# household_vehicle_tracking.choose_again.<purpose>.preprocessor/.choices.
 
 # Tour modes in which a household member may drive or ride: two such tours of the
 # same household leaving in the same period may be one car trip.
@@ -16,11 +29,7 @@ SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: True
 # The label 1.x's vehicle_allocation gives a car from outside the household.
 NON_HOUSEHOLD_VEHICLE: non_hh_veh
 
-# Tours whose mode needs a household car to drive (drive alone, drive to transit)
-# and that find none free choose their tour mode again, with these modes taken
-# away (tour mode choice's own model and settings). False: they keep their mode,
-# with a car from outside the household.
-CHOOSE_MODE_AGAIN: True
+# Tour modes that need a household car to drive (drive alone, drive to transit).
 MODES_NEEDING_A_HOUSEHOLD_CAR:
   - DRIVEALONEFREE
   - DRIVEALONEPAY
@@ -29,3 +38,17 @@ MODES_NEEDING_A_HOUSEHOLD_CAR:
   - DRIVE_EXP
   - DRIVE_HVY
   - DRIVE_COM
+
+# True: a tour with one of those modes that finds no household car free chooses
+# its tour mode again. False: it keeps its mode, with a car from outside the
+# household.
+CHOOSE_MODE_AGAIN: True
+
+# How those modes are treated when a tour chooses again:
+#   unavailable  taken away (a utility of -999, as 1.x's specs make a mode
+#                unavailable)
+#   a number     added to their utility: a penalty, e.g. -2.0 (a car from outside
+#                the household, borrowed or rented, is possible but costly). A tour
+#                that still chooses one of them uses a car from outside the
+#                household.
+CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR: unavailable

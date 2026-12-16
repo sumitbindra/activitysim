@@ -654,15 +654,20 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         annotate.run(ctx, resolved["annotations"], made)
         return made
 
-    def choose_again(ctx: StepContext, tour_ids, unavailable=()) -> tuple[np.ndarray, np.ndarray]:
+    def choose_again(ctx: StepContext, tour_ids, unavailable=(), penalties=None,
+                     label: str = "choose_again", trace=()) -> tuple[np.ndarray, np.ndarray]:
         """
-        The model again, for some tours only, with the modes in ``unavailable``
-        taken away (a utility of -999, as 1.x's specs make a mode unavailable):
-        for a region's step that sends tours back to choose, as park-and-ride
-        capacity does inside this step. The calling step declares this
-        component's needs among its own (``resolve_needs``), and the draws come
-        from the calling step's random streams. Returns the modes (None for a
-        tour with no usable mode left) and the logsums, in ``tour_ids``' order.
+        The model again, for some tours only, with some modes changed: those in
+        ``unavailable`` taken away (a utility of -999, as 1.x's specs make a
+        mode unavailable), and ``penalties`` ({mode: value}) added to the
+        utility of others. For a region's step that sends tours back to choose,
+        as park-and-ride capacity does inside this step. The calling step
+        declares this component's needs among its own (``resolve_needs``), the
+        draws come from the calling step's random streams, and traced tours'
+        preprocessor values, utilities (after the changes), probabilities, draws
+        and choices are written to the calling step's trace files, labelled
+        ``label`` (the tours the run traces, and those in ``trace``). Returns the modes (None for a tour with no usable mode left)
+        and the logsums, in ``tour_ids``' order.
         """
         needs, bound = resolved["needs"], resolved["bound"]
         all_ids = ctx.ids("tours")
@@ -670,6 +675,12 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         if (rows < 0).any():
             raise ValueError(f"{step}: choose_again for tours not in the tours table, e.g. "
                              f"{np.asarray(tour_ids)[rows < 0][:5].tolist()}")
+        names = np.asarray(alternatives, dtype=object)
+        unknown = sorted((set(unavailable) | set(penalties or {})) - set(alternatives))
+        if unknown:
+            raise ValueError(f"{step}: choose_again: modes not in the model: {unknown}")
+        gone = np.isin(names, list(unavailable))
+        added = np.array([float((penalties or {}).get(a, 0.0)) for a in alternatives])
         if category is None:
             view_needs = {t: c for t, c in needs.items() if t != SKIMS}
             cols = {c: plain(v) for c, v in VIEW.gather(ctx, view_needs).items()}
@@ -683,23 +694,27 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         ids = np.asarray(all_ids)[rows]
         if resolved["lots"] == "choose":
             cols[LOT] = model.choose_lots(ctx, bound, cols, ids, CHANNEL, trace_label="pnr_lot_choice")
-        names = np.asarray(alternatives, dtype=object)
-        gone = np.isin(names, list(unavailable))
         modes = np.full(len(ids), None, dtype=object)
         logsums = np.full(len(ids), np.nan)
         purposes = cols["tour_purpose"]
+        traced = np.union1d(ctx.tracer.targets("tours", ids), np.flatnonzero(np.isin(ids, np.asarray(trace))))
         for seg_purpose in sorted(set(purposes)):
             r = np.flatnonzero(purposes == seg_purpose)
             c = {k: v[r] for k, v in cols.items() if not (purpose is not None and k == "tour_purpose")}
-            utils, probs, bad, seg_logsums, _ = model.evaluate(ctx, bound, c, len(r), seg_purpose, ids[r])
-            if gone.any():
-                utils = np.array(utils, dtype=np.float64, copy=True)
+            utils, probs, bad, seg_logsums, pre_values = model.evaluate(ctx, bound, c, len(r), seg_purpose, ids[r])
+            if gone.any() or added.any():
+                utils = np.array(utils, dtype=np.float64, copy=True) + added
                 utils[:, gone] = -999.0
                 probs, bad, seg_logsums = ctx.engine.nested_probabilities(
                     utils, alternatives, model.segments[seg_purpose]["nests"])
-            chosen = np.where(bad, 0, ctx.engine.choose(probs, ctx.random.uniform(CHANNEL, ids[r])))
+            rands = ctx.random.uniform(CHANNEL, ids[r])
+            chosen = np.where(bad, 0, ctx.engine.choose(probs, rands))
             modes[r] = np.where(bad, None, names[chosen])
             logsums[r] = np.where(bad, np.nan, seg_logsums)
+            local = np.flatnonzero(np.isin(r, traced))
+            if len(local):
+                _trace(ctx, f"{label}.{seg_purpose}", ids[r], local, pre_values, bound.preprocessor, utils, probs,
+                       seg_logsums, rands, chosen, alternatives)
         return modes, logsums
 
     provides = {"tours": list(made_columns)}

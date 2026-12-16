@@ -291,7 +291,8 @@ def check_model(args) -> int:
         elif comp.info.get("bridged"):
             rows.append((step, "1.x (bridge)", comp.info.get("reason", "")))
         elif comp.info.get("extension"):
-            rows.append((step, "asim_core", f"the region's own, from {comp.info['extension']}"))
+            what = f": {comp.description}" if comp.description else ""
+            rows.append((step, "asim_core", f"the region's own, from {comp.info['extension']}{what}"))
         else:
             rows.append((step, "asim_core", ""))
     width = max(len(s) for s, _, _ in rows)
