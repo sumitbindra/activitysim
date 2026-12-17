@@ -1,0 +1,8 @@
+coefficient_name,value,constrain
+coef_drive_time,-0.08,F
+coef_am_drive_time,-0.02,F
+coef_transit_time,-0.03,F
+coef_distance,-0.05,F
+coef_unavailable,-999,T
+coef_lot_full,-2.0,F
+coef_spaces,0.4,F

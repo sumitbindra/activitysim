@@ -1,0 +1,32 @@
+# The MTC park-and-ride test model with excess tours drawn at random
+# (RESAMPLE_STRATEGY random) and destinations screened by transit skims.
+
+SPEC: park_and_ride_lot_choice.csv
+COEFFICIENTS: park_and_ride_lot_choice_coefficients.csv
+
+LANDUSE_PNR_SPACES_COLUMN: pnr_spaces
+TRANSIT_SKIMS_FOR_ELIGIBILITY:
+  - WLK_LOC_WLK_TOTIVT__AM
+  - WLK_LOC_WLK_TOTIVT__PM
+CHOOSER_FILTER_EXPR: age >= 16
+ALLOW_ZERO_PROBS: True
+# (skim lookups with no lot, pnr_zone_id -1, are NaN in 1.x: tour_mode_choice.csv guards them)
+# 1.x drops chooser columns the spec doesn't name, out_period and in_period among them, which
+# the time-period skims (olt_skims, ...) need: keep them all, as 1.x's own lot choice tests do
+compute_settings:
+  drop_unused_columns: False
+
+preprocessor:
+  SPEC: park_and_ride_lot_choice_annotate_choosers
+  DF: choosers
+alts_preprocessor:
+  SPEC: park_and_ride_lot_choice_annotate_alts
+  DF: df
+
+ITERATE_WITH_TOUR_MODE_CHOICE: True
+MAX_ITERATIONS: 5
+ACCEPTED_TOLERANCE: 0.95
+RESAMPLE_STRATEGY: random
+PARK_AND_RIDE_MODES:
+  - DRIVE_LOC
+TRACE_PNR_CAPACITIES_PER_ITERATION: True
