@@ -2,7 +2,7 @@
 Tour scheduling: a departure and return time for every tour of a category
 (mandatory or non-mandatory), fitted into each person's day.
 
-Reads 1.x's settings (``mandatory_tour_scheduling.yaml``,
+Reads today's settings (``mandatory_tour_scheduling.yaml``,
 ``non_mandatory_tour_scheduling.yaml``), specs, coefficients, preprocessors,
 ``tour_departure_and_duration_alternatives.csv`` and, if present,
 ``tour_departure_and_duration_segments.csv`` unchanged, and follows
@@ -32,7 +32,9 @@ doesn't change any result.
 the same logsum: it depends on the option only through the columns the
 mode choice model reads. Which rows get their own logsum is a swappable
 piece (``logsum_keys``): the reference does what 1.x does (one per
-departure period, return period and, without a segments file, duration).
+departure period, return period and, without a segments file, duration);
+``distinct_inputs`` uses only the option columns the mode choice formulas
+actually read, which the formula translator knows exactly.
 
 Not supported yet (the loader says so):
 annotation after the model, a LOGSUM_PREPROCESSOR other than
@@ -48,9 +50,26 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict
+
 from ..component import SKIMS, Component, MissingInputError, Needs, StepContext
 from ..logit import FormulaValues
-from ..spec.translate import INDEX
+from ..spec.definition import AssignmentSpec, InteractionModelDefinition, InteractionTerm, LanguageScope
+from ..spec.language import compile_formula
+from ..spec.model_file import (
+    ModelFile,
+    is_model_file,
+    locate,
+    read_coefficients_table,
+    read_derived,
+    read_model_yaml,
+    read_terms,
+    validate,
+)
+from ..spec.translate import INDEX, build_function, compile_function
+from .roles import TOUR_ROLES, check_roles, context_roles
 from ..spec.legacy import (
     find_config_file,
     load_global_constants,
@@ -148,11 +167,14 @@ def tour_scheduling_component(
     option, utility, logsum) rows in ``info["utilities"]``, for checks.
     """
     configs_dirs = [Path(d) for d in configs_dirs]
-    cfg = _load_legacy(configs_dirs, settings_file, step, category)
+    path = find_config_file(configs_dirs, settings_file)
+    cfg = (_load_model_file(path, configs_dirs, step, category) if is_model_file(path)
+           else _load_legacy(configs_dirs, settings_file, step, category))
     segments, segment_column, compiled = cfg.segments, cfg.segment_column, cfg.compiled
     alts, n_alts, periods, shift = cfg.alts, cfg.n_alts, cfg.periods, cfg.shift
     pre_spec, pre_tables, alts_specs = cfg.pre_spec, cfg.pre_tables, cfg.alts_specs
     model, tdd_segments, destination = cfg.model, cfg.tdd_segments, cfg.destination
+    new_format = cfg.language == "asim_core"
     max_rows = cfg.max_rows or max_rows
 
     atwork = category == "atwork"
@@ -179,7 +201,10 @@ def tour_scheduling_component(
                 raise MissingInputError(f"tours lack {missing} (subtours' work tours and their schedules)")
         view_cols = VIEW.columns(available)
         needs: dict[str, set[str]] = {"tours": {"tour_category", "tour_num", "tour_type", "person_id"}}
-        base = {"tour_type"} | ({"is_university"} if category == "mandatory" else set())
+        if cfg.segment_fn is not None:
+            base = {"tour_type"} | set(cfg.segment_fn[1].columns)
+        else:
+            base = {"tour_type"} | ({"is_university"} if category == "mandatory" else set())
         skims: set[str] = set()
 
         # chooser preprocessor: sees the tours being scheduled (1.x: DF)
@@ -188,6 +213,8 @@ def tour_scheduling_component(
         chooser_df_cols = tour_cols | ({segment_column} if segment_column else set())
         if pre_spec is not None:
             bound_pre = pre_spec.bind(chooser_df_cols, {t: available.get(t, set()) for t in pre_tables})
+            if new_format:
+                check_roles(f"{step} derived values", bound_pre.translated, {"tour": tour_cols})
             pre_targets = set(bound_pre.targets)
             needs["tours"] |= bound_pre.columns_used() - {segment_column, INDEX}
             for t, c in bound_pre.tables_used():
@@ -209,7 +236,12 @@ def tour_scheduling_component(
             renamed = {f"{c}_chooser" for c in chooser_cols & ls_option_cols}
             ls_df_cols = ls_option_cols | (chooser_cols - ls_option_cols) | renamed
             for seg in segments:
-                b = model.bind(ls_df_cols, available, destination(seg))
+                if new_format:
+                    roles = context_roles(VIEW, TOUR_ROLES, available, ls_df_cols)
+                    b = model.bind(ls_df_cols, available, destination(seg), parameters=cfg.logsum_parameters,
+                                   roles=roles)
+                else:
+                    b = model.bind(ls_df_cols, available, destination(seg))
                 bound_ls[seg] = b
                 ls_columns |= b.columns - ls_option_cols - made_here
                 for t, c in b.tables:
@@ -223,6 +255,14 @@ def tour_scheduling_component(
             bound_alts[seg] = spec.bind(option_columns(model is not None), {})
             alts_targets |= set(bound_alts[seg].targets)
 
+        if new_format:
+            from .roles import role_columns
+
+            roles = role_columns(VIEW, TOUR_ROLES, available, extra={"alt": set(OPTION_COLUMNS)})
+            for seg, d in segments.items():
+                check_roles(f"{step} terms ({seg or 'all'})", d.translated, roles)
+            for seg, b in bound_alts.items():
+                check_roles(f"{step} option derived values", b.translated, {"alt": set(OPTION_COLUMNS)})
         columns = (spec_columns - option_columns(model is not None) - set(PREVIOUS_COLUMNS)
                    - alts_targets - temps - made_here - {"tour_id"}) | ls_columns | base | {"person_id"}
         view_needs = VIEW.resolve(columns, available)
@@ -258,7 +298,12 @@ def tour_scheduling_component(
                 (("household_id",) if category == "joint" else ()) + (("parent_tour_id",) if atwork else ()):
             cols[c] = ctx.column("tours", c)[table_rows]
         cols["tour_id"] = ids[table_rows]  # 1.x: the tour's own ID is a chooser column too
-        if segment_column == MANDATORY_SEGMENT_COLUMN:
+        if cfg.segment_fn is not None:
+            seg_cols = {c: plain(cols[c]) for c in cfg.segment_fn[1].columns}
+            with np.errstate(all="ignore"):
+                values = next(iter(cfg.segment_fn[0](seg_cols)))
+            cols[segment_column] = np.broadcast_to(np.asarray(values, dtype=object), (n,)).copy()
+        elif segment_column == MANDATORY_SEGMENT_COLUMN:
             university = (np.asarray(plain(cols["tour_type"])) == "school") & \
                 np.asarray(cols["is_university"]).astype(bool)
             cols[segment_column] = np.where(university, "univ", np.asarray(plain(cols["tour_type"]))).astype(object)
@@ -389,9 +434,151 @@ def tour_scheduling_component(
     return component
 
 
+# --- model files ------------------------------------------------------------------------
+
+STEP_VALUES = ["mode_choice_logsum", "out_period", "in_period", "start_previous", "end_previous"]
+OPTION_COLUMNS = ["start", "end", "duration", "tdd"]
+
+
+class Spec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    terms: str
+    coefficients: str
+
+
+class Logsums(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model: str  # a tour mode choice model file
+    # the column holding each tour's destination zone: one, or one per segment
+    destination: str | dict[str, str]
+    # the tour mode choice model's parameters, as they are in this step
+    parameters: dict[str, Any] = {}
+    # representative times per time period (1.x's tour_departure_and_duration_segments.csv);
+    # without it, logsums are worked out for each option's own times
+    time_segments: str | None = None
+
+
+class Options(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # 1.x subtracts each row's largest utility only when skip_failed_choices is off
+    utility_shift: bool = False
+    # tour x option rows evaluated at once (results don't depend on it)
+    max_rows: int | None = None
+    # tours whose segment has no spec: 1.x leaves them unscheduled (asim1 findings, #8)
+    tours_without_spec: Literal["error"] = "error"
+
+
+class TourSchedulingFile(ModelFile):
+    kind: Literal["tour_scheduling"]
+    tours: Literal["mandatory", "non_mandatory"]  # the tour category scheduled
+    # which spec a tour uses (a formula); none: one spec, named 'all'
+    segment: str | None = None
+    specs: dict[str, Spec]
+    alternatives: str  # departure-return options: start, end (1.x's file)
+    derived: str | None = None  # for each tour being scheduled
+    derived_tables: list[str] = []
+    # for each option: one table for every segment, or one per segment
+    option_derived: str | dict[str, str] | None = None
+    logsums: Logsums | None = None
+    options: Options = Options()
+
+
+def _load_model_file(path, configs_dirs, step, category) -> _Config:
+    f = validate(TourSchedulingFile, read_model_yaml(path), path)
+    if f.tours != category:
+        raise ValueError(f"{path}: schedules {f.tours} tours, but this is {step}")
+    constants = dict(load_global_constants(configs_dirs))
+    constants.update(f.constants)
+    top = load_top_settings(configs_dirs)
+    objects = {"tt": FORMULA_FUNCTIONS}
+
+    # each tour's segment
+    segment_fn, segment_column = None, None
+    if f.segment is not None:
+        tr = compile_formula(f.segment, LanguageScope(roles=list(TOUR_ROLES)).make(constants))
+        node = __import__("ast").parse(f.segment, mode="eval").body
+        if (isinstance(node, __import__("ast").Attribute) and node.value.id == "tour"):
+            segment_column = node.attr  # a column of the tours: used as it is
+        else:
+            segment_column = MANDATORY_SEGMENT_COLUMN
+            src = build_function("segment", [("segment", tr)])
+            segment_fn = (compile_function(src, "segment"), tr)
+
+    # the tours' derived values
+    pre_spec, pre_targets = None, []
+    if f.derived:
+        scope = LanguageScope(roles=["tour"], tables=f.derived_tables, skim_lookup="skim_dict",
+                              derived=[segment_column] if segment_fn else [])
+        pre_spec = AssignmentSpec(name=f"{step}_derived", assignments=read_derived(f.derived),
+                                  constants=constants, settings=top, language="asim_core", scope=scope,
+                                  tables=f.derived_tables, source_files=[Path(f.derived).name])
+        pre_targets = pre_spec.targets
+
+    # the options' derived values
+    with_logsums = f.logsums is not None
+    option_values = ["mode_choice_logsum"] + (["out_period", "in_period"] if with_logsums else [])
+    alts_specs, alts_targets = {}, set()
+    if f.option_derived:
+        files = (f.option_derived if isinstance(f.option_derived, dict)
+                 else {seg: f.option_derived for seg in f.specs})
+        scope = LanguageScope(roles=["alt"], derived=option_values)
+        for seg, file in files.items():
+            seg_key = None if seg == "all" else seg
+            alts_specs[seg_key] = AssignmentSpec(name=f"{step}_option_derived_{seg}", assignments=read_derived(file),
+                                                 constants=constants, settings=top, language="asim_core",
+                                                 scope=scope, source_files=[Path(file).name])
+            alts_targets |= set(alts_specs[seg_key].targets)
+
+    # specs
+    derived = (STEP_VALUES + list(pre_targets) + sorted(alts_targets)
+               + ([segment_column] if segment_fn else []))
+    term_scope = LanguageScope(roles=list(TOUR_ROLES) + ["alt"], derived=derived,
+                               objects={k: list(v) for k, v in objects.items()})
+    segments = {}
+    for seg, spec in f.specs.items():
+        rows, value_cols = read_terms(spec.terms)
+        if value_cols != ["coefficient"]:
+            raise ValueError(f"{spec.terms}: a scheduling term table has one 'coefficient' column")
+        coefs, by_seg = read_coefficients_table(spec.coefficients, f.coefficient_values)
+        if by_seg is not None:
+            raise ValueError(f"{spec.coefficients}: one value per coefficient")
+        terms = [InteractionTerm(label=label, formula=formula, coefficient=cells.get("coefficient", "0"),
+                                 target=target) for label, _, formula, target, cells in rows]
+        segments[None if seg == "all" else seg] = InteractionModelDefinition(
+            name=f"{step}_{seg}", terms=terms, coefficients=coefs, constants=constants,
+            objects={k: list(v) for k, v in objects.items()}, language="asim_core", scope=term_scope,
+            source_files=[Path(spec.terms).name, Path(spec.coefficients).name])
+    if (f.segment is None) != (list(segments) == [None]):
+        raise ValueError(f"{path}: with a segment formula, name the specs by segment; without, use 'all'")
+    compiled = {seg: d.utility_terms() for seg, d in segments.items()}
+
+    alts = read_tdd_alternatives(locate(f.alternatives, configs_dirs))
+    n_alts = len(alts["start"])
+    periods = [str(p) for p in range(int(alts["start"].min()) - 1, int(alts["end"].max()) + 2)]
+
+    model = tdd_segments = None
+    destination = None
+    logsum_parameters = None
+    if f.logsums is not None:
+        model_path = Path(locate(f.logsums.model, configs_dirs))
+        model = TourModeChoiceModel([model_path.parent] + list(configs_dirs), model_path.name)
+        if f.logsums.time_segments:
+            tdd_segments = _read_tdd_segments(locate(f.logsums.time_segments, configs_dirs))
+        dest = f.logsums.destination
+        destination = (lambda seg: dest) if isinstance(dest, str) else dest.get
+        logsum_parameters = dict(f.logsums.parameters)
+    return _Config(segments, segment_column, compiled, alts, n_alts, periods, f.options.utility_shift,
+                   pre_spec, list(f.derived_tables), alts_specs, model, tdd_segments, destination,
+                   language="asim_core", segment_fn=segment_fn, logsum_parameters=logsum_parameters,
+                   max_rows=f.options.max_rows)
+
+
 @dataclass
 class _Config:
-    """What the step runs, from 1.x's files."""
+    """What the step runs, from either today's files or a model file."""
 
     segments: dict
     segment_column: str | None
@@ -406,6 +593,9 @@ class _Config:
     model: object
     tdd_segments: object
     destination: object
+    language: str = "asim1"
+    segment_fn: object = None          # model files: (function, translated) for the segment
+    logsum_parameters: dict | None = None
     max_rows: int | None = None
 
 
@@ -703,3 +893,149 @@ def _trace(ctx, batch, tour_ids, tour_ix, alt_ix, utils, logsums, probs, offsets
                  int(alt_ix[r] == chosen[k])] for r in mine]
         ctx.tracer.write(ctx.step, f"tour_{tid}", ["tour_id", "tdd", "utility", "mode_choice_logsum",
                                                    "probability", "random_draw", "chosen"], rows)
+
+
+# --- converting today's files ------------------------------------------------------------
+
+
+def convert(configs_dirs: Sequence[str | Path], available: Mapping[str, set[str]], out_dir: str | Path,
+            step: str, category: str, settings_file: str) -> list[Path]:
+    """
+    asim_core's model files for today's scheduling files. ``available``: each
+    table's columns when the step runs (from a 1.x run).
+    """
+    from ..spec.convert import LegacyScope, NewNames, convert_formula
+    from ..spec.model_file import write_coefficients, write_derived, write_terms, write_yaml
+    from .roles import role_columns, role_finder
+    from .tour_mode_choice import PURPOSE_1X, legacy_parameters
+
+    configs_dirs = [Path(d) for d in configs_dirs]
+    out_dir = Path(out_dir)
+    settings = read_settings(configs_dirs, settings_file)
+    top = load_top_settings(configs_dirs)
+    cfg = _load_legacy(configs_dirs, settings_file, step, category)
+    comp = tour_scheduling_component(configs_dirs, step, settings_file, category)
+    if cfg.model is not None:
+        comp.info["logsum_model"].bind_log.clear()
+    comp.resolve_needs(available)
+    stem = Path(settings_file).stem
+    tour_cols = set(available.get("tours", set()))
+    mandatory_segment = cfg.segment_column == MANDATORY_SEGMENT_COLUMN
+    written: list[Path] = []
+    data: dict = {"kind": "tour_scheduling",
+                  "description": f"Departure and return times for {category.replace('_', '-')} tours "
+                                 f"(converted from {settings_file} and the files it names).",
+                  "tours": category}
+    if mandatory_segment:
+        data["segment"] = PURPOSE_1X if "is_university" in role_columns(VIEW, TOUR_ROLES, available).get(
+            "person", set()) else "tour.tour_type"
+    elif cfg.segment_column is not None:
+        data["segment"] = f"tour.{cfg.segment_column}"
+
+    # the tours' derived values (1.x: preprocessor)
+    pre_targets: list[str] = []
+    if cfg.pre_spec is not None:
+        pre = settings["preprocessor"]
+        names = NewNames(role_of=lambda c: "tour" if c in tour_cols else None,
+                         derived={MANDATORY_SEGMENT_COLUMN} if mandatory_segment else set())
+        rows, assigned = [], set()
+        for a in cfg.pre_spec.assignments:
+            legacy = LegacyScope(constants=cfg.pre_spec.constants, python_mode=True, assigned=set(assigned),
+                                 df_names={"df", pre.get("DF", "df")}, tables=set(cfg.pre_tables),
+                                 skim_lookup={"skim_dict"}, functions=set(cfg.pre_spec.functions),
+                                 settings=top)
+            rows.append((a.description, a.target, convert_formula(a.formula, legacy, names).text))
+            assigned.add(a.target)
+        path = out_dir / f"{stem}_derived.csv"
+        write_derived(path, rows)
+        written.append(path)
+        data["derived"] = path.name
+        if cfg.pre_tables:
+            data["derived_tables"] = list(cfg.pre_tables)
+        pre_targets = cfg.pre_spec.targets
+
+    # the options' derived values (1.x: ALTS_PREPROCESSOR)
+    option_values = {"mode_choice_logsum"} | ({"out_period", "in_period"} if cfg.model is not None else set())
+    alts_targets: set[str] = set()
+    if cfg.alts_specs:
+        alts_pre = settings["ALTS_PREPROCESSOR"]
+        by_file: dict[str, Path] = {}
+        per_seg: dict[str, str] = {}
+        for seg, spec in cfg.alts_specs.items():
+            src = spec.source_files[0]
+            if src not in by_file:
+                df_name = (alts_pre.get("DF") if "SPEC" in alts_pre else alts_pre[seg].get("DF")) or "df"
+                names = NewNames(role_of=lambda c: "alt" if c in OPTION_COLUMNS else None, derived=option_values)
+                rows, assigned = [], set()
+                for a in spec.assignments:
+                    legacy = LegacyScope(constants=spec.constants, python_mode=True, assigned=set(assigned),
+                                         df_names={"df", df_name}, functions=set(spec.functions), settings=top)
+                    rows.append((a.description, a.target, convert_formula(a.formula, legacy, names).text))
+                    assigned.add(a.target)
+                path = out_dir / f"{Path(src).stem.replace('_preprocessor', '')}_option_derived.csv"
+                write_derived(path, rows)
+                written.append(path)
+                by_file[src] = path
+            per_seg["all" if seg is None else seg] = by_file[src].name
+            alts_targets |= set(spec.targets)
+        files = set(per_seg.values())
+        data["option_derived"] = files.pop() if "SPEC" in alts_pre and len(files) == 1 else per_seg
+
+    # the specs
+    by_role = role_columns(VIEW, TOUR_ROLES, available, extra={"alt": set(OPTION_COLUMNS)})
+    derived = set(STEP_VALUES) | set(pre_targets) | alts_targets | ({MANDATORY_SEGMENT_COLUMN} if mandatory_segment
+                                                                     else set())
+    names = NewNames(role_of=role_finder(by_role), derived=derived)
+    spec_files = {}
+    specs = {}
+    for seg, d in cfg.segments.items():
+        key = d.source_files[0]
+        if key not in spec_files:
+            rows, assigned = [], set()
+            for t in d.terms:
+                legacy = LegacyScope(constants=d.constants, pandas_locals=True, assigned=set(assigned),
+                                     python_mode=True if t.target else None, objects={"tt"})
+                rows.append({"label": t.label, "description": "", "target": t.target,
+                             "formula": convert_formula(t.formula, legacy, names).text,
+                             "cells": {"coefficient": t.coefficient}})
+                if t.target:
+                    assigned.add(t.target)
+            spec_stem = Path(d.source_files[0]).stem
+            terms_path = out_dir / f"{spec_stem}_terms.csv"
+            coef_path = out_dir / f"{spec_stem}_coefficients.csv"
+            write_terms(terms_path, _with_descriptions(configs_dirs, d.source_files[0], rows), ["coefficient"])
+            write_coefficients(coef_path, {n: c.value for n, c in d.coefficients.items()})
+            written += [terms_path, coef_path]
+            spec_files[key] = {"terms": terms_path.name, "coefficients": coef_path.name}
+        specs["all" if seg is None else seg] = spec_files[key]
+    data["specs"] = specs
+    data["alternatives"] = "tour_departure_and_duration_alternatives.csv"
+
+    # logsums
+    if cfg.model is not None:
+        model = comp.info["logsum_model"]
+        params = legacy_parameters(configs_dirs, str(settings["LOGSUM_SETTINGS"]))
+        df_cols = model.bind_log[0][0]
+        logsums = {"model": str(settings["LOGSUM_SETTINGS"]),
+                   "destination": settings["DESTINATION_FOR_TOUR_PURPOSE"]}
+        if params:
+            logsums["parameters"] = {p: col in df_cols for p, col in sorted(params.items())}
+        if cfg.tdd_segments is not None:
+            logsums["time_segments"] = "tour_departure_and_duration_segments.csv"
+        data["logsums"] = logsums
+    if settings.get("CONSTANTS"):
+        data["constants"] = settings["CONSTANTS"]
+    data["options"] = {"utility_shift": cfg.shift, "max_rows": None, "tours_without_spec": "error"}
+    yaml_path = out_dir / Path(settings_file).name
+    write_yaml(yaml_path, data, "# asim_core model file (formulas in asim_core's language; see docs/options.md)\n"
+                                "# alt.<column>: the departure-return option; mode_choice_logsum, out_period,\n"
+                                "# in_period, start_previous, end_previous: worked out by the step")
+    return [yaml_path] + written
+
+
+def _with_descriptions(configs_dirs, spec_file, rows):
+    spec = pd.read_csv(find_config_file(configs_dirs, spec_file), comment="#").dropna(subset=["Expression"])
+    if "Description" in spec.columns and len(spec) == len(rows):
+        for r, d in zip(rows, spec["Description"]):
+            r["description"] = "" if pd.isna(d) else str(d).strip()
+    return rows

@@ -2,7 +2,7 @@
 Accessibility: for every zone, how many jobs can be reached, by mode and time
 of day. Later models (auto ownership, ...) use the results.
 
-Reads 1.x's accessibility.yaml and accessibility.csv unchanged. For each
+Reads today's accessibility.yaml and accessibility.csv unchanged. For each
 origin zone it evaluates the formulas for every destination zone, adds the
 results up over destinations (in destination order) and takes log(1 + total),
 as ActivitySim 1.x does (activitysim/abm/models/accessibility.py).
@@ -24,9 +24,24 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
 from ..component import SKIMS, Component, StepContext
-from ..spec.definition import AssignmentSpec
-from ..spec.legacy import find_config_file, load_assignment_spec, load_global_constants, read_yaml
+from ..spec.convert import LegacyScope, NewNames, convert_formula
+from ..spec.definition import AssignmentSpec, LanguageScope
+from ..spec.legacy import find_config_file, load_assignment_spec, load_global_constants, read_settings, read_yaml
+from ..spec.model_file import (
+    ModelFile,
+    is_model_file,
+    read_derived,
+    read_model_yaml,
+    validate,
+    write_derived,
+    write_yaml,
+)
+from .roles import check_roles
 
 
 def log1p_c(x: float) -> float:
@@ -43,18 +58,44 @@ def log1p_c(x: float) -> float:
 
 STEP = "compute_accessibility"  # 1.x step name
 SKIM_ACCESSORS = {"skim_od": "od", "skim_do": "do"}  # skim_do looks up destination -> origin
+# asim_core's language: dest_zone.<column> is the destination zone's land use
+SCOPE = LanguageScope(roles=["dest_zone"], skims={"o d": "skim_od", "d o": "skim_do"})
+
+
+class Options(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    origins_per_batch: int | None = None  # origins evaluated at once (results don't depend on it)
 
 
 MAX_ROWS = 1_000_000  # origin-destination pairs evaluated at once, unless origins_per_batch is given
 
 
+class AccessibilityFile(ModelFile):
+    kind: Literal["accessibility"]
+    # one row per origin-destination pair; names not starting with _ are the outputs
+    values: str
+    # each output, per origin zone: log(1 + its sum over all destination zones), as in 1.x
+    total: Literal["log1p_of_sum"] = "log1p_of_sum"
+    options: Options = Options()
+
+
 ORIG_PREFIX = "landuse_orig_"  # 1.x's name for an origin's land use column
 
 
-def _load(configs_dirs, settings_file) -> tuple[AssignmentSpec, list[str]]:
-    """The spec, and the land use columns given for the origins (1.x's land_use_columns_orig:
-    df.landuse_orig_<column>)."""
+def _load(configs_dirs, settings_file) -> tuple[AssignmentSpec, int | None, list[str]]:
+    """The spec, origins per batch, and the land use columns given for the origins (1.x's
+    land_use_columns_orig: df.landuse_orig_<column>)."""
     path = find_config_file(configs_dirs, settings_file)
+    if is_model_file(path):
+        f = validate(AccessibilityFile, read_model_yaml(path), path)
+        constants = dict(load_global_constants(configs_dirs))
+        constants.update(f.constants)
+        spec = AssignmentSpec(name=STEP, assignments=read_derived(f.values), constants=constants,
+                              language="asim_core", scope=SCOPE,
+                              source_files=[Path(p).name for p in f.source_files] + [Path(f.values).name])
+        check_roles(STEP, spec.translated, {"dest_zone": spec.columns_used()})
+        return spec, f.options.origins_per_batch, []
     settings = read_yaml(path)
     orig_columns = list(settings.get("land_use_columns_orig") or [])
     constants = dict(load_global_constants(configs_dirs))
@@ -71,7 +112,7 @@ def _load(configs_dirs, settings_file) -> tuple[AssignmentSpec, list[str]]:
             f"{settings_file}: formulas use df.{not_listed}, which are not in land_use_columns "
             f"(or land_use_columns_orig, as {ORIG_PREFIX}<column>)"
         )
-    return spec, orig_columns
+    return spec, None, orig_columns
 
 
 def compute_accessibility(
@@ -80,7 +121,8 @@ def compute_accessibility(
     origins_per_batch: int | None = None,
 ) -> Component:
     configs_dirs = [Path(d) for d in configs_dirs]
-    spec, orig_columns = _load(configs_dirs, settings_file)
+    spec, batch_option, orig_columns = _load(configs_dirs, settings_file)
+    origins_per_batch = origins_per_batch or batch_option
     used = spec.columns_used()
     columns = sorted(c for c in used if not (c.startswith(ORIG_PREFIX) and c[len(ORIG_PREFIX):] in orig_columns))
     orig_used = sorted(c[len(ORIG_PREFIX):] for c in used if c not in columns)
@@ -167,3 +209,40 @@ def _trace(ctx, origins, dests, local_rows, start, v, targets, out, n_dest, land
         ctx.tracer.write(ctx.step, f"origin_{origins[start + r]}", header, rows)
         summary = [[t, out[t][start + r]] for t in targets]
         ctx.tracer.write(ctx.step, f"origin_{origins[start + r]}.result", ["column", "log1p_total"], summary)
+
+
+# --- converting today's files ------------------------------------------------------------
+
+
+def convert(configs_dirs: Sequence[str | Path], columns, out_dir: str | Path,
+            settings_file: str = "accessibility.yaml") -> list[Path]:
+    """asim_core's model file for today's accessibility files (``columns`` is not needed)."""
+    configs_dirs = [Path(d) for d in configs_dirs]
+    out_dir = Path(out_dir)
+    settings = read_settings(configs_dirs, settings_file)
+    spec, _, orig_columns = _load(configs_dirs, settings_file)
+    if orig_columns:
+        raise NotImplementedError(f"{settings_file}: converting land_use_columns_orig is not supported yet")
+    land_use = set(settings.get("land_use_columns") or [])
+    names = NewNames(role_of=lambda c: "dest_zone" if c in land_use else None)
+    rows, assigned = [], set()
+    for a in spec.assignments:
+        legacy = LegacyScope(constants=spec.constants, python_mode=True, assigned=set(assigned),
+                             skims={"skim_od": ("o", "d", None), "skim_do": ("d", "o", None)},
+                             functions=set(spec.functions))
+        rows.append((a.description, a.target, convert_formula(a.formula, legacy, names).text))
+        assigned.add(a.target)
+    values_path = out_dir / "accessibility_values.csv"
+    write_derived(values_path, rows)
+    data = {"kind": "accessibility",
+            "description": "For every zone, how many jobs can be reached, by mode and time of day "
+                           f"(converted from {settings_file} and {', '.join(spec.source_files)}).",
+            "values": values_path.name,
+            "total": "log1p_of_sum"}
+    if settings.get("CONSTANTS"):
+        data["constants"] = settings["CONSTANTS"]
+    data["options"] = {"origins_per_batch": None}
+    yaml_path = out_dir / Path(settings_file).name
+    write_yaml(yaml_path, data, "# asim_core model file (formulas in asim_core's language; see docs/options.md)\n"
+                                "# values: one row per origin-destination pair; dest_zone is the destination's land use")
+    return [yaml_path, values_path]

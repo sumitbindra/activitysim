@@ -114,12 +114,27 @@ OMX files, as 1.x's `network_los.yaml` describes them. Where
 OMX files are unchanged; otherwise it is removed at the end of the run.
 
 **Before a run**, to see which steps run in asim_core and which with 1.x's
-code, and to check every step's formulas against the run's columns without
-running anything:
+code, to check every step's formulas against the run's columns, and to check
+the input data and skims, all without running anything:
 
 ```bash
 asim_core check -w path/to/model -c configs -d data -e extensions
 ```
+
+The input checks compare the input tables with their definitions
+(`src/asim_core/inputs/standard_tables.yaml` for the columns every region
+has, and an `input_tables.yaml` in the model's configs folder for the
+region's own: types, ranges, allowed values, missing values, unique IDs,
+references between tables, household sizes against their persons), the size
+terms with the land use, and the skims with the model files and the zones
+(missing or infinite values, a skim a model uses that isn't there for one of
+its time periods, the zone order). Each problem is listed once, with how many
+rows have it, examples and the config files that use the column. Errors make
+the check fail; warnings don't. Reading every skim takes a while at full
+scale: `--no-skim-checks` checks the tables only, and `--no-input-checks`
+skips these checks. `python -m asim_core.inputs -c configs -d data` runs the
+input checks on their own and also lists the columns that have no
+definition.
 
 ## 3. What runs where
 
@@ -170,11 +185,20 @@ Parquet skim files, two-zone models with renumbered zones, three-zone
 names any unsupported setting it finds instead of running a partial model,
 and `asim_core check` lists them before a run.
 
+## Options
+
+Runs use one implementation of each swappable piece, the one that
+reproduces 1.x. Other implementations built and measured along the way
+(a flipped skim layout, other random number and sampling methods, JAX),
+the scripts that time them, and asim_core's own model-file format are
+described in [docs/options.md](docs/options.md). None is used unless
+asked for.
+
 ## Layout
 
 | Path | What it is |
 |---|---|
-| `src/asim_core/inputs/` | Input tables: definitions (`standard_tables.yaml`), the reader, and checks before the run (`python -m asim_core.inputs`). |
+| `src/asim_core/inputs/` | Input tables: definitions (`standard_tables.yaml`), the reader, and checks before the run (`asim_core check`, or on their own `python -m asim_core.inputs`). |
 | `src/asim_core/store.py` | The tables: each an ID index plus NumPy columns, held once; saved as Parquet. |
 | `src/asim_core/spec/` | Reading 1.x's settings, specs and coefficients (`legacy.py`) into checked model definitions (`definition.py`), and translating their formulas to NumPy code (`translate.py`, with `fallback.py`). |
 | `src/asim_core/skims.py`, `two_zone.py`, `omx.py` | Skims: OMX files imported into one memory-mapped file shared by every process; two-zone (MAZ) lookups. |

@@ -30,7 +30,7 @@ class FormulaValues:
     A model's formula values (terms) for some rows, computed when iterated, by
     the generated NumPy function ``fn(*args)``. The function and its inputs
     are kept, so an implementation of ``utilities`` can compute them another
-    way (e.g. compiled); the reference implementations just iterate.
+    way (e.g. compiled with JAX); the reference implementations just iterate.
     """
 
     __slots__ = ("fn", "args")
@@ -273,30 +273,59 @@ def nested_probabilities(utils: np.ndarray, alternatives: list[str], nests
     return probs, bad, logsums
 
 
+@register("sample", "inverse_cdf", agreement="exact",
+          description="1.x's sampling of alternatives, as 1.x does it: each draw compared with every "
+                      "alternative's running sum (the default until the JAX experiment; kept as the "
+                      "baseline for comparing with 1.x)")
+def sample(probs: np.ndarray, rands: np.ndarray, max_cells: int = 20_000_000):
+    """
+    ``rands.shape[1]`` alternatives drawn (with replacement) for each row of
+    ``probs``, as 1.x's sample_choices_maker_preserve_ordering: draw k picks
+    the first alternative whose running sum of probabilities (64-bit, left to
+    right) is greater than draw k. Returns the chosen positions (rows x
+    draws) and their probabilities as 32-bit floats (as 1.x stores them).
+    """
+    n, n_alts = probs.shape
+    n_draws = rands.shape[1]
+    cum = np.cumsum(probs, axis=1)
+    picks = np.empty((n, n_draws), dtype=np.int64)
+    step = max(1, max_cells // max(1, n_alts * n_draws))
+    for start in range(0, n, step):
+        rows = slice(start, start + step)
+        # the first running sum above the draw = how many running sums are at or below it
+        picks[rows] = (cum[rows, None, :] <= rands[rows, :, None]).sum(axis=2)
+    over = picks >= n_alts  # draw above the total (rounding): 1.x takes the last usable alternative
+    if over.any():
+        for r in np.unique(np.nonzero(over)[0]):
+            a = n_alts - 1
+            while probs[r, a] < 1e-30 and a > 0:
+                a -= 1
+            picks[r][over[r]] = a
+    chosen = probs[np.arange(n)[:, None], picks].astype(np.float32)
+    return picks, chosen
+
+
 @register("sample", "binary_search", reference=True,
-          description="1.x's sampling of alternatives (sample_choices_maker_preserve_ordering), the same "
-                      "picks, found by a binary search of each row's running sums (about log2(alternatives) "
+          description="1.x's sampling of alternatives, the same picks as inverse_cdf, found by a "
+                      "binary search of each row's running sums (about log2(alternatives) "
                       "comparisons per draw, not one per alternative)")
 def sample_binary_search(probs: np.ndarray, rands: np.ndarray):
     """
-    ``rands.shape[1]`` alternatives drawn (with replacement) for each row of
-    ``probs``, as 1.x's sample_choices_maker_preserve_ordering: each draw
-    picks the first alternative whose running sum (64-bit, left to right) is
-    greater than the draw, i.e. the number of running sums at or below it. Running sums never decrease (probabilities
+    Each draw picks the first alternative whose running sum (64-bit, left to
+    right, as ``inverse_cdf``) is greater than the draw, i.e. the number of
+    running sums at or below it. Running sums never decrease (probabilities
     are not negative), so that number is found by halving the range: about
     11 comparisons for 1,475 zones instead of 1,475. The comparisons are the
-    same ones 1.x makes (``running sum <= draw``), so the picks are identical.
-    Rows with missing probabilities (whose running sums are missing from
-    some point) are counted one comparison at a time, as 1.x does. Returns
-    the chosen positions (rows x draws) and their probabilities as 32-bit
-    floats (as 1.x stores them).
+    same ones (``running sum <= draw``), so the picks are identical. Rows with
+    missing probabilities (whose running sums are missing from some point)
+    are counted as ``inverse_cdf`` does.
     """
     n, n_alts = probs.shape
     cum = np.cumsum(probs, axis=1)
     flat = cum.reshape(-1)
     row_start = (np.arange(n, dtype=np.int64) * n_alts)[:, None]
     # count of running sums at or below each draw, found bit by bit from the largest
-    # power of two: the same comparisons as 1.x's, about log2(n_alts) of them
+    # power of two: the same comparisons as inverse_cdf, about log2(n_alts) of them
     count = np.zeros(rands.shape, dtype=np.int64)
     step = 1 << (n_alts.bit_length() - 1)
     while step:
@@ -307,7 +336,7 @@ def sample_binary_search(probs: np.ndarray, rands: np.ndarray):
         count = np.where(ok, cand, count)
         step >>= 1
     picks = count
-    unsorted = np.isnan(cum).any(axis=1)  # missing probabilities: count one comparison at a time, as 1.x
+    unsorted = np.isnan(cum).any(axis=1)  # missing probabilities: count as inverse_cdf does
     if unsorted.any():
         bad = np.flatnonzero(unsorted)
         picks[bad] = (cum[bad, None, :] <= rands[bad, :, None]).sum(axis=2)

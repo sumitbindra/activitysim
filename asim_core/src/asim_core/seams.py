@@ -3,13 +3,14 @@ Swappable pieces ("seams").
 
 Each seam is one job inside a model step. Every seam has a **reference**
 implementation: plain NumPy, readable, and the one that must match
-ActivitySim 1.x; the runs use it. Another implementation can register under
-a name, and which one runs is then a setting, not a code change::
+ActivitySim 1.x. Alternatives register under a name, and which one runs is a
+setting, not a code change::
 
-    Engine({"sample": "my_sampler"})
+    Engine({"utilities": "accumulate", "random": "counter"})
 
 Seams not named use the reference. Each implementation declares how its
-results relate to the reference, which says how to compare them:
+results relate to the reference, which tells the experiment harness how to
+compare them:
 
 * ``exact``        identical results
 * ``approximate``  identical up to floating-point rounding, so individual
@@ -30,10 +31,10 @@ from dataclasses import dataclass
 SEAMS = {
     "lookup": "values of a column at given row positions (joins between tables): "
               "lookup(values, positions) -> values",
-    "skim_access": "how a step holds the skims it reads while it runs: "
-                   "skim_access(store, names) -> store",
-    "skim_reuse": "whether a model's formulas share the skim values they read: "
-                  "skim_reuse(s, formula_sources) -> s",
+    "skim_access": "how a step holds the skims it reads while it runs (memory-mapped, pages mapped "
+                   "up front, or copied into memory): ",
+    "skim_reuse": "whether a model's formulas share the skim values they read (each distinct "
+                  "skim looked up once per batch): skim_reuse(s, formula_sources) -> s",
     "skim_lookup": "skim values for origin/destination positions: "
                    "skim_lookup(matrix, orig_positions, dest_positions, pairs=None) -> values "
                    "(pairs: the same positions as a ZonePairs, shared by the skims looked up for them)",
@@ -110,8 +111,10 @@ def register(seam: str, name: str, agreement: str = "exact", description: str = 
 
 def _load_builtin() -> None:
     # importing these modules registers the built-in implementations
-    from . import logit, logsums, lookups, random, skim_access, skim_reuse  # noqa: F401
+    from . import alternatives, logit, logsums, lookups, random, skim_access, skim_reuse  # noqa: F401
     from .components import trip_scheduling  # noqa: F401  (its trip_attempts and trip_retries seams)
+    # optional (registers its alternatives only if JAX is installed)
+    from . import jax_backend  # noqa: F401
 
 
 def implementations(seam: str | None = None) -> list[Implementation]:

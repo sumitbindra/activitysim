@@ -35,9 +35,9 @@ way. Nothing relies on memory inherited from the main process, so a run
 behaves the same on Windows, Linux and macOS. A two-zone model's workers
 read its MAZ lookups and MAZ-to-MAZ tables as the main process does
 (``skims.open_skims``). Every process keeps the skims the whole model
-declares (``whole_model_skims``), as a run in one process would; anything a
-skim access implementation builds from them, the main process builds before
-workers start (``prepare_skims``).
+declares (``whole_model_skims``), so with ``skim_access: flipped`` they all
+read the flipped files a run in one process would; the main process builds
+any missing before workers start (``prepare_skims``).
 
 Every row's random numbers come from its own stream, seeded by its ID, so a
 household's results don't depend on which process ran it, or with which
@@ -284,7 +284,7 @@ def _worker(k: int, model: ModelFiles, steps: list[str], in_dir: str, out_dir: s
             declared: frozenset[str] | None = None, count: int = 1, sync_dir: str | None = None,
             output_dir: str | None = None, name: str | None = None):
     """One process: rebuild the steps, read its tables, run the steps, write its tables. ``declared``: the
-    skims the whole model declares (the same as the main process's). ``count``, ``sync_dir``:
+    skims the whole model declares (so the flipped files are the main process's). ``count``, ``sync_dir``:
     the group's processes and where they add up values (processes.py); ``output_dir``: the run's (the
     first process writes there what 1.x's first process writes for the run); ``name``: the process's, in
     the log (1.x's, e.g. mp_households_3)."""
@@ -432,8 +432,8 @@ IN_PROCESSES = ("households", "proto_households")
 
 def whole_model_skims(groups: Sequence[Group], components: dict, store: Store, skims, out_dir: Path):
     """The skims the whole model's steps declare, as a run in one process works them out (None without
-    skims): every group, and every worker process, keeps the same ones, so anything a skim access
-    implementation builds from them is the same as in one process."""
+    skims): every group, and every worker process, keeps the same ones, so the files a skim access
+    alternative builds from them (flipped files) are the same as in one process."""
     from .runner import Runner, declared_skims
 
     if skims is None:
@@ -444,7 +444,7 @@ def whole_model_skims(groups: Sequence[Group], components: dict, store: Store, s
 
 
 def prepare_skims(skims, engine, declared) -> None:
-    """What the skim access implementation builds when first needed (if anything), built here, once,
+    """What the skim access alternative builds when first needed (flipped files), built here, once,
     before worker processes start: so they don't each build the same files at the same time."""
     if skims is None or engine is None:
         return
