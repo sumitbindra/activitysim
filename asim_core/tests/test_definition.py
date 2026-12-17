@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from asim_core.spec import ChoiceModelDefinition, Coefficient, Term, load_choice_model
@@ -54,7 +55,8 @@ def test_coefficient_cells_can_be_arithmetic():
 def test_todays_auto_ownership_files_load():
     d = load_choice_model([MTC_CONFIGS], "auto_ownership.yaml")
     assert d.alternatives == ["cars0", "cars1", "cars2", "cars3", "cars4"]
-    assert len(d.terms) == 29
+    # one term for each row of the spec, however many the example has
+    assert len(d.terms) == len(pd.read_csv(MTC_CONFIGS / "auto_ownership.csv", comment="#"))
     assert "county_id" in d.columns_used()
     _, source = d.utility_function()
     assert "def auto_ownership_terms(c, s=None, k=None):" in source

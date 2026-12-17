@@ -66,3 +66,7 @@ coef_cars3_drivers_3,5.5131
 coef_cars2_drivers_4_up,6.3662
 coef_cars3_drivers_4_up,8.5148
 coef_cars4_drivers_4_up,9.5807
+coef_calib_auto_0,0.0
+coef_calib_auto_2,0.0
+coef_calib_auto_3,0.0
+coef_calib_auto_4,0.0
