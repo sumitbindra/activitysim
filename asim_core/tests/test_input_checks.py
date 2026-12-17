@@ -461,3 +461,55 @@ def test_reader_gives_1x_tables(example, like_asim1, tmp_path):
                     np.testing.assert_array_max_ulp(a.astype(float), b, maxulp=8)
             else:
                 assert (pd.Series(a).fillna("<NA>").astype(str) == pd.Series(b).fillna("<NA>").astype(str)).all(), where
+
+
+# --- asim_core check runs them ------------------------------------------------------------
+
+
+def _check_command(*args):
+    import subprocess
+    import sys
+
+    return subprocess.run([sys.executable, "-m", "asim_core", "check", *map(str, args)],
+                          capture_output=True, text=True, encoding="utf-8")
+
+
+def test_check_command_runs_the_input_checks(tmp_path):
+    pytest.importorskip("tables")
+    mtc = EXAMPLES / "prototype_mtc"
+    ok = _check_command("-w", mtc, "-c", "configs", "-d", "data")
+    assert ok.returncode == 0, ok.stdout[-3000:] + ok.stderr[-3000:]
+    assert "Input checks: 0 errors, 0 warnings" in ok.stdout, ok.stdout[-3000:]
+
+    # one zone with negative retail employment, a size term: the check fails and names it
+    data = _copy_data("prototype_mtc", tmp_path)
+
+    def negative(df, raw):
+        df.loc[df.index[3], raw("RETEMPN")] = -5
+
+    _rewrite(data, [mtc / "configs"], "land_use", negative)
+    bad = _check_command("-w", mtc, "-c", "configs", "-d", data)
+    assert bad.returncode == 1, bad.stdout[-3000:]
+    assert "land_use.RETEMPN: negative values in a size term" in bad.stdout, bad.stdout[-3000:]
+
+    skipped = _check_command("-w", mtc, "-c", "configs", "-d", data, "--no-input-checks")
+    assert skipped.returncode == 0, skipped.stdout[-3000:]
+    assert "Input checks" not in skipped.stdout
+
+    tables_only = _check_command("-w", mtc, "-c", "configs", "-d", data, "--no-skim-checks")
+    assert tables_only.returncode == 1 and "Skims not checked" in tables_only.stdout, tables_only.stdout[-3000:]
+
+
+def test_columns_initialize_landuse_makes_and_two_zone_skims_pass():
+    """
+    MTC extended's workplace size terms are land use columns initialize_landuse makes
+    (annotate_landuse.csv), not input columns; PSRC's land use is by MAZ, its skims by TAZ
+    (network_los.yaml's zone_system: 2). Neither is an error, with or without a skim cache.
+    """
+    pytest.importorskip("tables")
+    ext, mtc = EXAMPLES / "prototype_mtc_extended", EXAMPLES / "prototype_mtc"
+    r = check_inputs([ext / "configs", mtc / "configs"], [mtc / "data", ext / "test" / "additional_data"])
+    assert r.ok, r.text()
+    psrc = EXAMPLES / "placeholder_psrc"
+    r = check_inputs([psrc / "configs"], [psrc / "data"])
+    assert r.ok, r.text()
