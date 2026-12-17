@@ -66,9 +66,15 @@ def main(argv=None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     add_run_args(sub.add_parser("run", help="run a model, as activitysim run"))
-    check = sub.add_parser("check", help="say which steps asim_core runs and which run with 1.x's code")
+    check = sub.add_parser("check", help="say which steps asim_core runs and which run with 1.x's code, "
+                                         "and check the input data and skims")
     _add_model_args(check)
     check.add_argument("--out", metavar="FILE", help="also write the report to this file (UTF-8)")
+    check.add_argument("--no-input-checks", action="store_true",
+                       help="don't check the input tables and skims (only the steps and their formulas)")
+    check.add_argument("--no-skim-checks", action="store_true",
+                       help="check the input tables but not the skims (reading every skim value takes a "
+                            "while at full scale)")
     verify = sub.add_parser("verify", help="check a region's steps written for asim_core against 1.x's code")
     _add_model_args(verify)
     verify.add_argument("-o", "--output", metavar="PATH", default="output/verify",
@@ -316,6 +322,10 @@ def check_model(args) -> int:
     startup, status_startup = _startup_check(models, components)
     lines += startup
     status = max(status, status_startup)
+    if not getattr(args, "no_input_checks", False):
+        inputs, status_inputs = _input_checks(configs, data_dirs, skims=not getattr(args, "no_skim_checks", False))
+        lines += inputs
+        status = max(status, status_inputs)
     if bridged and not asim1_available():
         lines.append("\nActivitySim 1.x isn't installed here: the bridged steps need it (uv pip install activitysim, "
                      "or the region's own build)")
@@ -325,6 +335,32 @@ def check_model(args) -> int:
     if args.out:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
     return status
+
+
+def _input_checks(configs, data_dirs, skims: bool = True) -> tuple[list[str], int]:
+    """
+    The input tables and skims against their definitions (inputs/standard_tables.yaml and the
+    region's input_tables.yaml), the model files and each other (inputs/checks.py). Errors make
+    the check fail; warnings are listed.
+    """
+    from .inputs import DefinitionError, check_inputs
+
+    try:
+        report = check_inputs(configs, data_dirs, skims=skims)
+    except DefinitionError as e:
+        return [f"\nInput checks: the table definitions can't be read: {e}"], 1
+    except Exception as e:  # a check that can't run says so; the steps above are still checked
+        return [f"\nInput checks couldn't finish ({type(e).__name__}: {e}); "
+                "python -m asim_core.inputs runs them on their own"], 0
+    lines = ["", report.text(show_undefined=False)]
+    undefined = sum(len(c) for c in report.undefined_columns.values())
+    if undefined:
+        lines.append(f"\n{undefined} input column{'s' * (undefined != 1)} {'have' if undefined != 1 else 'has'} "
+                     "no definition, so only their use as size terms is checked: describe them in "
+                     "input_tables.yaml to check their values (python -m asim_core.inputs lists them)")
+    if not skims:
+        lines.append("Skims not checked (--no-skim-checks)")
+    return lines, 0 if report.ok else 1
 
 
 def _startup_check(models, components) -> tuple[list[str], int]:
