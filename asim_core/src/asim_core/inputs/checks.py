@@ -28,7 +28,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -391,7 +391,8 @@ class _Checker:
 
     # --- worked out from the model files ---
 
-    def check_size_terms(self, path: Path | None) -> None:
+    def check_size_terms(self, path: Path | None, annotated: Collection[str] = ()) -> None:
+        """``annotated``: land use columns initialize_landuse makes (not in the input file, so not checked here)."""
         if path is None or "land_use" not in self.tables:
             return
         terms = pd.read_csv(path, comment="#")
@@ -410,6 +411,8 @@ class _Checker:
             segs = terms.loc[weights[c] != 0, "segment"].astype(str).tolist()
             seg_text = ", ".join(segs[:6]) + (" ..." if len(segs) > 6 else "")
             if c not in lu.column_names:
+                if c in annotated:
+                    continue  # made by initialize_landuse from other columns
                 self.add(ERROR, "land_use", c, f"is a size term ({seg_text}) but is not in the land use table",
                          used_by=src)
                 continue
@@ -431,7 +434,10 @@ class _Checker:
                                 for c in present_cols])
         sizes = data @ weights[present_cols].to_numpy().T  # zones x segments
         totals = np.clip(sizes, 0, None).sum(axis=0)
+        computed = [c for c in used if c not in lu.column_names and c in annotated]
         for k, (_, row) in enumerate(terms.iterrows()):
+            if any(weights[c].iloc[k] != 0 for c in computed):
+                continue  # part of its size comes from columns initialize_landuse makes: not known yet
             if totals[k] <= 0:
                 cols_k = [c for c in present_cols if weights[c].iloc[k] != 0]
                 self.add(ERROR, "land_use", None,
@@ -785,6 +791,38 @@ def _find(configs_dirs, name) -> Path | None:
     return None
 
 
+def _two_zone(configs_dirs) -> bool:
+    """Whether network_los.yaml says zone_system: 2 (MAZs on TAZ skims)."""
+    from ..spec.legacy import read_settings
+
+    los = read_settings(configs_dirs, "network_los.yaml", mandatory=False)
+    return int(los.get("zone_system", 1) or 1) == 2
+
+
+def land_use_annotated_columns(configs_dirs) -> set[str]:
+    """
+    The land use columns initialize_landuse makes (initialize_landuse.yaml's
+    annotate_tables, as 1.x reads it): they aren't in the input file, so the
+    checks before the run can't see their values.
+    """
+    from ..spec.legacy import read_settings
+
+    settings = read_settings(configs_dirs, "initialize_landuse.yaml", mandatory=False)
+    made: set[str] = set()
+    for item in settings.get("annotate_tables") or []:
+        if item.get("tablename") != "land_use" or not item.get("annotate"):
+            continue
+        spec_file = str(item["annotate"].get("SPEC", ""))
+        path = _find(configs_dirs, spec_file if spec_file.endswith(".csv") else spec_file + ".csv")
+        if path is None:
+            continue
+        spec = pd.read_csv(path, comment="#")
+        target = next((c for c in spec.columns if str(c).strip().lower() == "target"), None)
+        if target is not None:
+            made |= {str(t).strip() for t in spec[target].dropna() if not str(t).strip().startswith("_")}
+    return made
+
+
 def _store_matches(store, omx_paths) -> bool:
     """True if the skim cache was made from these OMX files, as they are now."""
     if store is None or not omx_paths:
@@ -826,9 +864,10 @@ def check_inputs(
     specs = input_tables_from_settings(configs_dirs)
     size_terms = _find(configs_dirs, SIZE_TERMS_FILE)
     omx = omx_files_from_settings(configs_dirs, data_dirs) if skims else []
-    # two-zone skims (by MAZ) are TAZ skims underneath: those are what the files hold
-    two_zone = bool(getattr(skim_store, "two_zone", False))
-    if two_zone:
+    # two-zone skims (by MAZ) are TAZ skims underneath: those are what the files hold, so the
+    # land use's TAZ column is checked against them, not its MAZ IDs
+    two_zone = bool(getattr(skim_store, "two_zone", False)) if skim_store is not None else _two_zone(configs_dirs)
+    if two_zone and skim_store is not None:
         skim_store = skim_store.taz
     store = skim_store if skim_values == "cache" and _store_matches(skim_store, omx) else None
 
@@ -876,7 +915,7 @@ def _check(configs_dirs, data_dirs, defs, specs, size_terms, omx, store, key, t0
     tables, _, specs = read_tables(configs_dirs, data_dirs)
     checker = _Checker(defs, tables, specs, _ConfigIndex(configs_dirs))
     checker.run()
-    checker.check_size_terms(size_terms)
+    checker.check_size_terms(size_terms, land_use_annotated_columns(configs_dirs))
     from ..skims import land_use_zones_recoded, skim_period_labels
 
     n_skims = checker.check_skims(omx, land_use_zones_recoded(configs_dirs), skim_period_labels(configs_dirs),
