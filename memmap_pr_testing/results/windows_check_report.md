@@ -2,8 +2,8 @@
 
 - Windows-11-10.0.26300-SP0, Python 3.13.2, numpy 2.4.6, 24 CPUs, 30 GB memory
 
-- `main`: e945c4c00b27aaf6d7c9a77caf80ce2788973f04
-- `memmap-map-once`: c335f9a570ecfa5641806db995383769f648cb9e
+- `main`: 5f63759a2682e85ed91a50540b7e3c824546a07d
+- `memmap-map-once`: 82f5a696d11dbd7a38e45b3a94417f8063be0f31
 - runs from `src_main` import 1.x from `S:\Projects\asmin\activitysim\asim_core\work\pr_memmap_map_once\src_main\activitysim\__init__.py`
 - runs from `src_changed` import 1.x from `S:\Projects\asmin\activitysim\asim_core\work\pr_memmap_map_once\src_changed\activitysim\__init__.py`
 

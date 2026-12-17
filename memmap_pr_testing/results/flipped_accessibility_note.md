@@ -1,7 +1,7 @@
 # Note for investigation: `flipped` is very slow in SANDAG's `compute_accessibility`
 
 From the laptop's `sandag_laptop.py --work S:/asim1_pr` run on 7 December 2026, on
-`memmap-flipped` at `d16f7274`. The full-scale runs had the `location_logsum_blocks` patch,
+`memmap-flipped` at `9c504ac2`. The full-scale runs had the `location_logsum_blocks` patch,
 with 10,000 households, one process, and the script's overlays: `explicit_chunk` 100 for
 accessibility and 2,000 elsewhere.
 

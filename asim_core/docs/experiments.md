@@ -405,7 +405,7 @@ skim files hold them, so a piece would read one stretch of one period's
 skims, front to back. The logsums were the same (each trip's random draws
 made first, in 1.x's order; the second leg given the first leg's
 preprocessor results): every region matched 1.x with it. The code is in
-commit b41eb38, removed on 5 December 2026.
+commit 00be555, removed on 5 December 2026.
 
 **Measured here** (Linux, 15 GB, 4 cores; full MTC, 50,000 households,
 trip_destination alone from 1.x's saved state, flipped skims, two runs

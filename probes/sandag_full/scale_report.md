@@ -10,25 +10,25 @@ Every run, in order (several processes: a step's own memory is its processes' pe
 
 | households | skims | processes | result | steps' time, s | own peak MB (step) | process peak MB (step) | all processes' own peak MB | lowest available GB | lowest room GB | asim_core |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 1,000 | default | 1 | finished | 2,612 | 7,296 (compute_accessibility) | 23,729 (compute_disaggregate_accessibility) |  | 0.0 |  | before 292d387 |
-| 25,000 | default | 1 | failed in trip_purpose_and_destination | 21,142 | 7,353 (compute_accessibility) | 24,123 (compute_disaggregate_accessibility) |  | 0.0 |  | before 292d387 |
-| 25,000 | flipped | 1 | failed in trip_purpose_and_destination | 3,439 | 7,346 (compute_accessibility) | 23,436 (compute_disaggregate_accessibility) |  | 0.0 |  | before 292d387 |
-| 25,000 | flipped | 1 | finished | 2,490 | 7,351 (compute_accessibility) | 22,473 (compute_disaggregate_accessibility) |  | 0.5 |  | 124e3570 |
-| 100,000 | flipped | 1 | finished | 5,463 | 7,581 (write_trip_matrices) | 22,370 (compute_disaggregate_accessibility) |  | 0.6 |  | 124e3570 |
-| 250,000 | flipped | 1 | finished | 11,347 | 14,313 (write_trip_matrices) | 21,710 (trip_destination) |  | 0.5 |  | 89d2b7fd |
-| 100,000 | flipped | 4 | finished | 2,045 | 15,777 (compute_disaggregate_accessibility) | 34,741 (trip_destination) | 17,727 | 0.1 |  | 7735dd24 |
-| 100,000 | flipped | 8 | stopped: out of memory in mp_disaggregate_accessibility | 1 | 2,481 (initialize_proto_population) | 1,869 (initialize_proto_population) | 27,752 | 0.8 |  | 7735dd24 |
-| 100,000 | flipped | 6 | finished | 1,785 | 21,381 (compute_disaggregate_accessibility) | 43,717 (compute_disaggregate_accessibility) | 23,582 | 0.0 |  | 73af7102 |
-| 25,000 | flipped_sorted | 1 | finished | 2,012 | 7,354 (compute_accessibility) | 22,168 (compute_disaggregate_accessibility) | 7,298 | 0.5 |  | 39caf646 |
-| 25,000 | flipped | 1 | finished | 2,016 | 7,371 (compute_accessibility) | 22,385 (trip_destination) | 7,307 | 0.5 |  | 7db455a9 |
-| 100,000 | flipped | 4 | finished | 2,006 | 15,770 (compute_disaggregate_accessibility) | 35,258 (trip_destination) | 17,503 | 0.1 |  | 13f9c52a |
-| 100,000 | flipped | 6 | finished | 1,796 | 21,402 (compute_disaggregate_accessibility) | 43,166 (compute_disaggregate_accessibility) | 23,572 | 0.0 |  | 497a965a |
-| 25,000 | flipped_prefetch | 1 | finished | 839 | 7,353 (compute_accessibility) | 22,417 (compute_disaggregate_accessibility) | 7,220 | 0.4 |  | 76c670ab |
-| 100,000 | flipped_prefetch | 6 | stopped: out of memory in mp_disaggregate_accessibility | 1 | 2,479 (initialize_proto_population) | 1,905 (initialize_proto_population) | 21,892 | 0.0 |  | 4fd90290 |
-| 100,000 | flipped_prefetch | 4 | finished | 906 | 15,597 (compute_disaggregate_accessibility) | 38,025 (trip_destination) | 17,158 | 0.0 |  | d4d78c9c |
-| 250,000 | flipped_prefetch | 4 | finished | 1,714 | 19,210 (write_trip_matrices) | 38,496 (workplace_location) | 21,089 | 0.1 |  | c4a3a2e9 |
-| 100,000 | flipped_prefetch | 4 | finished | 914 | 16,422 (compute_disaggregate_accessibility) | 36,056 (trip_destination) | 19,170 | 0.2 | 2.3 | f7594027 |
-| 100,000 | flipped_prefetch | 4 | finished | 903 | 13,396 (trip_destination) | 36,246 (trip_destination) | 16,203 | 0.0 | 4.9 | 0242593e |
+| 1,000 | default | 1 | finished | 2,612 | 7,296 (compute_accessibility) | 23,729 (compute_disaggregate_accessibility) |  | 0.0 |  | before ac81e57 |
+| 25,000 | default | 1 | failed in trip_purpose_and_destination | 21,142 | 7,353 (compute_accessibility) | 24,123 (compute_disaggregate_accessibility) |  | 0.0 |  | before ac81e57 |
+| 25,000 | flipped | 1 | failed in trip_purpose_and_destination | 3,439 | 7,346 (compute_accessibility) | 23,436 (compute_disaggregate_accessibility) |  | 0.0 |  | before ac81e57 |
+| 25,000 | flipped | 1 | finished | 2,490 | 7,351 (compute_accessibility) | 22,473 (compute_disaggregate_accessibility) |  | 0.5 |  | 398a11e0 |
+| 100,000 | flipped | 1 | finished | 5,463 | 7,581 (write_trip_matrices) | 22,370 (compute_disaggregate_accessibility) |  | 0.6 |  | 398a11e0 |
+| 250,000 | flipped | 1 | finished | 11,347 | 14,313 (write_trip_matrices) | 21,710 (trip_destination) |  | 0.5 |  | d2fcb829 |
+| 100,000 | flipped | 4 | finished | 2,045 | 15,777 (compute_disaggregate_accessibility) | 34,741 (trip_destination) | 17,727 | 0.1 |  | 7dab65fd |
+| 100,000 | flipped | 8 | stopped: out of memory in mp_disaggregate_accessibility | 1 | 2,481 (initialize_proto_population) | 1,869 (initialize_proto_population) | 27,752 | 0.8 |  | 7dab65fd |
+| 100,000 | flipped | 6 | finished | 1,785 | 21,381 (compute_disaggregate_accessibility) | 43,717 (compute_disaggregate_accessibility) | 23,582 | 0.0 |  | e4f5ff6f |
+| 25,000 | flipped_sorted | 1 | finished | 2,012 | 7,354 (compute_accessibility) | 22,168 (compute_disaggregate_accessibility) | 7,298 | 0.5 |  | f300e18d |
+| 25,000 | flipped | 1 | finished | 2,016 | 7,371 (compute_accessibility) | 22,385 (trip_destination) | 7,307 | 0.5 |  | c99babbd |
+| 100,000 | flipped | 4 | finished | 2,006 | 15,770 (compute_disaggregate_accessibility) | 35,258 (trip_destination) | 17,503 | 0.1 |  | f187aa24 |
+| 100,000 | flipped | 6 | finished | 1,796 | 21,402 (compute_disaggregate_accessibility) | 43,166 (compute_disaggregate_accessibility) | 23,572 | 0.0 |  | b62a9577 |
+| 25,000 | flipped_prefetch | 1 | finished | 839 | 7,353 (compute_accessibility) | 22,417 (compute_disaggregate_accessibility) | 7,220 | 0.4 |  | a86bb417 |
+| 100,000 | flipped_prefetch | 6 | stopped: out of memory in mp_disaggregate_accessibility | 1 | 2,479 (initialize_proto_population) | 1,905 (initialize_proto_population) | 21,892 | 0.0 |  | 06b94dba |
+| 100,000 | flipped_prefetch | 4 | finished | 906 | 15,597 (compute_disaggregate_accessibility) | 38,025 (trip_destination) | 17,158 | 0.0 |  | 6b0c80e9 |
+| 250,000 | flipped_prefetch | 4 | finished | 1,714 | 19,210 (write_trip_matrices) | 38,496 (workplace_location) | 21,089 | 0.1 |  | 04bf981c |
+| 100,000 | flipped_prefetch | 4 | finished | 914 | 16,422 (compute_disaggregate_accessibility) | 36,056 (trip_destination) | 19,170 | 0.2 | 2.3 | 777c9dba |
+| 100,000 | flipped_prefetch | 4 | finished | 903 | 13,396 (trip_destination) | 36,246 (trip_destination) | 16,203 | 0.0 | 4.9 | 6e8456cf |
 
 ## Failed trips, and flipped files built
 

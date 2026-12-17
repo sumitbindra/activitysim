@@ -103,7 +103,7 @@ them in, and two bugs found along the way.
 | `logsum-dedupe` | 3: tour scheduling computes one mode choice logsum for all durations when the logsums don't read duration (`SHARE_LOGSUMS_ACROSS_DURATIONS`); see its section below | one |
 | `skim-label-lookups` | 4: time-of-day skim lookups map each row's time period to its skim without a Python call per row; see the section at the end | one |
 
-All five start from this fork's `main` at `e945c4c`, ActivitySim's `main` as of
+All five start from this fork's `main` at `5f63759`, ActivitySim's `main` as of
 4 December 2026. The commits are yours (your GitHub no-reply address), with
 the commit messages the pull requests need.
 
@@ -118,20 +118,20 @@ in two on 8 December, on new branches since the old one had been pushed:
 workers start) and `memmap-shared-whole-skims` (sharing, off by default).
 `memmap-flipped` isn't needed any more, and can be deleted.
 
-`all-prs-combined` (`91e0270b`) is only for testing, not a pull request:
+`all-prs-combined` (`c2fbaea3`) is only for testing, not a pull request:
 `memmap-flipped` (pull requests 1 and 2) with `logsum-dedupe` and
 `skim-label-lookups` merged in, to measure all four together, then
 `memmap-flipped`'s third and fourth commits, and, since the split,
 `memmap-shared-whole-skims` (pull requests 2 and 5 as they are now, with
-`private` the default). On it at `4e7736dd` (before the third commit), as
+`private` the default). On it at `0521f7b4` (before the third commit), as
 for each branch: `black --check`, and `activitysim.core` (300 passed, 9
 expected failures), `activitysim.abm.models` (105), `activitysim.abm.test`
 (78), `activitysim.cli` (25) and the four tests under `test/` (8) all
 passed; ARC, SEMCOG and MTC (two processes) with `flipped` were identical
-to `main` with skims in memory. At `848fcaf4` and at `91e0270b`: `black
+to `main` with skims in memory. At `a76de6de` and at `c2fbaea3`: `black
 --check` and `activitysim.core` (307 passed, 9 expected failures), also
 with deleting or replacing a file the process has mapped made to fail, as
-on Windows; at `91e0270b`, pull request 3's scheduling tests (10). Its
+on Windows; at `c2fbaea3`, pull request 3's scheduling tests (10). Its
 files from pull requests 1, 2 and 5 are `memmap-shared-whole-skims`'s, and
 from 3 and 4 their branches'. Its SANDAG full-scale runs are in
 `results/README.md`.
@@ -244,8 +244,8 @@ from 3 and 4 their branches'. Its SANDAG full-scale runs are in
   fail, as Windows does: the old test failed the same way, and nothing
   else; with the fix, the laptop script's 51 skim tests and
   `activitysim.core` (307) passed.
-- **Split in two, 8 December** (`memmap-flipped-v2` at `f097457d`,
-  `memmap-shared-whole-skims` at `a4ff7b43`): on each, `black --check` and
+- **Split in two, 8 December** (`memmap-flipped-v2` at `64d6a3ec`,
+  `memmap-shared-whole-skims` at `db27055a`): on each, `black --check` and
   the CI suites passed (`activitysim.core` 288 and 292, with 9 expected
   failures; `activitysim.abm.models` 96, `activitysim.abm.test` 78,
   `activitysim.cli` 25, `test/` 8); the three skim test files 32 and 36,
@@ -372,7 +372,7 @@ report: `report.md` in the work folder.
 
 ## Pull request 3: tour scheduling logsums shared across durations
 
-Branch `logsum-dedupe`, one commit on this fork's `main` at `e945c4c`, yours
+Branch `logsum-dedupe`, one commit on this fork's `main` at `5f63759`, yours
 (your GitHub no-reply address). It is asim1 finding 2 as a change to 1.x:
 without a `tour_departure_and_duration_segments.csv` file, and when the tour
 mode choice formulas and their preprocessor never read `duration`, tour
@@ -420,7 +420,7 @@ on pull requests 1 or 2.
 
 ## Pull request 4: time-of-day skim lookups without a Python call per row
 
-Branch `skim-label-lookups`, one commit on this fork's `main` at `e945c4c`,
+Branch `skim-label-lookups`, one commit on this fork's `main` at `5f63759`,
 yours (your GitHub no-reply address). It came from profiling 1.x's
 destination choice on full MTC: every time-of-day skim lookup
 (`odt_skims['SOV_TIME']`) mapped each row's time period to its skim with

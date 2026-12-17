@@ -7,7 +7,7 @@
 
 ## 1.x: `all-prs-combined`
 
-- commit 848fcaf4365b99d60f03367df15785a57dd69032
+- commit a76de6de73562b93e58fb4ecea3d58ee626b2e65
 - imported from `S:\asim1_pr\src\activitysim\__init__.py`
 - tests: exit 0, 51 passed, 854 warnings in 15.31s
 

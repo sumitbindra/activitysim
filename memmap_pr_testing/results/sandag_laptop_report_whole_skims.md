@@ -7,7 +7,7 @@
 
 ## 1.x: `memmap-flipped`
 
-- commit e5320996155355e4dbf3f2fa17a03c69747dce14
+- commit fb3d425b542972f141bc148322368baeec8993d4
 - imported from `S:\asim1_pr\src\activitysim\__init__.py`
 - tests: exit 0, 29 passed, 847 warnings in 10.42s
 
