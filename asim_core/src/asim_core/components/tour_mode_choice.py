@@ -1076,14 +1076,14 @@ def _assign(old, new):
 
 
 def _trace(ctx, purpose, seg_ids, local, pre_values, preprocessor, utils, probs, logsums, rands,
-           choices, alts):
+           choices, alts, id_name: str = "tour_id"):
     if preprocessor is not None:
         rows = []
         for r in local:
             for name, v in pre_values.items():
                 rows.append([seg_ids[r], name, v[r] if np.ndim(v) else v])
-        ctx.tracer.write(ctx.step, f"{purpose}.preprocessor", ["tour_id", "variable", "value"], rows)
-    header = (["tour_id"] + [f"utility_{a}" for a in alts] + [f"probability_{a}" for a in alts]
+        ctx.tracer.write(ctx.step, f"{purpose}.preprocessor", [id_name, "variable", "value"], rows)
+    header = ([id_name] + [f"utility_{a}" for a in alts] + [f"probability_{a}" for a in alts]
               + ["logsum", "random_draw", "choice"])
     rows = [[seg_ids[r]] + list(utils[r]) + list(probs[r]) + [logsums[r], rands[r, 0], alts[choices[r]]]
             for r in local]

@@ -136,6 +136,33 @@ def test_households_are_tracked_apart():
     assert r.attrs["vehicle_uses"] == {100: 1, 200: 1}
 
 
+def test_an_escorted_childs_school_tour_takes_no_car_and_rides_with_the_chauffeur():
+    # the parent drives the child to school at 6, is home at 8, and picks the child up at 14
+    t = _tours([(1, 10, "mandatory", 6, 15, "SHARED2FREE", "Car_A"),       # the child's school tour
+                (2, 10, "non_mandatory", 6, 8, "SHARED2FREE", "Car_A"),    # drop-off
+                (3, 10, "non_mandatory", 14, 15, "SHARED2FREE", "Car_A")])  # pick-up
+    cars = _vehicles([(100, 10, "Car_A", 1)])
+    # without school escorting known, the child's tour holds the car all day and the pick-up has none
+    r = _track(t, cars)
+    assert r.loc[1, "vehicle_tracking"] == "kept" and r.loc[3, "vehicle_tracking"] == "no_car"
+    # with it, the child rides in the chauffeur's car, and the car is home between the two
+    escorted = _module().chauffeur_tours(["1", "1"], [2, 3])
+    assert escorted == {1: 3}  # escorted both ways: the later bundle's chauffeur, as 1.x's tour mode choice
+    r = TRACK(t, cars, shared_ride_modes=SHARED, non_household=NON_HH, escorted=escorted)
+    assert r.loc[1].tolist() == [-1, "with_chauffeur", "Car_A"]
+    assert r.loc[2].tolist() == [100, "kept", "Car_A"] and r.loc[3].tolist() == [100, "kept", "Car_A"]
+
+
+def test_an_escorted_child_whose_chauffeur_has_no_household_car_rides_in_a_car_from_outside_it():
+    t = _tours([(1, 10, "mandatory", 6, 15, "SHARED2FREE", "Car_A"),
+                (2, 10, "mandatory", 6, 18, "DRIVEALONEFREE", "Car_A"),
+                (3, 10, "non_mandatory", 6, 8, "SHARED2FREE", "Car_A")])
+    r = TRACK(t, _vehicles([(100, 10, "Car_A", 1)]), shared_ride_modes=SHARED, non_household=NON_HH,
+              escorted={1: 3})
+    assert r.loc[3, "vehicle_tracking"] == "no_car"
+    assert r.loc[1].tolist() == [-1, "with_chauffeur", NON_HH]
+
+
 def test_tours_without_a_household_car_get_a_car_from_outside_it_only_for_car_modes():
     vehicle_for_mode = _module().vehicle_for_mode
     v = vehicle_for_mode(["WALK", "SHARED2FREE", "TNC_SINGLE", "DRIVEALONEFREE"], car_modes=["DRIVEALONEFREE"],
@@ -154,8 +181,10 @@ CAR_MODES = ["DRIVEALONEFREE", "DRIVEALONEPAY", "DRIVE_LOC", "DRIVE_LRF", "DRIVE
 TRACED_HH = 703041  # in the 500-household sample, a household with a tour that chooses again
 
 
-def _run_mtc_extended(tmp_path, car_modes_setting: str):
-    """MTC extended, 500 households, the step after tour mode choice, household TRACED_HH traced."""
+def _run_mtc_extended(tmp_path, car_modes_setting: str, trips: bool = False, traced_hh: int = TRACED_HH):
+    """MTC extended, 500 households, the step after tour mode choice, household ``traced_hh`` traced. With
+    ``trips``: also the trip step after trip mode choice, and the example's escortee count corrected (finding
+    37: as shipped, MTC extended's trip mode choice never offers drive alone)."""
     import shutil
     import subprocess
     import sys
@@ -164,12 +193,22 @@ def _run_mtc_extended(tmp_path, car_modes_setting: str):
 
     models = yaml.safe_load((MTC_EXT / "configs" / "settings.yaml").read_text(encoding="utf-8"))["models"]
     i = models.index("tour_mode_choice_simulate") + 1
+    models = models[:i] + ["household_vehicle_tracking"] + models[i:]
+    if trips:
+        j = models.index("trip_mode_choice") + 1
+        models = models[:j] + ["household_vehicle_tracking_trips"] + models[j:]
     overlay = tmp_path / "overlay"
     overlay.mkdir()
     (overlay / "settings.yaml").write_text(
-        f"inherit_settings: True\nhouseholds_sample_size: 500\ntrace_hh_id: {TRACED_HH}\n"
-        + yaml.safe_dump({"models": models[:i] + ["household_vehicle_tracking"] + models[i:]}, sort_keys=False),
-        encoding="utf-8")
+        f"inherit_settings: True\nhouseholds_sample_size: 500\ntrace_hh_id: {traced_hh}\n"
+        + yaml.safe_dump({"models": models}, sort_keys=False), encoding="utf-8")
+    if trips:
+        name = "trip_mode_choice_annotate_trips_preprocessor.csv"
+        text = (MTC_EXT / "configs" / name).read_text(encoding="utf-8")
+        wrong = "apply(lambda x: len(x.split('_')))"
+        if wrong in text:
+            (overlay / name).write_text(text.replace(wrong, "apply(lambda x: len(x.split('_')) if x else 0)"),
+                                        encoding="utf-8")
     example = STEP_FILE.parents[1]
     settings = (example / "configs" / "household_vehicle_tracking.yaml").read_text(encoding="utf-8")
     assert "CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR: unavailable" in settings
@@ -197,7 +236,9 @@ def test_mtc_extended_with_vehicle_tracking(tmp_path):
     out, log = _run_mtc_extended(tmp_path, "unavailable")
     tours = pd.read_csv(out / "final_tours.csv").set_index("tour_id")
     status = tours["vehicle_tracking"].fillna("")
-    assert {"kept", "no_car", "chose_again"} <= set(status)
+    # (in this sample every shared ride finds a car: the tours that found none were escorted children's, which
+    # now ride with their chauffeur)
+    assert {"kept", "chose_again", "with_chauffeur"} <= set(status)
     # tours that chose again have no mode that needs a household car, and no household car
     again = tours[status == "chose_again"]
     assert not again["tour_mode"].isin(CAR_MODES).any()
@@ -245,3 +286,268 @@ def test_mtc_extended_with_a_penalty_on_the_car_modes(tmp_path):
         "household_vehicle_tracking.choose_again.*.choices.csv")])
     assert len(choices)
     assert (choices[[f"utility_{m}" for m in ["DRIVEALONEFREE"]]] > -100).all().all()
+
+
+# --- trip by trip (asim_core_steps/household_vehicle_trips.py) ---------------------------------
+
+TRIPS_FILE = STEP_FILE.parent / "household_vehicle_trips.py"
+
+
+def _trips_module():
+    spec = importlib.util.spec_from_file_location("household_vehicle_trips_example", TRIPS_FILE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+TRIPS = _trips_module()
+DA = ["DRIVEALONEFREE", "DRIVEALONEPAY"]
+DT = ["DRIVE_LOC"]
+ALL = DA + SHARED + DT + ["WALK", "WALK_LOC", "TNC_SINGLE"]
+
+
+def _trip_tours(rows):
+    """rows: (tour_id, household_id, category, origin, start, vehicle_id[, parent_tour_id])"""
+    return pd.DataFrame([r if len(r) == 7 else (*r, np.nan) for r in rows],
+                        columns=["tour_id", "household_id", "tour_category", "origin", "start", "vehicle_id",
+                                 "parent_tour_id"]).set_index("tour_id")
+
+
+def _trips(rows):
+    """rows: (trip_id, tour_id, trip_num, outbound, origin, destination, mode)"""
+    df = pd.DataFrame(rows, columns=["trip_id", "tour_id", "trip_num", "outbound", "origin", "destination", "trip_mode"])
+    df["household_id"], df["depart"] = 10, 8
+    return df.set_index("trip_id")
+
+
+def _follow(trips, tours, wants=None, car_not_there=None, car_left_behind=None):
+    """The rules, with a stand-in for trip mode choice: a trip choosing again takes the mode it ``wants`` if that
+    is allowed (any mode under a penalty), else the first mode of ALL still allowed. Returns the result, the
+    chains' 'car home at the end' and the re-choices asked for (trip ID -> modes taken away, or penalised)."""
+    asked = {}
+
+    def rechoose(ids, unavailable=None, penalties=None):
+        out = []
+        for i, tid in enumerate(ids.tolist()):
+            gone = set(unavailable[i])
+            asked[tid] = sorted(gone | set(penalties[i]))
+            want = (wants or {}).get(tid)
+            out.append(want if want is not None and want not in gone else next(m for m in ALL if m not in gone))
+        return np.array(out, dtype=object)
+
+    seq = TRIPS.tour_sequences(trips, tours)
+    result, home = TRIPS.follow_cars(seq, rechoose, drive_modes=DA, shared_modes=SHARED, transit_drive_modes=DT,
+                                     all_modes=ALL, car_not_there=car_not_there, car_left_behind=car_left_behind)
+    return result, home, asked
+
+
+ONE_TOUR = _trip_tours([(1, 10, "non_mandatory", 100, 8, 500)])
+
+
+def test_a_trip_driving_from_where_the_car_isnt_chooses_again_without_the_car_modes():
+    trips = _trips([(11, 1, 1, True, 100, 200, "WALK"), (12, 1, 1, False, 200, 100, "DRIVEALONEFREE")])
+    result, home, asked = _follow(trips, ONE_TOUR)
+    assert set(asked[12]) == set(DA + DT)  # the car is at home, not at 200
+    assert result.loc[12, ["mode", "status", "drives"]].tolist() == ["SHARED2FREE", "chose_again", False]
+    assert home.loc[1]
+
+
+def test_a_trip_leaving_the_car_at_a_stop_chooses_again_and_brings_it_home():
+    trips = _trips([(11, 1, 1, True, 100, 200, "DRIVEALONEFREE"), (12, 1, 1, False, 200, 100, "WALK")])
+    result, home, asked = _follow(trips, ONE_TOUR, wants={12: "DRIVEALONEFREE"})
+    assert set(asked[12]) == set(ALL) - set(DA + SHARED)  # only the modes that take the car are left
+    assert result.loc[11, "status"] == "drove"
+    assert result.loc[12, ["mode", "status", "drives"]].tolist() == ["DRIVEALONEFREE", "chose_again", True]
+    assert home.loc[1]
+
+
+def test_a_car_left_at_a_stop_and_picked_up_later_is_fine():
+    trips = _trips([(11, 1, 1, True, 100, 200, "DRIVEALONEFREE"), (12, 1, 2, True, 200, 300, "WALK"),
+                    (13, 1, 1, False, 300, 200, "WALK"), (14, 1, 2, False, 200, 100, "DRIVEALONEFREE")])
+    result, home, asked = _follow(trips, ONE_TOUR)
+    assert not asked
+    assert result["status"].tolist() == ["drove", "", "", "drove"] and home.loc[1]
+
+
+def test_a_car_that_stays_at_home_is_not_left_behind():
+    trips = _trips([(11, 1, 1, True, 100, 200, "WALK"), (12, 1, 1, False, 200, 100, "WALK")])
+    result, home, asked = _follow(trips, ONE_TOUR)
+    assert not asked and home.loc[1] and not result["drives"].any()
+
+
+def test_drive_to_transit_leaves_the_car_at_the_lot_and_the_last_trip_takes_it_back():
+    ok = _trips([(11, 1, 1, True, 100, 200, "DRIVE_LOC"), (12, 1, 1, False, 200, 100, "DRIVE_LOC")])
+    result, home, asked = _follow(ok, ONE_TOUR)
+    assert not asked and result["status"].tolist() == ["drove", "drove"] and home.loc[1]
+    # the last trip home by walk to transit would leave the car at the lot: only drive to transit is left
+    stranded = _trips([(11, 1, 1, True, 100, 200, "DRIVE_LOC"), (12, 1, 1, False, 200, 100, "WALK_LOC")])
+    result, home, asked = _follow(stranded, ONE_TOUR)
+    assert set(ALL) - set(asked[12]) == set(DT)
+    assert result.loc[12, ["mode", "status"]].tolist() == ["DRIVE_LOC", "chose_again"] and home.loc[1]
+
+
+def test_a_drive_to_transit_trip_home_with_the_car_at_its_start_chooses_again_under_both_rules():
+    # out by drive to transit (car to the lot), back by drive to transit to a stop (car from the lot to the
+    # stop), then drive to transit again from the stop home: the car isn't at a lot (rule 1), and it would be
+    # left at the stop (rule 2). It chooses once, with both: it drives the car home.
+    trips = _trips([(11, 1, 1, True, 100, 200, "DRIVE_LOC"), (16, 1, 1, False, 200, 300, "DRIVE_LOC"),
+                    (17, 1, 2, False, 300, 100, "DRIVE_LOC")])
+    result, home, asked = _follow(trips, ONE_TOUR, wants={17: "DRIVEALONEFREE"})
+    assert set(asked) == {17}
+    assert "DRIVE_LOC" in asked[17] and "WALK" in asked[17] and "DRIVEALONEFREE" not in asked[17]
+    assert result.loc[17, ["mode", "status", "drives"]].tolist() == ["DRIVEALONEFREE", "chose_again", True]
+    assert home.loc[1]
+
+
+def test_with_no_mode_left_under_both_rules_a_trip_keeps_to_rule_1_and_leaves_the_car():
+    # as above, but trip mode choice offers this drive-to-transit trip no mode that drives (stand-in: every mode
+    # that takes the car is gone): it doesn't drive a car that isn't there; the car stays at the stop
+    trips = _trips([(11, 1, 1, True, 100, 200, "DRIVE_LOC"), (16, 1, 1, False, 200, 300, "DRIVE_LOC"),
+                    (17, 1, 2, False, 300, 100, "DRIVE_LOC")])
+    calls = []
+
+    def rechoose(ids, unavailable=None, penalties=None):
+        calls.append(sorted(unavailable[0]))
+        allowed = [m for m in ["DRIVE_LOC", "TNC_SINGLE"] if m not in unavailable[0]]
+        return np.array([allowed[0] if allowed else None], dtype=object)
+
+    seq = TRIPS.tour_sequences(trips, ONE_TOUR)
+    result, home = TRIPS.follow_cars(seq, rechoose, drive_modes=DA, shared_modes=SHARED, transit_drive_modes=DT,
+                                     all_modes=ALL)
+    assert len(calls) == 2 and "TNC_SINGLE" in calls[0] and calls[1] == DT  # both rules, then rule 1 alone
+    assert result.loc[17, ["mode", "status", "drives"]].tolist() == ["TNC_SINGLE", "left_behind", False]
+    assert not home.loc[1]
+
+
+def test_a_shared_ride_takes_the_car_only_from_where_it_is():
+    trips = _trips([(11, 1, 1, True, 100, 200, "SHARED2FREE"), (12, 1, 2, True, 200, 300, "WALK"),
+                    (13, 1, 1, False, 300, 200, "SHARED2FREE"), (14, 1, 2, False, 200, 100, "SHARED2FREE")])
+    result, home, asked = _follow(trips, ONE_TOUR)
+    # the car goes to 200; from 300 the person rides in someone else's car; from 200 they drive it home
+    assert result["status"].tolist() == ["drove", "", "rode", "drove"] and not asked and home.loc[1]
+
+
+def test_an_at_work_subtour_finds_the_car_where_its_tour_left_it():
+    tours = _trip_tours([(1, 10, "mandatory", 100, 7, 500), (2, 10, "atwork", 400, 12, 500, 1)])
+    drove = _trips([(11, 1, 1, True, 100, 400, "DRIVEALONEFREE"), (21, 2, 1, True, 400, 450, "DRIVEALONEFREE"),
+                    (22, 2, 1, False, 450, 400, "DRIVEALONEFREE"), (12, 1, 1, False, 400, 100, "DRIVEALONEFREE")])
+    result, home, asked = _follow(drove, tours)
+    assert not asked and (result["status"] == "drove").all() and home.loc[1]
+    # the tour walked to work: the subtour can't drive the household car from there
+    walked = _trips([(11, 1, 1, True, 100, 400, "WALK"), (21, 2, 1, True, 400, 450, "DRIVEALONEFREE"),
+                     (22, 2, 1, False, 450, 400, "WALK"), (12, 1, 1, False, 400, 100, "WALK")])
+    result, home, asked = _follow(walked, tours)
+    assert set(asked[21]) == set(DA + DT) and result.loc[21, "status"] == "chose_again"
+
+
+def test_with_penalties_a_trip_can_still_drive_another_car_or_leave_the_car():
+    trips = _trips([(11, 1, 1, True, 100, 200, "WALK"), (12, 1, 1, False, 200, 100, "DRIVEALONEFREE")])
+    result, home, asked = _follow(trips, ONE_TOUR, wants={12: "DRIVEALONEFREE"}, car_not_there=-2.0)
+    assert result.loc[12, ["mode", "status", "drives"]].tolist() == ["DRIVEALONEFREE", "other_car", False]
+    trips = _trips([(11, 1, 1, True, 100, 200, "DRIVEALONEFREE"), (12, 1, 1, False, 200, 100, "WALK")])
+    result, home, asked = _follow(trips, ONE_TOUR, wants={12: "WALK"}, car_left_behind=-2.0)
+    assert result.loc[12, ["mode", "status"]].tolist() == ["WALK", "left_behind"] and not home.loc[1]
+
+
+def test_trips_of_tours_without_a_household_car_are_not_followed():
+    tours = _trip_tours([(1, 10, "non_mandatory", 100, 8, -1)])
+    trips = _trips([(11, 1, 1, True, 100, 200, "WALK"), (12, 1, 1, False, 200, 100, "DRIVEALONEFREE")])
+    result, home, asked = _follow(trips, tours)
+    assert result.empty and not asked
+
+
+def _escort_trips():
+    """A chauffeur's pick-up trip (tour 1) and the escorted child's trip home (tour 2): the same leg."""
+    trips = pd.DataFrame({"trip_id": [16, 26], "tour_id": [1, 2], "origin": [300, 300], "destination": [100, 100],
+                          "depart": [15, 15], "escort_participants": ["7", "7"]}).set_index("trip_id")
+    return trips, pd.Series([1, 1], index=pd.Index([16, 26]))  # school escorting's chauffeur tour of each trip
+
+
+def test_an_escorted_childs_trip_takes_the_mode_of_the_chauffeurs_trip():
+    trips, chauf = _escort_trips()
+    modes = TRIPS.chauffeur_trip_modes(trips, chauf, ["SHARED2FREE", "WALK_LOC"], chauffeur_trips=[16])
+    assert modes.tolist() == ["SHARED2FREE", "SHARED2FREE"]  # the chauffeur's trip keeps its mode
+    # a chauffeur's trip this step didn't follow: neither changes
+    modes = TRIPS.chauffeur_trip_modes(trips, chauf, ["SHARED2FREE", "WALK_LOC"], chauffeur_trips=[])
+    assert modes.tolist() == ["SHARED2FREE", "WALK_LOC"]
+
+
+def test_1x_escortee_matching_gives_the_chauffeur_the_childs_mode():
+    """1.x's force_escortee_trip_modes_to_match_chauffeur (asim_core matches it) merges on the trip's own tour,
+    so the chauffeur's trip takes the child's mode and the child's is unchanged: why this step matches itself."""
+    from asim_core.components.trip_mode_choice import match_chauffeur_modes
+
+    trips, chauf = _escort_trips()
+    modes = match_chauffeur_modes(trips.assign(trip_mode=["SHARED2FREE", "WALK_LOC"]), chauf)
+    assert modes.tolist() == ["WALK_LOC", "WALK_LOC"]
+
+
+def _car_path_problems(trips: pd.DataFrame, tours: pd.DataFrame) -> dict:
+    """An independent check of the final trips: each followed tour's car, trip by trip (subtours inside their
+    tour), driven only from where it is, and home at the end. Counts the tours that break each rule."""
+    seq = TRIPS.tour_sequences(trips, tours)
+    modes = trips["trip_mode"].astype(object)
+    problems = {"driven where it isn't": 0, "not home at the end": 0}
+    for chain, g in seq.groupby("chain"):
+        car, bad = g["home"].iloc[0], False
+        for r in g.itertuples(index=False):
+            m = modes.loc[r.trip_id]
+            if m in DA:
+                bad |= car != r.origin
+                car = r.destination
+            elif m.startswith("DRIVE_"):
+                bad |= car != (r.origin if r.outbound else "lot")
+                car = "lot" if r.outbound else r.destination
+            elif m in SHARED and car == r.origin:
+                car = r.destination
+        problems["driven where it isn't"] += bad
+        problems["not home at the end"] += (not bad) and car != g["home"].iloc[0]
+    return problems
+
+
+TRACED_TRIPS_HH = 824558  # in the 500-household sample, its drive-alone trips leave from stops the car never reached
+
+
+@pytest.mark.skipif(not (MTC_EXT / "configs" / "settings.yaml").exists(), reason="no MTC extended example")
+def test_mtc_extended_trips_follow_the_car(tmp_path):
+    out, log = _run_mtc_extended(tmp_path, "unavailable", trips=True, traced_hh=TRACED_TRIPS_HH)
+    trips = pd.read_csv(out / "final_trips.csv").set_index("trip_id")
+    tours = pd.read_csv(out / "final_tours.csv").set_index("tour_id")
+    status = trips["vehicle_tracking"].fillna("")
+    assert {"drove", "chose_again"} <= set(status)
+    # trip mode choice's own choices broke the car's path; after the step, no tour does
+    before = trips.assign(trip_mode=trips["trip_mode_before_tracking"])
+    assert sum(_car_path_problems(before, tours).values()) > 0
+    assert _car_path_problems(trips, tours) == {"driven where it isn't": 0, "not home at the end": 0}
+    followed = tours["vehicle_back_home"] >= 0
+    assert followed.any() and (tours.loc[followed, "vehicle_back_home"] == 1).all()
+    # a trip that drives the car is a trip of a tour with that car
+    drives = trips[trips["vehicle_id"] >= 0]
+    assert set(status[drives.index]) <= {"drove", "chose_again"}
+    # escorted children take no car from home; on a leg with their chauffeur whose tour has a household car,
+    # the child's trip has the chauffeur's trip's mode (the chauffeur's trip keeps the car's)
+    escorted = tours[tours["vehicle_tracking"] == "with_chauffeur"]
+    assert len(escorted) and (escorted["vehicle_id"] == -1).all()
+    se = trips[trips["escort_participants"].notna()]
+    is_rider = pd.Series([str(p) in str(e).split("_") for p, e in zip(se["person_id"], se["escort_participants"])],
+                         index=se.index)
+    riders, drivers = se[is_rider], se[~is_rider]
+    assert (status[riders.index[riders["vehicle_id"] >= 0]].size == 0)
+    assert not (status[drivers.index] == "with_chauffeur").any()
+    legs = ["household_id", "origin", "destination", "depart", "escort_participants"]
+    pairs = riders.reset_index().merge(drivers.reset_index()[legs + ["tour_id", "trip_mode"]], on=legs,
+                                       suffixes=("", "_chauffeur"))
+    pairs = pairs[tours.loc[pairs["tour_id_chauffeur"], "vehicle_id"].to_numpy() >= 0]
+    assert len(pairs) and (pairs["trip_mode"] == pairs["trip_mode_chauffeur"]).all()
+    # the rule is in the log; the traced household's re-chosen trips have the car modes at -999 in the trace
+    assert "a trip whose mode needs the car where it isn't" in log and "chooses its mode again" in log
+    trace = out / "asim_core" / "trace"
+    traced = pd.read_csv(trace / "household_vehicle_tracking_trips.trips.csv")
+    again = traced.loc[traced["vehicle_tracking"] == "chose_again", "trip_id"].tolist()
+    assert again
+    choices = pd.concat([pd.read_csv(f) for f in trace.glob(
+        "household_vehicle_tracking_trips.choose_again.*.choices.csv")]).set_index("trip_id")
+    assert set(again) <= set(choices.index)
+    walked = [t for t in again if trips.loc[t, "trip_mode_before_tracking"] in DA]
+    assert walked and (choices.loc[walked, [f"utility_{m}" for m in DA]] == -999).all().all()
+    assert (choices.loc[again, "choice"] == trips.loc[again, "trip_mode"]).all()
