@@ -1,0 +1,82 @@
+# Time-space feasibility (asim_core_steps/time_space.py)
+#
+# Two steps asim_core runs; 1.x has neither.
+#
+# time_space_check (read only) checks, trip by trip through each person's day,
+# that each trip can leave in its scheduled hour after the person arrives from
+# their previous trip. It writes trips.time_space_late: the minutes by which the
+# earliest departure falls after the trip's hour (0: it fits).
+#
+# time_space_feasibility (right after trip_scheduling) CHANGES TRIP DEPARTURE
+# HOURS, AND TOUR START AND END HOURS, FOR SOME TRIPS AND TOURS: a trip that
+# can't leave in its hour moves to the first hour it can; later trips and tours
+# of the same person move only if they then can't leave in theirs. Departures
+# that already fit are kept. Tours start and end with their trips, later only.
+# The rule is in the run's log, and asim_core check prints it for both steps.
+
+# The last hour trips can leave in (1.x's tour departure and duration
+# alternatives end at 23).
+LAST_HOUR: 23
+
+# Minutes a person spends at a stop at least, on top of the travel (0: only
+# what travel itself takes is checked).
+DWELL_MINUTES: 0
+
+# School-escort trips leave with the children they carry: the repair step
+# doesn't move them; the person's other trips fit around them.
+KEEP_SCHOOL_ESCORT_TRIPS: True
+
+# Before trip mode choice a trip's mode isn't known: its tour's mode stands in,
+# or walking where that is faster.
+WALK_WHEN_FASTER: True
+
+# Travel minutes by mode: scale * (the sum of these skims) + plus. Skims named
+# without a time period are read for the trip's period (SOV_TIME -> SOV_TIME__AM),
+# except those in SKIMS_WITHOUT_PERIODS. A mode with outbound and inbound skims
+# reads one or the other by the trip's direction (drive to transit).
+SKIMS_WITHOUT_PERIODS: [DIST, DISTWALK, DISTBIKE]
+DEFAULT_MODE: DRIVEALONEFREE
+TRAVEL_TIME:
+  DRIVEALONEFREE: {skims: [SOV_TIME]}
+  DRIVEALONEPAY: {skims: [SOVTOLL_TIME]}
+  SHARED2FREE: {skims: [HOV2_TIME]}
+  SHARED2PAY: {skims: [HOV2TOLL_TIME]}
+  SHARED3FREE: {skims: [HOV3_TIME]}
+  SHARED3PAY: {skims: [HOV3TOLL_TIME]}
+  WALK: {skims: [DISTWALK], scale: 20}  # 3 miles an hour
+  BIKE: {skims: [DISTBIKE], scale: 5}   # 12 miles an hour
+  # transit skims are in hundredths of a minute; plus: walking to and from the stops
+  WALK_LOC: {skims: [WLK_LOC_WLK_TOTIVT, WLK_LOC_WLK_IWAIT, WLK_LOC_WLK_XWAIT, WLK_LOC_WLK_WAUX], scale: 0.01, plus: 10}
+  WALK_LRF: {skims: [WLK_LRF_WLK_TOTIVT, WLK_LRF_WLK_IWAIT, WLK_LRF_WLK_XWAIT, WLK_LRF_WLK_WAUX], scale: 0.01, plus: 10}
+  WALK_EXP: {skims: [WLK_EXP_WLK_TOTIVT, WLK_EXP_WLK_IWAIT, WLK_EXP_WLK_XWAIT, WLK_EXP_WLK_WAUX], scale: 0.01, plus: 10}
+  WALK_HVY: {skims: [WLK_HVY_WLK_TOTIVT, WLK_HVY_WLK_IWAIT, WLK_HVY_WLK_XWAIT, WLK_HVY_WLK_WAUX], scale: 0.01, plus: 10}
+  WALK_COM: {skims: [WLK_COM_WLK_TOTIVT, WLK_COM_WLK_IWAIT, WLK_COM_WLK_XWAIT, WLK_COM_WLK_WAUX], scale: 0.01, plus: 10}
+  DRIVE_LOC:
+    outbound: [DRV_LOC_WLK_TOTIVT, DRV_LOC_WLK_IWAIT, DRV_LOC_WLK_XWAIT, DRV_LOC_WLK_WAUX, DRV_LOC_WLK_DTIM]
+    inbound: [WLK_LOC_DRV_TOTIVT, WLK_LOC_DRV_IWAIT, WLK_LOC_DRV_XWAIT, WLK_LOC_DRV_WAUX, WLK_LOC_DRV_DTIM]
+    scale: 0.01
+    plus: 5
+  DRIVE_LRF:
+    outbound: [DRV_LRF_WLK_TOTIVT, DRV_LRF_WLK_IWAIT, DRV_LRF_WLK_XWAIT, DRV_LRF_WLK_WAUX, DRV_LRF_WLK_DTIM]
+    inbound: [WLK_LRF_DRV_TOTIVT, WLK_LRF_DRV_IWAIT, WLK_LRF_DRV_XWAIT, WLK_LRF_DRV_WAUX, WLK_LRF_DRV_DTIM]
+    scale: 0.01
+    plus: 5
+  DRIVE_EXP:
+    outbound: [DRV_EXP_WLK_TOTIVT, DRV_EXP_WLK_IWAIT, DRV_EXP_WLK_XWAIT, DRV_EXP_WLK_WAUX, DRV_EXP_WLK_DTIM]
+    inbound: [WLK_EXP_DRV_TOTIVT, WLK_EXP_DRV_IWAIT, WLK_EXP_DRV_XWAIT, WLK_EXP_DRV_WAUX, WLK_EXP_DRV_DTIM]
+    scale: 0.01
+    plus: 5
+  DRIVE_HVY:
+    outbound: [DRV_HVY_WLK_TOTIVT, DRV_HVY_WLK_IWAIT, DRV_HVY_WLK_XWAIT, DRV_HVY_WLK_WAUX, DRV_HVY_WLK_DTIM]
+    inbound: [WLK_HVY_DRV_TOTIVT, WLK_HVY_DRV_IWAIT, WLK_HVY_DRV_XWAIT, WLK_HVY_DRV_WAUX, WLK_HVY_DRV_DTIM]
+    scale: 0.01
+    plus: 5
+  DRIVE_COM:
+    outbound: [DRV_COM_WLK_TOTIVT, DRV_COM_WLK_IWAIT, DRV_COM_WLK_XWAIT, DRV_COM_WLK_WAUX, DRV_COM_WLK_DTIM]
+    inbound: [WLK_COM_DRV_TOTIVT, WLK_COM_DRV_IWAIT, WLK_COM_DRV_XWAIT, WLK_COM_DRV_WAUX, WLK_COM_DRV_DTIM]
+    scale: 0.01
+    plus: 5
+  # ride-hail: the drive, plus a wait
+  TNC_SINGLE: {skims: [SOV_TIME], plus: 5}
+  TNC_SHARED: {skims: [HOV2_TIME], plus: 10}
+  TAXI: {skims: [SOV_TIME], plus: 5}

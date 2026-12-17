@@ -21,3 +21,11 @@ Each step keeps its model's logic as it is, quirks included, so its results
 are 1.x's: SEMCOG's university zone override, for one, draws new zones but
 writes them to a column it then drops, so school zones and trip destinations
 stay as they were.
+
+## New steps
+
+Steps 1.x doesn't have, written for asim_core as a region would write its own:
+
+| Folder | Steps | What they do |
+|---|---|---|
+| `time_space` | `time_space_feasibility`, `time_space_check` | each person's trips fit the time their day has: a trip that can't leave in its hour, after arriving from the person's previous trip, moves to the first hour it can (see its README) |
