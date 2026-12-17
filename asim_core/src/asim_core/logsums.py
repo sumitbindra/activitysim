@@ -12,7 +12,7 @@ computed per group and copied to its rows.
 (``out_period``, ``in_period``, ``duration``, ``start``, ``end``);
 ``has_segments`` is True when tour_departure_and_duration_segments.csv gives
 representative start and end times per period (they then depend on the
-periods only). The reference groups as 1.x does.
+periods only).
 """
 
 from __future__ import annotations
@@ -29,3 +29,13 @@ def logsum_keys(read: set[str], has_segments: bool) -> list[str]:
     return ["out_period", "in_period", "duration"]
 
 
+@register("logsum_keys", "distinct_inputs", agreement="exact",
+          description="one logsum per tour and distinct value of the option columns the mode "
+                      "choice formulas actually read")
+def logsum_keys_distinct(read: set[str], has_segments: bool) -> list[str]:
+    if has_segments:
+        # representative start, end and duration depend on both periods
+        if read & {"start", "end", "duration"}:
+            return ["out_period", "in_period"]
+        return [c for c in ("out_period", "in_period") if c in read]
+    return [c for c in ("out_period", "in_period", "duration") if c in read]

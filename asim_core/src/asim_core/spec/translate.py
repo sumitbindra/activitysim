@@ -2361,6 +2361,6 @@ def compile_function(source: str, name: str, filename: str = "<asim_core-generat
     namespace = dict(RUNTIME_NAMESPACE)
     exec(compile(source, filename, "exec"), namespace)
     fn = namespace[name]
-    # kept so the source can be compiled another way (another implementation of a seam)
+    # kept so the source can be compiled another way (e.g. jax_backend.py)
     fn._asim_source, fn._asim_name = source, name
     return fn
