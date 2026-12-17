@@ -107,15 +107,15 @@ Sharrow computes in 32-bit, so its results differ from 1.x without sharrow.
 
 | Run | Program | Sample | Processes | Code |
 |---|---|---|---|---|
-| `1211-055248-asim_core-p100_p8-4b52` | asim_core | 100% | 8 | `modal-sandag-runs` 9e6496f |
-| `1211-060743-asim1-p100_prs_latest_p8-8ab8` | 1.x + 5 PRs | 100% | 8 | `all-prs-latest` 7f7df79, runner 9e6496f |
-| `1211-044508-asim_core-p100-409d` | asim_core | 100% | 16 | `modal-sandag-runs` 484148d |
-| `1211-113307-asim1-p100_sharrow_p8-b36b` | 1.x + sharrow | 100% | 8 | `modal-sandag-runs` 31e9829 |
+| `1211-055248-asim_core-p100_p8-4b52` | asim_core | 100% | 8 | `modal-sandag-runs` 622d566 |
+| `1211-060743-asim1-p100_prs_latest_p8-8ab8` | 1.x + 5 PRs | 100% | 8 | `all-prs-latest` 8743fea, runner 622d566 |
+| `1211-044508-asim_core-p100-409d` | asim_core | 100% | 16 | `modal-sandag-runs` dd4139b |
+| `1211-113307-asim1-p100_sharrow_p8-b36b` | 1.x + sharrow | 100% | 8 | `modal-sandag-runs` 8b300f5 |
 | `1211-044843-asim1-p100_chunked-df7c` | 1.x as SANDAG runs it | 100% | 16 | `modal-sandag-runs` |
 | `1211-052056-asim1-p100_chunked_p8-ca88` | 1.x as SANDAG runs it | 100% | 8 | `modal-sandag-runs` |
-| `1211-033630-asim_core-p25-3481` | asim_core | 25% | 16 | `modal-sandag-runs` 42420bd |
-| `1211-033626-asim1-p25-f158` | 1.x as SANDAG runs it | 25% | 16 | `modal-sandag-runs` 42420bd |
-| `1211-150554-asim1-p25_sharrow-dd6b` | 1.x + sharrow | 25% | 16 | `modal-sandag-runs` 31e9829 |
+| `1211-033630-asim_core-p25-3481` | asim_core | 25% | 16 | `modal-sandag-runs` 1429689 |
+| `1211-033626-asim1-p25-f158` | 1.x as SANDAG runs it | 25% | 16 | `modal-sandag-runs` 1429689 |
+| `1211-150554-asim1-p25_sharrow-dd6b` | 1.x + sharrow | 25% | 16 | `modal-sandag-runs` 8b300f5 |
 
 Each run's spec, status, summary (time per phase and per step, peak memory
 by phase), memory every 2 seconds, step profiles, log and outputs are on the

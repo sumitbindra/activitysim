@@ -5,7 +5,7 @@ household: 1,276,883. Both in 8 processes, SANDAG's own multiprocess groups,
 on identical Modal machines (8 cores, 336 GiB, preemptible). Shadow pricing
 off; otherwise SANDAG's settings.
 
-- **1.x with the five pull requests** (`all-prs-latest` at 7f7df79: 1.x's
+- **1.x with the five pull requests** (`all-prs-latest` at 8743fea: 1.x's
   main with the latest heads of the five PR branches, as TransLink's
   `test-five-prs` has them): skims as PR 2's memory-mapped flipped files
   (160 GB on disk, built before the model), whole skims shared (PR 5); 1.x's
@@ -13,7 +13,7 @@ off; otherwise SANDAG's settings.
   25,000 for accessibility) and location logsums in blocks (the harness's
   `location_logsum_blocks` patch), as planned for 1.x as SANDAG runs it at
   this scale. Run `1211-060743-asim1-p100_prs_latest_p8-8ab8`.
-- **asim_core** at 9e6496f of this branch, its default skim access (its skim
+- **asim_core** at 622d566 of this branch, its default skim access (its skim
   file, memory-mapped), no chunking. Run `1211-055248-asim_core-p100_p8-4b52`.
   (It started before the output steps' speedups were merged, so its trip
   matrices and tables were written the old way.)

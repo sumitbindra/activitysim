@@ -307,12 +307,12 @@ number, per step and run):
 
 | Households | Skims | asim_core | Result | Steps' time | Own peak |
 |---|---|---|---|---|---|
-| 1,000 | default | 2ec0413 | finished | 2,612 s (44 min) | 7.3 GB (compute_accessibility) |
-| 25,000 | default | 2ec0413 | failed in trip_purpose_and_destination | 21,142 s (5.9 h) | 7.4 GB (compute_accessibility) |
-| 25,000 | flipped | 2ec0413 | failed in trip_purpose_and_destination | 3,439 s, about 1,050 s of it building the flipped files | 7.3 GB (compute_accessibility) |
-| 25,000 | flipped | 124e357 | **finished** | 2,490 s (42 min) | 7.4 GB (compute_accessibility) |
-| 100,000 | flipped | 124e357 | **finished** | 5,463 s (1.5 h) | 7.6 GB (write_trip_matrices) |
-| 250,000 | flipped | 89d2b7f | **finished** | 11,347 s (3.2 h) | 14.3 GB (write_trip_matrices) |
+| 1,000 | default | 4c87791 | finished | 2,612 s (44 min) | 7.3 GB (compute_accessibility) |
+| 25,000 | default | 4c87791 | failed in trip_purpose_and_destination | 21,142 s (5.9 h) | 7.4 GB (compute_accessibility) |
+| 25,000 | flipped | 4c87791 | failed in trip_purpose_and_destination | 3,439 s, about 1,050 s of it building the flipped files | 7.3 GB (compute_accessibility) |
+| 25,000 | flipped | 398a11e | **finished** | 2,490 s (42 min) | 7.4 GB (compute_accessibility) |
+| 100,000 | flipped | 398a11e | **finished** | 5,463 s (1.5 h) | 7.6 GB (write_trip_matrices) |
+| 250,000 | flipped | d2fcb82 | **finished** | 11,347 s (3.2 h) | 14.3 GB (write_trip_matrices) |
 
 - **250,000 households ran in 3.2 hours of steps with 14.3 GB of own
   memory**, with flipped skims, in one process on one thread: 641,436
@@ -355,7 +355,7 @@ number, per step and run):
   and their leg mates again (4 and 7 trips, 2 iterations, as SANDAG's
   `MAX_ITERATIONS: 2`) and dropped those still failed (3 and 5). Every
   failure is a stop on the way back from MAZ 14009 or 14010, next to
-  each other: likely zones from which no sampled stop is available. Until asim_core 292d387 it stopped there instead
+  each other: likely zones from which no sampled stop is available. Until asim_core ac81e57 it stopped there instead
   (`NotImplementedError`). The failed trips and their tour's trips are
   saved as `work/scale_runs/<run>.failed_trips.csv`. In that table,
   trip_destination's output, the trips after the first failed one start
@@ -398,7 +398,7 @@ number, per step and run):
   - 100,000 households, the households' group: 1,390 s and 772 GB in 4
     processes (568 MB/s), 1,238 s and 798 GB in 6 (660 MB/s): about the
     same reads (3% more at 6), read 16% faster. Whole runs 2,006 and 1,796 s.
-- **`flipped_prefetch`** (4 December 2026, asim_core 76c670a; each
+- **`flipped_prefetch`** (4 December 2026, asim_core a86bb41; each
   batch's flipped-file pages asked of Windows at once,
   PrefetchVirtualMemory; laptop idle):
   - 25,000 households, one process, against `flipped`: trip_destination
@@ -431,7 +431,7 @@ number, per step and run):
     4.5 GB of its own; the main process's steps 394 s (write_trip_matrices
     224 s with 19.2 GB of its own, the run's highest single process). All
     processes' own peak 21.1 GB; at least 4.1 GB available counting skim
-    pages (the earlier stop rule: this run came before 6f82f6e). The
+    pages (the earlier stop rule: this run came before fca8684). The
     whole run read 213.5 GB. 2,512,179 trips, one fewer than in one
     process (multiprocess runs differ, as 1.x's do); no flipped file built.
   - **Why the main process held 10.7 GB going into the output steps** (5.9

@@ -680,7 +680,7 @@ def write_report(results=None):
                      f"{fmt(r['process_peak_mb'])} ({r['process_peak_step']})",
                      fmt(r.get("all_processes_own_peak_mb")),
                      fmt((r["min_available_mb"] or 0) / 1024, 1), fmt_gb(r.get("min_room_mb")),
-                     r.get("asim_core_commit") or "before 292d387"])
+                     r.get("asim_core_commit") or "before ac81e57"])
     L += ["Every run, in order (several processes: a step's own memory is its processes' peaks added up; "
           "all processes' own peak is the parent's reading of the processes' private bytes together, every "
           "quarter second; earlier runs didn't record it):", "",

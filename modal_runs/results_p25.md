@@ -7,7 +7,7 @@ own multiprocess groups, on identical Modal machines (16 physical cores,
 336 GiB, preemptible), at the same time. Shadow pricing off; otherwise
 SANDAG's settings. 1.x as SANDAG runs it: skims read into memory
 (`NumpyArraySkimFactory`), numexpr on, no chunking. asim_core at commit
-b9bed65 of this branch, its default skim access (its skim file,
+659017c of this branch, its default skim access (its skim file,
 memory-mapped).
 
 Runs `1211-033626-asim1-p25-f158` and `1211-033630-asim_core-p25-3481`; each
