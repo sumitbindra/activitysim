@@ -86,6 +86,7 @@ class Runner:
         skip_failed_choices: bool = False,
         fraction_of_failed_choices_allowed: float = 0.001,
         on_step_done=None,
+        day_state=None,
     ):
         """
         ``engine`` picks the implementation of each swappable piece for all
@@ -102,6 +103,8 @@ class Runner:
         on by default there; skipped.py), up to
         ``fraction_of_failed_choices_allowed`` of the households.
         ``on_step_done(step, seconds)``: called as each step finishes.
+        ``day_state``: each person's day checked after the steps that change
+        tours or trips (``day_state.py``; None: not checked).
         """
         from .skipped import SkippedHouseholds
 
@@ -123,6 +126,8 @@ class Runner:
         self.engine = engine or Engine()
         self.step_engines = dict(step_engines or {})
         self._zones_checked = False
+        self.day = day_state
+        self.day_checks: list[dict] = []  # each check's count after each step checked
 
     # --- planning and startup checks ---------------------------------------------
 
@@ -267,6 +272,8 @@ class Runner:
             logger.info("%s: done in %s%s", step,
                         log.step_summary(rec) if rec is not None else f"{time.perf_counter() - t0:,.1f} s",
                         f"; {rows}" if rows else "")
+            if self.day is not None and self.day.checks and {"tours", "trips"} & set(written):
+                self._check_day(step, store)
             if self.on_step_done is not None:
                 self.on_step_done(step, rec.wall_s if rec is not None else time.perf_counter() - t0)
             if (mode == COMPUTED and (self.components[step].optional or self.components[step].dynamic)
@@ -296,9 +303,29 @@ class Runner:
         }
         (self.out_dir / "run_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         profiler.write_csv(self.out_dir / "profile.csv")
+        if self.day_checks:
+            pd.DataFrame(self.day_checks).to_csv(self.out_dir / "day_checks.csv", index=False)
         logger.info("run: %d step%s done in %s s", len(plan), "" if len(plan) == 1 else "s",
                     f"{time.perf_counter() - run_t0:,.1f}")
         return report
+
+    def _check_day(self, step, store: Store) -> None:
+        """Every person's day after ``step`` (day_state.py): each check's count, logged and kept."""
+        from .day_state import check_day
+
+        if self.skims is None:
+            return
+        t0 = time.perf_counter()
+        names = self.day.travel.skim_names()
+        ctx = StepContext(Component(f"{step} (day checks)", lambda c: None), store, {SKIMS: names}, self.engine,
+                          self.tracer, self.base_seed, skims=self.engine.skim_access(self.skims, names),
+                          skim_names=_skim_file_names(self.skims), processes=self.processes)
+        counts = check_day(ctx, self.day, store)
+        for check, n in counts.items():
+            self.day_checks.append({"step": step, "check": check, "count": n})
+        if counts:
+            log.setup().info("%s: day checks (%.1f s): %s", step, time.perf_counter() - t0,
+                             ", ".join(f"{k} {v:,}" for k, v in counts.items()))
 
     def _declared(self, resolved: dict) -> frozenset[str]:
         if self.declared_skims is not None:

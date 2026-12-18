@@ -67,7 +67,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ..component import Component, MissingInputError, StepContext
+from ..component import SKIMS, Component, MissingInputError, StepContext
+from ..day_state import leg_minutes, load as load_day_state
 from ..seams import register
 from ..spec.legacy import find_config_file, load_global_constants, load_top_settings, read_settings
 from ..spec.translate import INDEX
@@ -122,6 +123,8 @@ def trip_scheduling(configs_dirs: Sequence[str | Path], settings_file: str = "tr
     if missing:
         raise ValueError(f"{settings_file}: the probabilities table lacks {missing}")
     info: dict = {}
+    day = load_day_state(configs_dirs)  # day_state.yaml: only the hours each trip has time to leave in
+    fit_day = day is not None and day.feasible_only and not relative
 
     resolved: dict = {}
 
@@ -153,6 +156,10 @@ def trip_scheduling(configs_dirs: Sequence[str | Path], settings_file: str = "tr
             if "depart" not in available["school_escort_trips"]:
                 raise MissingInputError("school escorting: school_escort_trips lacks depart")
             needs["school_escort_trips"] = {"depart"}
+        if fit_day:  # each trip's travel by its tour's mode (day_state.leg_minutes)
+            needs["trips"] |= {"origin", "destination"}
+            needs["tours"] |= {"tour_mode"} & set(available.get("tours", ()))
+            needs[SKIMS] = day.travel.skim_names()
         return {t: sorted(c) for t, c in needs.items()}
 
     def run(ctx: StepContext):
@@ -162,6 +169,8 @@ def trip_scheduling(configs_dirs: Sequence[str | Path], settings_file: str = "tr
                   else np.zeros(len(trips), dtype=bool))
         modelled = trips[~escort] if escort.any() else trips
         stats = info["stats"] = {"iterations": 0, "coerced": 0}
+        if fit_day:  # minutes each trip takes, and the least time at the stop after it
+            modelled = modelled.assign(day_minutes=leg_minutes(ctx, day, modelled, tours) + day.dwell)
         if relative:
             depart = relative_departures(ctx, modelled, tours, probs_spec, join_cols, base, max_iterations,
                                          resolved["bound"], stats)
@@ -169,6 +178,9 @@ def trip_scheduling(configs_dirs: Sequence[str | Path], settings_file: str = "tr
             attempts = ctx.engine.trip_attempts(ctx, modelled, tours, probs_spec, join_cols, base, logic_version,
                                                 stats)
             depart = schedule_attempts(ctx, attempts, max_iterations, logic_version, stats)
+        if fit_day:
+            day.note(STEP, trips=len(depart), forced_to_window_edge=stats["coerced"])
+            day.log(STEP)
         if np.isnan(depart).any():
             raise ValueError(f"{STEP}: {int(np.isnan(depart).sum())} trips could not be scheduled "
                              f"(1.x's drop_and_cleanup is not supported yet)")
@@ -320,6 +332,38 @@ class ArrayAttempts:
         self.probs = probs / _row_sums(probs)[:, None]  # 1.x's _clip_probs scaling, row by row, so per table row
         self.periods = np.arange(probs.shape[1]) + base
         self.fail = probs.shape[1]
+        self.minutes = t.day_minutes.to_numpy(dtype=np.float64) if "day_minutes" in t else None
+        if self.minutes is not None:
+            self._day_bounds(tours)
+
+    def _day_bounds(self, tours):
+        """day_state (FEASIBLE_ONLY): each trip's window narrowed to the hours it can leave in, after the
+        tour's trips before it from the tour's start, and in time for those after it before the tour's end
+        (never beyond 1.x's window: a trip that can't fit stays in its tour, late)."""
+        step = self.minutes
+        order = np.lexsort((self.trip_num, ~self.outbound, self.tour_id))  # each tour: outbound, then inbound
+        tid, st = self.tour_id[order], step[order]
+        first = np.r_[True, tid[1:] != tid[:-1]]
+        grp = np.cumsum(first) - 1
+        csum = np.cumsum(st)
+        base = (csum - st)[first][grp]
+        before = csum - st - base  # the tour's trips before this one
+        last = np.r_[first[1:], True]
+        after = ((csum - base)[last] - st[last])[grp] - before  # this one up to the tour's last, not counting it
+        out_total = np.bincount(grp, weights=st * self.outbound[order])[grp]
+        b = np.empty(len(st))
+        a = np.empty(len(st))
+        b[order], a[order] = before, after
+        self.out_rest = np.empty(len(st))
+        self.in_before = np.empty(len(st))
+        self.out_rest[order] = out_total - before  # outbound: from this trip to the tour's destination
+        self.in_before[order] = before - out_total  # inbound: the inbound trips before this one
+        start = tours.start.reindex(self.tour_id).to_numpy(dtype=np.float64)
+        end = tours.end.reindex(self.tour_id).to_numpy(dtype=np.float64)
+        self.ea0 = start * 60 + b
+        self.ld0 = (end + 1) * 60 - 1 - a
+        self.earliest = np.minimum(np.maximum(self.earliest, np.floor(self.ea0 / 60)), self.latest)
+        self.latest = np.maximum(np.minimum(self.latest, np.floor(self.ld0 / 60)), self.earliest)
 
     def attempt(self, m: np.ndarray, last: bool) -> np.ndarray:
         """run_trip_scheduling on arrays: departures for trips m (missing where a trip failed)."""
@@ -339,6 +383,13 @@ class ArrayAttempts:
                 earliest = np.where(is_out, earliest, max_out)
             else:
                 earliest = np.where(~is_out & ~np.isnan(max_out), max_out, earliest)
+            if self.minutes is not None:  # day_state: inbound trips leave after the tour's destination is reached
+                reach = np.where(is_out, out * 60 + self.out_rest[m], np.nan)
+                arrive = np.fmax.reduceat(reach[order], starts)[np.searchsorted(keys, tours)]
+                arrive = np.fmax(arrive, self.ea0[m] - self.in_before[m])  # from the tour's start at least
+                floor_in = np.floor((arrive + self.in_before[m]) / 60)
+                earliest = np.where(is_out | np.isnan(floor_in), earliest,
+                                    np.minimum(np.fmax(earliest, floor_in), latest))
         if (~is_out).any():
             leg = np.flatnonzero(~is_out)
             out[leg] = self._leg(False, m[leg], earliest[leg].copy(), latest[leg].copy(), last)
@@ -357,6 +408,10 @@ class ArrayAttempts:
         nxt = np.roll(rest, -1 if outbound else 1)  # the next trip scheduled in the direction
         nxt = np.where((num[rest] == count[rest]) if outbound else (num[rest] == 1), -1, nxt)
         adjust = earliest if outbound else latest  # a trip's choice bounds the next one's window
+        if self.minutes is not None:  # day_state: in minutes, the travel between included
+            bound = (self.ea0 if outbound else self.ld0)[m].copy()
+            mins = self.minutes[m]
+            lo, hi = earliest.copy(), latest.copy()
         first = True
         for i in range(int(num[rest].min()), int(num[rest].max()) + 1):
             sel = (num[rest] == i) if outbound else (num[rest] == count[rest] - i)
@@ -388,6 +443,16 @@ class ArrayAttempts:
             if has_next.any():
                 adjust[nth_next[has_next]] = np.where(np.isnan(choice[has_next]), adjust[nth[has_next]],
                                                       choice[has_next])
+                if self.minutes is not None:
+                    a, b, c = nth[has_next], nth_next[has_next], choice[has_next]
+                    if outbound:  # the next trip leaves after this one arrives
+                        leave = np.where(np.isnan(c), bound[a], np.maximum(c * 60, bound[a]))
+                        bound[b] = np.maximum(bound[b], leave + mins[a])
+                        adjust[b] = np.minimum(np.maximum(adjust[b], np.floor(bound[b] / 60)), hi[b])
+                    else:  # the trip before this one arrives before this one leaves
+                        leave = np.where(np.isnan(c), bound[a], np.minimum(c * 60 + 59, bound[a]))
+                        bound[b] = np.minimum(bound[b], leave - mins[b])
+                        adjust[b] = np.maximum(np.minimum(adjust[b], np.floor(bound[b] / 60)), lo[b])
             out[nth] = choice
             first = False
         return out

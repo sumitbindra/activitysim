@@ -63,6 +63,7 @@ import numpy as np
 import pandas as pd
 
 from ..component import SKIMS, Component, MissingInputError, StepContext
+from ..day_state import StopFit, load as load_day_state
 from ..logit import FormulaValues
 from ..skims import time_periods_from_settings
 from ..spec.legacy import (
@@ -174,6 +175,8 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
     if "CLEANUP" not in settings:
         raise ValueError(f"{settings_file}: needs CLEANUP (1.x requires it)")
     cleanup = bool(settings["CLEANUP"])
+    day = load_day_state(configs_dirs)  # day_state.yaml: only stops whose detour fits the tour's hours
+    fit_day = day is not None and day.feasible_only and not presample
     orig_col, alt_col = settings["TRIP_ORIGIN"], settings["ALT_DEST_COL_NAME"]
     primary_orig, primary_dest = settings["PRIMARY_ORIGIN"], settings["PRIMARY_DEST"]
     sample_size = int(settings["SAMPLE_SIZE"])
@@ -330,6 +333,10 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
         for t, c in tours_view.items():
             needs.setdefault(t, set()).update(c)
         needs.setdefault("land_use", set()).update(size_columns)
+        if fit_day:  # day_state.StopFit
+            needs.setdefault("tours", set()).update(
+                {"start", "end", "tour_mode", "destination"} & set(available.get("tours", ())))
+            skims |= day.travel.skim_names()
         if skims:
             needs[SKIMS] = skims
         resolved["escort"] = "school_escort_trips" in available
@@ -407,6 +414,7 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
         primary = np.asarray(primary.astype(object), dtype=object)
 
         intermediate = trip_num < trip_count
+        stop_fit = StopFit(ctx, day, trips) if fit_day else None
         if intermediate.any():
             for tnum in range(int(trip_num[intermediate].min()), int(trip_num[intermediate].max()) + 1):
                 rows = np.flatnonzero(intermediate & (trip_num == tnum))
@@ -428,6 +436,7 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
                     cols[name] = values[rows]
                 chosen = np.full(len(rows), NO_DESTINATION, dtype=np.int64)
                 seg_logsums = np.full(len(rows), np.nan)
+                fit = None if stop_fit is None else (stop_fit, stop_fit.room(tnum, origin, destination)[rows], rows)
                 for purpose in order:  # 1.x: groupby on the category (observed values, category order)
                     sel = np.flatnonzero(cols["primary_purpose"] == purpose)
                     if not len(sel):
@@ -438,7 +447,8 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
                                                 sample_defs[purpose][1], choice_defs[purpose][1], model,
                                                 resolved["bound"], sample_size, max_rows, alt_col, orig_col,
                                                 primary_orig, primary_dest, periods, stats,
-                                                sample_reads=sample_reads[purpose])
+                                                sample_reads=sample_reads[purpose],
+                                                fit=None if fit is None else (fit[0], fit[1][sel], fit[2][sel]))
                     chosen[sel] = z
                     seg_logsums[sel] = ls
                 bad = chosen == NO_DESTINATION
@@ -455,6 +465,8 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
                     failed[rows[bad]] = True
                     destination[rows[bad]] = NO_DESTINATION
                     origin[nxt[bad]] = origin[rows[bad]]
+        if stop_fit is not None:
+            day.log(ctx.step)
         return destination, origin, failed, logsums
 
     info: dict = {}
@@ -503,8 +515,9 @@ def sample_space(ctx, zones, size_terms: SizeTerms, presample: bool, bound_alts)
 
 def choose_destinations(ctx, purpose, sel, trip_ids, cols, space, objs, sample_terms, choice_terms,
                         model, bound, sample_size, max_rows, alt_col, orig_col, primary_orig, primary_dest,
-                        periods, stats, sample_reads=None):
-    """1.x's choose_trip_destination for one round's trips of one primary purpose."""
+                        periods, stats, sample_reads=None, fit=None):
+    """1.x's choose_trip_destination for one round's trips of one primary purpose. ``fit``: only the
+    zones whose detour fits the tour's hours (day_state.StopFit, each trip's room, its row)."""
     seg_ids = trip_ids[sel]
     c_seg = {k: v[sel] for k, v in cols.items()}
     pos = {"o": ctx.skim_positions(np.asarray(c_seg[orig_col], dtype=np.int64)),
@@ -524,7 +537,7 @@ def choose_destinations(ctx, purpose, sel, trip_ids, cols, space, objs, sample_t
         sample = _maz_sample(ctx, seg_ids, c_seg, taz_sample, space, max_rows)
     else:
         sample = sample_zones(ctx, seg_ids, c_seg, pos, space.zones, space.objs, sample_terms, sample_size, max_rows,
-                              alt_col, periods, reads=sample_reads, alt_values=space.alt_values)
+                              alt_col, periods, reads=sample_reads, alt_values=space.alt_values, fit=fit)
     stats["sample_rows"] += len(sample["tour"])
     if not len(sample["tour"]):
         return chosen, logsums
@@ -600,7 +613,7 @@ def _skims(ctx, pos_rows, dest_pos, period_labels, periods, taz=False):
 
 
 def sample_zones(ctx, seg_ids, c_seg, pos, zones, objs, terms, sample_size, max_rows, alt_col, periods,
-                 reads=None, alt_values=None, taz=False):
+                 reads=None, alt_values=None, taz=False, fit=None):
     """
     1.x's interaction_sample for trips: every zone, zero-probability trips
     dropped, then the draws. ``reads``: (the stops' columns the sample spec
@@ -636,6 +649,11 @@ def sample_zones(ctx, seg_ids, c_seg, pos, zones, objs, terms, sample_size, max_
         n = n_b * n_alts
         with np.errstate(all="ignore"):
             utils = ctx.engine.interaction_utilities(FormulaValues(terms_fn, c, n, batch_objs, s), coefs, n)
+        if fit is not None:  # day_state: zones whose detour doesn't fit the tour's hours aren't sampled
+            stop_fit, room, trows = fit
+            ok = stop_fit.allowed(trows[batch], room[batch], pos["o"][rows], np.tile(dest_pos_alts, n_b),
+                                  pos["p"][rows], utils)
+            utils = np.where(ok.ravel(), utils, -np.inf)
         probs, bad = ctx.engine.probabilities(utils.reshape(n_b, n_alts), shift=False)  # allow_zero_probs
         good = np.flatnonzero(~bad)
         if not len(good):

@@ -448,6 +448,7 @@ def run_model(args) -> int:
 def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
     from . import log
     from .bridge import asim1_available
+    from .day_state import load as load_day_state
     from .profiler import Profiler
     from .runner import Runner
     from .seams import Engine
@@ -507,7 +508,8 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
         trace_ids = {"accessibility": [int(trace_od[0])]} if trace_od else None
         runner = Runner([components[s] for s in models], run_dir, base_seed=base_seed, save_outputs=False,
                         trace_ids=trace_ids,
-                        engine=engine, skims=skims, output_dir=output_dir, **skip_settings)
+                        engine=engine, skims=skims, output_dir=output_dir, **skip_settings,
+                        day_state=load_day_state(configs))
         runner.run(models, store, profiler, start_note="every step from the input files")
         if runner.skipped.ids:  # as 1.x's run summary
             logger.warning("run: %s", runner.skipped.summary())

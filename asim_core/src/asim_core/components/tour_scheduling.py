@@ -77,6 +77,7 @@ from ..spec.legacy import (
     load_top_settings,
     read_settings,
 )
+from ..day_state import TourFit, load as load_day_state
 from ..timetable import FORMULA_FUNCTIONS, I_MIDDLE, TimeTable, read_tdd_alternatives
 from .annotate import assign_rows, load_preprocessor
 from .runtime import TableLookup, WrappedSkims, ZoneSkims, plain
@@ -176,6 +177,8 @@ def tour_scheduling_component(
     model, tdd_segments, destination = cfg.model, cfg.tdd_segments, cfg.destination
     new_format = cfg.language == "asim_core"
     max_rows = cfg.max_rows or max_rows
+    day = load_day_state(configs_dirs)  # day_state.yaml: only the options that fit the person's day
+    fit_day = day is not None and day.feasible_only
 
     atwork = category == "atwork"
     temps = {t.target for d in segments.values() for t in d.terms if t.target}
@@ -278,6 +281,11 @@ def tour_scheduling_component(
                 raise MissingInputError("needs the joint_tour_participants table")
             needs["tours"].add("household_id")
             needs.setdefault("joint_tour_participants", set()).update({"tour_id", "person_id", "participant_num"})
+        if fit_day:  # the tours' places and times, and every person's joint tours (day_state.TourFit)
+            needs["tours"] |= {c for c in TourFit.TOUR_COLUMNS if c in tour_cols}
+            if "joint_tour_participants" in available:
+                needs.setdefault("joint_tour_participants", set()).update({"tour_id", "person_id"})
+            skims |= day.travel.skim_names(day.travel.fastest_modes)
         if skims:
             needs[SKIMS] = skims
         resolved.update(needs={t: sorted(c) for t, c in needs.items()}, bound_pre=bound_pre,
@@ -349,6 +357,7 @@ def tour_scheduling_component(
             person_rows = tt.rows(cols["person_id"])
             prev_rows = person_rows
         chosen = np.full(n, -1, dtype=np.int64)
+        fit = TourFit(ctx, day, category, tour_ids, alts) if fit_day else None
         traced = set(tour_ids[ctx.tracer.targets("tours", tour_ids)].tolist())  # tour IDs
         kept = info["utilities"] = {}
         stats = info["stats"] = {"option_rows": 0, "logsum_rows": 0}
@@ -362,6 +371,8 @@ def tour_scheduling_component(
         applied: list = []
         for tour_num in np.unique(cols["tour_num"]):
             in_round = cols["tour_num"] == tour_num
+            if fit is not None:
+                fit.begin_round()
             if joint:  # this round's tours, each with its participants' windows combined
                 round_idx = np.flatnonzero(in_round)
                 tt = joint_round_timetable(person_tt, tour_ids[round_idx], participants, alts)
@@ -393,8 +404,10 @@ def tour_scheduling_component(
                         ctx, batch, tour_ids, cols, person_rows, previous, tt, alts,
                         terms_fn, coefs, shift, traced, logsum_plan, list(applied),
                         kept.setdefault(int(tour_num), []) if keep_utilities else None, width,
-                        prev_rows=prev_rows,
+                        prev_rows=prev_rows, fit=fit,
                     )
+                    if fit is not None:
+                        fit.chosen(tour_ids[batch], chosen[batch])
                     tt.assign(person_rows[batch], chosen[batch])
                     previous[prev_rows[batch]] = chosen[batch]
             if joint:  # book the round's choices in every participant's timetable (1.x: assign)
@@ -407,6 +420,8 @@ def tour_scheduling_component(
                 values = np.asarray(plain(cols[segment_column or "tour_type"]))[unscheduled]
                 raise ValueError(f"{step}: no spec segment for {sorted(set(values.tolist()))}")
 
+        if fit is not None:
+            day.log(step)
         out = {}
         for c in OUTPUT_COLUMNS:  # 1.x's assign_in_place: the columns' dtypes as 1.x's (school escorting reads them)
             current = ctx.column("tours", c) if c in resolved["needs"]["tours"] else None
@@ -740,9 +755,10 @@ def _segment_times(tdd_segments: pd.DataFrame, purpose) -> dict[str, tuple]:
 
 
 def _schedule_batch(ctx, batch, tour_ids, cols, person_rows, previous, tt, alts, terms_fn, coefs,
-                    shift, traced, logsum_plan, bound_alts, keep, width=None, prev_rows=None):
+                    shift, traced, logsum_plan, bound_alts, keep, width=None, prev_rows=None, fit=None):
     """Choose an option for each tour in ``batch`` (positions among the tours being scheduled).
-    ``bound_alts``: the options' derived values, applied in order."""
+    ``bound_alts``: the options' derived values, applied in order. ``fit``: only the options that fit
+    the person's day (day_state.TourFit)."""
     rows_p = person_rows[batch]
     fits = tt.available(rows_p)                        # (tours, options)
     counts = fits.sum(axis=1)
@@ -783,7 +799,16 @@ def _schedule_batch(ctx, batch, tour_ids, cols, person_rows, previous, tt, alts,
     width = int(counts.max()) if width is None else width
     padded = np.full((len(batch), width), PAD_UTILITY)
     padded[tour_ix, np.arange(n) - offsets[tour_ix]] = utils
-    probs, bad = ctx.engine.probabilities(padded, shift=shift)
+    if fit is None:
+        probs, bad = ctx.engine.probabilities(padded, shift=shift)
+    else:  # day_state: only the options that fit the person's day; a tour with none usable keeps 1.x's
+        ok = fit.allowed(batch, tour_ix, alt_ix)
+        narrowed = np.full(padded.shape, -np.inf)
+        narrowed[tour_ix[ok], (np.arange(n) - offsets[tour_ix])[ok]] = utils[ok]
+        probs, bad = ctx.engine.probabilities(narrowed, shift=shift)
+        fit.note(tours_keeping_1x_options=int(bad.sum()))
+        if bad.any():
+            probs[bad], bad[bad] = ctx.engine.probabilities(padded[bad], shift=shift)
     if bad.any():  # 1.x: skipped with their households, or the step stops
         ctx.failed_choices(f"{ctx.step}: tours with no usable probabilities: {tour_ids[batch][bad][:5].tolist()}",
                            table="tours", ids=tour_ids[batch][bad])

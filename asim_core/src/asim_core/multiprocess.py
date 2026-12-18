@@ -305,6 +305,7 @@ def _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, ou
     from . import log
     from .model import build_steps
     from .processes import ProcessGroup
+    from .day_state import load as load_day_state
     from .runner import Runner
     from .seams import Engine
     from .skims import open_skims
@@ -324,7 +325,7 @@ def _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, ou
                     skims=skims, engine=Engine(dict(model.seams)), save_outputs=False, declared_skims=declared,
                     output_dir=output_dir, processes=group, skip_failed_choices=model.skip_failed_choices,
                     fraction_of_failed_choices_allowed=model.fraction_of_failed_choices_allowed,
-                    on_step_done=_step_done(name or f"process_{k}"))
+                    on_step_done=_step_done(name or f"process_{k}"), day_state=load_day_state(model.configs))
     try:
         runner.run(steps, store, profiler, start_note=f"process {k}")
     except BaseException:
@@ -475,6 +476,7 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
     (timing None) and ends. ``output_dir``: where the steps write their files
     (default: ``<out_dir>/run/output``).
     """
+    from .day_state import load as load_day_state
     from .runner import Runner
 
     from . import log
@@ -504,7 +506,8 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
                         output_dir=output_dir, skip_failed_choices=model.skip_failed_choices,
                         fraction_of_failed_choices_allowed=model.fraction_of_failed_choices_allowed,
                         # 1.x runs it in a process named for the group: its line as each step finishes
-                        on_step_done=lambda step, secs, name=g.name: log.mp_step_done(name, step, secs))
+                        on_step_done=lambda step, secs, name=g.name: log.mp_step_done(name, step, secs),
+                        day_state=load_day_state(model.configs))
         process_steps: list = []
         if not g.sliced:  # in the main process, step by step
             # 1.x runs each group in a fresh process that reloads every table: the first checkpoint of
