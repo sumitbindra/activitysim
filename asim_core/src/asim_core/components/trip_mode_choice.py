@@ -16,6 +16,11 @@ tour's person, household, home zone) listed in
 order) the preprocessor runs (random waiting times included), then the
 nested logit chooses; ``trips.trip_mode`` is a category of '' and the
 modes, in the spec's order.
+
+Run before trip scheduling (the trips have no departure yet; 1.x can't), each
+trip's skims are its tour's start period (outbound) or end period (inbound),
+as trip destination's, so trip scheduling can fit departures to the modes
+chosen (docs/day_state.md).
 """
 
 from __future__ import annotations
@@ -93,7 +98,10 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
 
     def resolve_needs(available: Mapping[str, set[str]]) -> Needs:
         trip_cols = set(available.get("trips", set()))
-        missing = [c for c in ("tour_id", "primary_purpose", "depart", ORIG, DEST) if c not in trip_cols]
+        # before trip scheduling: each trip's period from its tour's start or end (trip_hours)
+        before = resolved["before_scheduling"] = "depart" not in trip_cols
+        when = ("outbound",) if before else ("depart",)
+        missing = [c for c in ("tour_id", "primary_purpose", *when, ORIG, DEST) if c not in trip_cols]
         if missing:
             raise MissingInputError(f"trips lack {missing}")
         tour_cols = tours_merged_columns(settings, trip_cols)
@@ -107,7 +115,9 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
         bound = model.bind(df_cols, available, dest=DEST, orig=ORIG, names=names)
         columns = bound.columns - {PERIOD, INDEX}  # (df.index: the trips' IDs, given by the model)
         needs: dict[str, set[str]] = {"trips": ({c for c in columns if c in trip_cols}
-                                                | {"tour_id", "primary_purpose", "depart", ORIG, DEST})}
+                                                | {"tour_id", "primary_purpose", *when, ORIG, DEST})}
+        if before:
+            needs.setdefault("tours", set()).update({"start", "end"})
         from_tours = sorted(c for c in columns if c not in trip_cols)
         tours_view = TOURS_VIEW.resolve(set(from_tours), available) if from_tours else {}
         for t, c in tours_view.items():
@@ -129,12 +139,12 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
             made_cols |= set(keep_cols)
         resolved["escort"] = force_escortee_mode and "school_escort_tours" in available
         if resolved["escort"]:
-            escort_cols = {"origin", "destination", "depart", "escort_participants", "tour_id"}
+            escort_cols = {"origin", "destination", "escort_participants", "tour_id"} | set(when)
             if not escort_cols <= trip_cols or "chauf_tour_id" not in available.get("school_escort_trips", ()):
                 raise MissingInputError("school escorting: trips (origin, destination, depart, escort_participants) "
                                         "and school_escort_trips.chauf_tour_id are needed")
             needs["trips"] |= escort_cols
-            needs.setdefault("school_escort_trips", set()).add("chauf_tour_id")
+            needs.setdefault("school_escort_trips", set()).update({"chauf_tour_id"} | ({"depart"} if before else set()))
         if annotations:
             bound_ann, ann_needs, _ = annotate.bind(annotations, available, {"trips": made_cols})
             resolved["annotations"] = bound_ann
@@ -150,7 +160,7 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
                         raise MissingInputError(f"{accessor}.{how}() is not available for time-of-day skims")
                     else:
                         needs[SKIMS].update(f"{key}__{p}" for p in model.periods.unique_labels)
-            needs["trips"] |= {"depart", ORIG, DEST}
+            needs["trips"] |= {*when, ORIG, DEST}
         resolved.update(bound=bound, tours_view=tours_view, from_tours=from_tours,
                         needs={t: sorted(c) for t, c in needs.items()})
         return resolved["needs"]
@@ -160,7 +170,7 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
         ids = ctx.ids("trips")
         cols = {c: np.asarray(plain(ctx.column("trips", c))) for c in resolved["needs"]["trips"]}
         cols.update(merged_tour_columns(ctx, resolved["tours_view"], resolved["from_tours"], cols["tour_id"]))
-        cols[PERIOD] = model.periods.labels_for(cols["depart"])
+        cols[PERIOD] = model.periods.labels_for(trip_hours(ctx, resolved["before_scheduling"]))
         primary = ctx.column("trips", "primary_purpose")
         order = (list(primary.categories) if isinstance(primary, pd.Categorical)
                  else sorted(set(np.asarray(primary, dtype=object))))
@@ -190,7 +200,7 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
             raise ValueError(f"{STEP}: trips without a mode (primary purposes with no coefficients?)")
         chosen = np.asarray(alternatives, dtype=object)[choices]
         if resolved.get("escort"):  # 1.x: escorted children's trips take their chauffeur's trip mode
-            chosen = escortee_trip_modes(ctx, ids, chosen)
+            chosen = escortee_trip_modes(ctx, ids, chosen, resolved["before_scheduling"])
         modes = pd.Categorical(chosen, categories=[""] + list(alternatives))
         out = {model.choice_column: modes}
         if logsum_column:
@@ -209,7 +219,7 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
 
             orig = np.asarray(plain(ctx.column("trips", ORIG)))
             dest = np.asarray(plain(ctx.column("trips", DEST)))
-            period = model.periods.labels_for(np.asarray(ctx.column("trips", "depart")))
+            period = model.periods.labels_for(trip_hours(ctx, resolved["before_scheduling"]))
             skims = SkimLookup(ctx, model.periods, ctx.skim_positions(orig), ctx.skim_positions(dest),
                                {PERIOD: period}, wrappers=TRIP_SKIM_WRAPPERS)
             annotate.run(ctx, resolved["annotations"], made, skims=skims)
@@ -232,11 +242,25 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
     )
 
 
-def escortee_trip_modes(ctx: StepContext, ids, modes) -> np.ndarray:
-    """The trips' modes with escorted children's set to their chauffeur's (``match_chauffeur_modes``)."""
-    trips = pd.DataFrame({c: plain(ctx.column("trips", c)) for c in
-                          ("origin", "destination", "depart", "escort_participants", "tour_id")},
-                         index=pd.Index(ids, name="trip_id"))
+def trip_hours(ctx: StepContext, before_scheduling: bool) -> np.ndarray:
+    """Each trip's departure hour; before trip scheduling, its tour's start (outbound) or end (inbound)."""
+    if not before_scheduling:
+        return np.asarray(ctx.column("trips", "depart"))
+    tours = pd.Index(ctx.ids("tours"))
+    rows = tours.get_indexer(np.asarray(ctx.column("trips", "tour_id")))
+    return np.where(np.asarray(ctx.column("trips", "outbound"), dtype=bool),
+                    np.asarray(ctx.column("tours", "start"), dtype=np.float64)[rows],
+                    np.asarray(ctx.column("tours", "end"), dtype=np.float64)[rows])
+
+
+def escortee_trip_modes(ctx: StepContext, ids, modes, before_scheduling: bool = False) -> np.ndarray:
+    """The trips' modes with escorted children's set to their chauffeur's (``match_chauffeur_modes``).
+    Before trip scheduling, school escorting's trips' departures are its own (school_escort_trips)."""
+    cols = ("origin", "destination", "escort_participants", "tour_id") + (() if before_scheduling else ("depart",))
+    trips = pd.DataFrame({c: plain(ctx.column("trips", c)) for c in cols}, index=pd.Index(ids, name="trip_id"))
+    if before_scheduling:
+        trips["depart"] = pd.Series(ctx.column("school_escort_trips", "depart"),
+                                    index=ctx.ids("school_escort_trips")).reindex(trips.index).to_numpy()
     trips["trip_mode"] = np.asarray(modes, dtype=object)
     chauf = pd.Series(ctx.column("school_escort_trips", "chauf_tour_id"), index=pd.Index(ctx.ids("school_escort_trips")))
     return match_chauffeur_modes(trips, chauf)

@@ -156,8 +156,8 @@ def trip_scheduling(configs_dirs: Sequence[str | Path], settings_file: str = "tr
             if "depart" not in available["school_escort_trips"]:
                 raise MissingInputError("school escorting: school_escort_trips lacks depart")
             needs["school_escort_trips"] = {"depart"}
-        if fit_day:  # each trip's travel by its tour's mode (day_state.leg_minutes)
-            needs["trips"] |= {"origin", "destination"}
+        if fit_day:  # each trip's travel by its own mode if chosen, else its tour's (day_state.leg_minutes)
+            needs["trips"] |= {"origin", "destination"} | ({"trip_mode"} & set(available["trips"]))
             needs["tours"] |= {"tour_mode"} & set(available.get("tours", ()))
             needs[SKIMS] = day.travel.skim_names()
         return {t: sorted(c) for t, c in needs.items()}

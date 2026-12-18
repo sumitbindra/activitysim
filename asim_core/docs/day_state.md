@@ -82,7 +82,7 @@ step:
 
 - **6,005 trips are late only because of their trip mode.** Trip mode choice
   comes after every time is fixed and picks a slower mode than the tour's
-  (most often walking for one trip of a car tour).
+  (most often walking for one trip of a car tour). See "Mode before time".
 - **Tour times are fixed before stops are known.** A tour whose stops don't fit
   its hours can only be squeezed: in trip scheduling, 8,272 trips had to take
   the edge of their window.
@@ -96,13 +96,55 @@ time from all of them. Every trip outside its tour's hours is a school-escort
 trip, and 44 of the 53 overlapping tours (51 of 66) involve a school-escort
 tour.
 
+## Mode before time
+
+1.x chooses trip modes after every time is fixed, so trip scheduling can only
+plan with the tour's mode. asim_core can run trip mode choice first: move
+`trip_mode_choice` above `trip_scheduling` in `settings.yaml` (1.x can't run
+that order).
+
+- **Trip mode choice** then uses each trip's tour's start period (outbound)
+  or end period (inbound) for its skims, as trip destination already does.
+  School-escort trips keep the departures school escorting gave them.
+- **Trip scheduling** with `FEASIBLE_ONLY` plans with each trip's own mode.
+
+On the MTC full region:
+
+| | 1.x | `FEASIBLE_ONLY` | mode before time | both |
+|---|---|---|---|---|
+| trips that can't leave in their hour | 16,933 | 12,546 | 16,944 | 11,042 (−35%) |
+| people with such a trip | 7,433 | 5,483 | 7,436 | 4,768 (−36%) |
+
+Mode before time costs almost nothing in the modes: 173 of 536,061 trips get
+a different mode from 1.x's order. On its own it changes nothing else, since
+trip scheduling only uses the modes with `FEASIBLE_ONLY`.
+
+Of the 11,042 trips still late with both:
+
+| Cause | Trips |
+|---|---|
+| on tours whose trips can't fit the tour's hours at all (1,717 tours, under 1%) | 5,359 |
+| a tour's first trip, late from the tour before | 2,213 |
+| on school-escort tours | 800 |
+| other trips inside a tour | 2,670 |
+
+Of those 1,717 tours, 1,568 fit their direct trip but not the stops added
+later, and 1,469 start and end in the same hour. Tour scheduling gives them
+less than an hour before stop frequency adds their stops. Stop frequency reads
+the tour's duration, so it can't simply come first.
+
 ## What a full redesign would add
 
-- Choose trip modes before, or together with, times, or time each trip after
-  its mode is known. The time-space extension does the latter as a repair step
-  and leaves 2,425 late trips.
-- Derive times from activity durations and travel, rather than choosing hours
-  first.
-- Choose a tour's stops and times together.
-- Make household-level checks part of each choice: children not left alone,
-  and a car for each car tour.
+- **Derive a tour's end from its trips:** let trip scheduling move a tour's
+  end later when its stops need it, up to the person's next commitment (the
+  time `free_time` already works out). The tour's end then follows from its
+  trips instead of being chosen first. This targets the 5,359 trips above but
+  changes tour durations, so it needs checking against calibration.
+- **Stops that fit:** stop frequency offers only the number of stops the
+  tour's hours can hold, given a least time at each stop (`DWELL_MINUTES`).
+- **Choose a tour's stops and times together.**
+- **Make household-level checks part of each choice:** children not left
+  alone, and a car for each car tour.
+
+The time-space extension instead re-times trips after mode choice, as a
+repair step, and leaves 2,425 late trips.

@@ -315,11 +315,15 @@ class TourFit:
 # --------------------------------------------------------------------------- trip legs
 
 def leg_minutes(ctx, day: DayState, trips: pd.DataFrame, tours: pd.DataFrame) -> np.ndarray:
-    """Each trip's travel minutes by its tour's mode (the trip's mode isn't chosen yet), in its tour's
-    start period (outbound) or end period (inbound), as 1.x's trip destination reads skims."""
+    """Each trip's travel minutes by its own mode if chosen (trip mode choice run first), else by its
+    tour's, in its tour's start period (outbound) or end period (inbound), as 1.x's trip destination
+    reads skims."""
     tt = day.travel
     tour_rows = tours.index.get_indexer(trips.tour_id.to_numpy())
-    mode = tours.tour_mode.to_numpy()[tour_rows] if "tour_mode" in tours else np.full(len(trips), None)
+    if "trip_mode" in trips:
+        mode = trips.trip_mode.astype(object).to_numpy()
+    else:
+        mode = tours.tour_mode.to_numpy()[tour_rows] if "tour_mode" in tours else np.full(len(trips), None)
     outbound = trips.outbound.to_numpy(dtype=bool)
     hour = np.where(outbound, tours.start.to_numpy()[tour_rows], tours.end.to_numpy()[tour_rows]).astype(int)
     o = ctx.skim_positions(trips.origin.to_numpy().astype(np.int64))
