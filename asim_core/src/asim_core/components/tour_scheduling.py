@@ -415,6 +415,8 @@ def tour_scheduling_component(
                 tdds = pd.Series(chosen[round_idx], index=tour_ids[round_idx]).reindex(mine.tour_id).to_numpy()
                 person_tt.assign(person_tt.rows(mine.person_id.to_numpy()), tdds)
                 tt = person_tt
+            if fit is not None and not atwork:  # hours freed by tours that gave way (day_state GIVE_WAY)
+                fit.rebook(person_tt)
             unscheduled = in_round & (chosen < 0)
             if unscheduled.any():
                 values = np.asarray(plain(cols[segment_column or "tour_type"]))[unscheduled]
@@ -427,6 +429,13 @@ def tour_scheduling_component(
             current = ctx.column("tours", c) if c in resolved["needs"]["tours"] else None
             new = chosen.astype(np.int64) if c == "tdd" else alts[c][chosen]
             out[c] = assign_rows(current, len(ids), rows_in_table, new)
+        if fit is not None and fit.gave_way:  # earlier tours that end earlier, giving way (day_state GIVE_WAY)
+            gave = np.fromiter(fit.gave_way, dtype=np.int64)
+            ends = np.array([fit.gave_way[r] for r in gave])
+            starts = np.asarray(out["start"])[gave]
+            for c, v in (("end", ends), ("duration", ends - starts), ("tdd", fit.tdd_of(starts, ends))):
+                out[c] = np.array(out[c], copy=True)
+                out[c][gave] = v
         if atwork:
             return {"tours": out}
         return {"tours": out, "person_windows": person_tt.to_columns()}
@@ -802,9 +811,9 @@ def _schedule_batch(ctx, batch, tour_ids, cols, person_rows, previous, tt, alts,
     if fit is None:
         probs, bad = ctx.engine.probabilities(padded, shift=shift)
     else:  # day_state: only the options that fit the person's day; a tour with none usable keeps 1.x's
-        ok = fit.allowed(batch, tour_ix, alt_ix)
+        ok, cost = fit.allowed(batch, tour_ix, alt_ix)  # cost: an earlier tour giving way (GIVE_WAY)
         narrowed = np.full(padded.shape, -np.inf)
-        narrowed[tour_ix[ok], (np.arange(n) - offsets[tour_ix])[ok]] = utils[ok]
+        narrowed[tour_ix[ok], (np.arange(n) - offsets[tour_ix])[ok]] = utils[ok] + cost[ok]
         probs, bad = ctx.engine.probabilities(narrowed, shift=shift)
         fit.note(tours_keeping_1x_options=int(bad.sum()))
         if bad.any():

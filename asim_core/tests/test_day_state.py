@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from asim_core.day_state import free_time, late_trips, load, tour_fits
+from asim_core.day_state import end_earlier, free_time, late_trips, load, tour_fits
 
 
 def test_free_time_between_tours():
@@ -40,3 +40,22 @@ def test_off_without_the_settings_file(tmp_path):
     assert load([tmp_path]) is None
     (tmp_path / "day_state.yaml").write_text("FEASIBLE_ONLY: False\nCHECKS: False\n")
     assert load([tmp_path]) is None
+
+
+def test_an_earlier_tour_gives_way():
+    # work 8-16 (leaves home at 8:00, 40 minutes there, 45 back); a child's lesson tour in hour 16, 20 minutes
+    # each way: home from work at 16:45 at the earliest, lesson at 17:05, back out of hour 16: doesn't fit.
+    # Leaving work in hour 15 instead (home 15:45), it does: one hour earlier, the work tour ends at 15.
+    back = np.full((2, 25), 45.0)
+    hours, new_end = end_earlier(np.array([8, 8]), np.array([16, 16]), np.array([480.0, 480]), np.array([40.0, 40]),
+                                 back, np.array([4.0, 8.0]), 2, np.array([16, 16]), np.array([16, 16]),
+                                 np.array([20.0, 20]), np.array([20.0, 20]), np.array([1e9, 1e9]), 0)
+    # the second work tour must last 8 hours: it can't end earlier
+    assert hours.tolist() == [1, 0] and new_end[0] == 15
+
+
+def test_free_time_gives_each_tour_its_leaving_minute():
+    _, _, leave = free_time(1, np.array([0, 0]), np.array([13, 8]), np.array([15, 12]), np.array([30.0, 40]),
+                            np.array([30.0, 40]), 0, leaves=True)
+    # in the order given: the 13-15 tour can leave at 13:00 (back from work at 12:40); work at 8:00
+    assert leave.tolist() == [13 * 60, 8 * 60]

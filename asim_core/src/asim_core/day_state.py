@@ -23,6 +23,12 @@ leave in their hour. ``day_state.yaml`` turns on (docs/day_state.md):
 
   Where no option fits, the step offers 1.x's options, as without the
   setting, and logs how often.
+* ``GIVE_WAY`` (with FEASIBLE_ONLY): a fixed tour (a joint tour, or a type
+  in ``FIXED``) that doesn't fit after the person's earlier flexible tour (a
+  type in ``FLEXIBLE``) is offered anyway if that tour can end up to
+  ``MAX_HOURS_EARLIER`` hours earlier (keeping ``MIN_HOURS``), at
+  ``UTILITY_PER_HOUR`` per hour in the fixed tour's utility; chosen, the
+  earlier tour ends earlier (leaving work early to make a child's lesson).
 * ``CHECKS``: after each step that changes tours or trips, every person's
   day is checked and the counts logged and written to ``day_checks.csv``:
   tours that overlap, subtours outside their work tour, trips outside
@@ -45,6 +51,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+from .timetable import I_END
 
 SETTINGS_FILE = "day_state.yaml"
 BIG = 1e9  # minutes: no bound
@@ -134,6 +142,7 @@ class DayState:
     checks: bool
     dwell: float
     travel: TravelTimes
+    give_way: dict | None = None  # GIVE_WAY: FIXED, FLEXIBLE, MIN_HOURS, MAX_HOURS_EARLIER, UTILITY_PER_HOUR
     counts: dict = field(default_factory=dict)  # step -> what happened (options offered, fallbacks)
 
     def note(self, step: str, **counts):
@@ -156,34 +165,40 @@ def load(configs_dirs) -> DayState | None:
     s = read_settings([Path(d) for d in configs_dirs], SETTINGS_FILE, mandatory=False)
     if not s or not (s.get("FEASIBLE_ONLY") or s.get("CHECKS")):
         return None
+    gw = s.get("GIVE_WAY")
+    give_way = None if not gw else {
+        "FIXED": set(gw.get("FIXED") or []), "FLEXIBLE": set(gw.get("FLEXIBLE") or []),
+        "MIN_HOURS": dict(gw.get("MIN_HOURS") or {}), "MAX_HOURS_EARLIER": int(gw.get("MAX_HOURS_EARLIER", 1)),
+        "UTILITY_PER_HOUR": float(gw.get("UTILITY_PER_HOUR", 0.0))}
     return DayState(feasible_only=bool(s.get("FEASIBLE_ONLY")), checks=bool(s.get("CHECKS")),
                     dwell=float(s.get("DWELL_MINUTES", 0)),
-                    travel=TravelTimes(s, time_periods_from_settings(configs_dirs)))
+                    travel=TravelTimes(s, time_periods_from_settings(configs_dirs)), give_way=give_way)
 
 
 # --------------------------------------------------------------------------- tour scheduling
 
-def free_time(n_rows, rows, start, end, out, inn, dwell, floor=None, ceiling=None):
+def free_time(n_rows, rows, start, end, out, inn, dwell, floor=None, ceiling=None, leaves=False):
     """
     The time a person (row) has between tours already scheduled: ``free_from[r, h]``, the earliest
     minute r is back from the tours ending in hour h or before; ``leave_by[r, h]``, the latest minute r
     can leave home for the tours starting in hour h or later and still fit them. ``rows``, ``start``,
     ``end`` (hours), ``out``, ``inn`` (minutes there and back): the tours. ``floor``, ``ceiling``: each
     row's own bounds (a work tour's subtours: arriving at work, the last minute to leave it).
+    ``leaves``: also each tour's earliest minute to leave home (in the tours' order).
     """
     free_from = np.full((n_rows, HOURS), -BIG) if floor is None else np.repeat(floor[:, None], HOURS, axis=1)
     leave_by = np.full((n_rows, HOURS), BIG) if ceiling is None else np.repeat(ceiling[:, None], HOURS, axis=1)
     if not len(rows):
-        return free_from, leave_by
+        return (free_from, leave_by, np.empty(0)) if leaves else (free_from, leave_by)
     order = np.lexsort((end, start, rows))
     r, s, e, o, i = rows[order], start[order] * 60.0, end[order] * 60.0, out[order], inn[order]
     first = np.r_[True, r[1:] != r[:-1]]
     pos = np.arange(len(r)) - np.maximum.accumulate(np.where(first, np.arange(len(r)), 0))
-    arrive, latest = np.empty(len(r)), np.empty(len(r))
+    arrive, latest, gone_at = np.empty(len(r)), np.empty(len(r)), np.empty(len(r))
     back = free_from[:, 0].copy()
     for k in range(int(pos.max()) + 1):  # forward: the earliest each tour can be done
         m = pos == k
-        leave = np.maximum(s[m], back[r[m]] + dwell)
+        leave = gone_at[m] = np.maximum(s[m], back[r[m]] + dwell)
         arrive[m] = np.maximum(e[m], leave + o[m] + dwell) + i[m]
         back[r[m]] = arrive[m]
     gone = leave_by[:, 0].copy()
@@ -196,6 +211,10 @@ def free_time(n_rows, rows, start, end, out, inn, dwell, floor=None, ceiling=Non
     free_from = np.maximum.accumulate(free_from, axis=1)
     np.minimum.at(leave_by, (r, start[order]), latest)
     leave_by = np.minimum.accumulate(leave_by[:, ::-1], axis=1)[:, ::-1]
+    if leaves:
+        each = np.empty(len(r))
+        each[order] = gone_at
+        return free_from, leave_by, each
     return free_from, leave_by
 
 
@@ -206,6 +225,31 @@ def tour_fits(free_from, leave_by, rows, start, end, out, inn, dwell) -> np.ndar
     return (leave <= start * 60 + 59) & (last <= end * 60 + 59) & (last + inn + dwell <= leave_by[rows, end])
 
 
+def end_earlier(prev_start, prev_end, prev_leave, prev_out, prev_in_by_hour, min_hours, max_hours,
+                start, end, out, inn, leave_by_end, dwell):
+    """
+    GIVE_WAY: for tours from hour ``start`` to ``end`` (``out``, ``inn``: minutes there and back) that don't
+    fit after the person's tour before (``prev_*``: its hours, the minute it leaves home, the minutes out
+    and, by hour, back; ``min_hours``: the least it may last), the fewest hours (1 to ``max_hours``) that
+    tour would have to end earlier for them to fit, and its new end hour; 0 hours where none is enough.
+    ``leave_by_end``: the latest minute the person can be back for what follows.
+    """
+    n = len(start)
+    hours, new_end = np.zeros(n, dtype=np.int64), np.zeros(n, dtype=np.int64)
+    for k in range(1, max_hours + 1):
+        e2 = np.asarray(prev_end, dtype=np.int64) - k
+        valid = e2 >= prev_start + min_hours
+        done = np.maximum(e2 * 60.0, prev_leave + prev_out + dwell)  # it leaves for home in its new last hour
+        valid &= done <= e2 * 60 + 59
+        home = done + prev_in_by_hour[np.arange(n), np.clip(e2, 0, HOURS - 1)]
+        leave = np.maximum(start * 60.0, home + dwell)
+        last = np.maximum(end * 60.0, leave + out + dwell)
+        fits = valid & (leave <= start * 60 + 59) & (last <= end * 60 + 59) & (last + inn + dwell <= leave_by_end)
+        new = fits & (hours == 0)
+        hours[new], new_end[new] = k, e2[new]
+    return hours, new_end
+
+
 class TourFit:
     """
     Tour scheduling with FEASIBLE_ONLY: of the options that fit the person's timetable (1.x's), those
@@ -213,7 +257,8 @@ class TourFit:
     each round of tours, ``allowed`` on each batch's options.
     """
 
-    TOUR_COLUMNS = ["person_id", "tour_category", "origin", "destination", "start", "end", "parent_tour_id"]
+    TOUR_COLUMNS = ["person_id", "tour_category", "tour_type", "origin", "destination", "start", "end",
+                    "parent_tour_id"]
 
     def __init__(self, ctx, day: DayState, category: str, tour_ids, alts):
         self.ctx, self.day, self.category, self.alts = ctx, day, category, alts
@@ -244,12 +289,56 @@ class TourFit:
             self.persons = self.persons.union(pd.Index(pd.unique(p.person_id.to_numpy())))
             self.members = p
         self.cat = tours.tour_category.astype(str).to_numpy()
+        # GIVE_WAY: which tours are fixed (others give way to them) and which flexible (may end earlier)
+        gw = self.give_way = day.give_way if not self.atwork else None
+        kind = tours.tour_type.astype(str).to_numpy() if "tour_type" in tours else np.full(n, "")
+        self.fixed = np.zeros(n, dtype=bool)
+        self.flexible = np.zeros(n, dtype=bool)
+        self.min_hours = np.zeros(n)
+        if gw:
+            self.fixed = np.isin(kind, list(gw["FIXED"])) | np.isin(self.cat, list(gw["FIXED"])) | (self.cat == "joint")
+            self.flexible = np.isin(kind, list(gw["FLEXIBLE"])) & ~np.isin(self.cat, ["joint", "atwork"]) & ~self.fixed
+            self.min_hours = np.array([gw["MIN_HOURS"].get(k, 0) for k in kind], dtype=np.float64)
+        self.gave_way: dict[int, int] = {}  # table row -> its new end hour
+        self._freed: list = []  # (person, start, old end, new end) of tours that gave way, to free in the timetable
+        self._tdd = {(int(a), int(b)): i for i, (a, b) in enumerate(zip(alts["start"], alts["end"]))}
+        self._gw = None
+
+    def tdd_of(self, start, end) -> np.ndarray:
+        """The departure-return option for each (start, end)."""
+        return np.array([self._tdd[(int(a), int(b))] for a, b in zip(start, end)], dtype=np.int64)
 
     def chosen(self, tour_ids, tdd):
-        """Book choices made: the tours' start and end."""
+        """Book choices made: the tours' start and end, and the earlier tours that give way to them."""
         rows = pd.Index(self.ids).get_indexer(tour_ids)
         self.start[rows] = self.alts["start"][tdd]
         self.end[rows] = self.alts["end"][tdd]
+        if self._gw is not None:
+            tour_ix, alt_ix = self._last
+            pair, prev, new_end = self._gw
+            took = alt_ix[pair] == np.asarray(tdd)[tour_ix[pair]]
+            for r, e in zip(prev[took], new_end[took]):
+                r, e = int(r), int(e)
+                if e >= self.end[r]:
+                    continue
+                self._freed.append((self.tours.person_id.to_numpy()[r], int(self.start[r]), int(self.end[r]), e))
+                self.gave_way[r] = self.end[r] = e
+            self.note(gave_way=int(took.sum()),
+                      hours_earlier=int((self.end_before[prev[took]] - new_end[took]).sum()) if took.any() else 0)
+        self._gw = None
+
+    def rebook(self, timetable):
+        """Free, in the timetable, the hours of the tours that gave way: hours after the new end are free again,
+        the old end hour keeps only what other tours booked there, the new end hour is the tour's end."""
+        for person, start, old, new in self._freed:
+            row = timetable.rows(np.array([person]))[0]
+            col = dict(zip(timetable.periods, range(len(timetable.periods))))
+            w = timetable.windows[row]
+            for hour in range(new + 1, old):
+                w[col[hour]] = 0
+            w[col[old]] &= ~I_END
+            w[col[new]] = (w[col[new]] | I_END) if new == start else I_END
+        self._freed = []
 
     def begin_round(self):
         tt = self.day.travel
@@ -274,6 +363,7 @@ class TourFit:
         idx = np.flatnonzero(sub)
         s, e = self.start[idx].astype(int), self.end[idx].astype(int)
         out, inn = self.out[idx, h[s]], self.inn[idx, h[e]]
+        el_idx = idx  # each row's tour (a joint tour's once per participant)
         if not self.atwork and self.members is not None:  # joint tours: in every participant's day
             joint = self.cat[idx] == "joint"
             if joint.any():
@@ -282,31 +372,75 @@ class TourFit:
                 keep = ~joint
                 rows = np.r_[rows[keep], self.persons.get_indexer(m.person_id.to_numpy())]
                 pick = np.r_[np.flatnonzero(keep), m.k.to_numpy()]
-                s, e, out, inn = s[pick], e[pick], out[pick], inn[pick]
+                s, e, out, inn, el_idx = s[pick], e[pick], out[pick], inn[pick], idx[pick]
         n_rows = len(self.rows_of) if self.atwork else len(self.persons)
-        self.free_from, self.leave_by = free_time(n_rows, rows, s, e, out, inn, self.day.dwell, floor, ceiling)
+        self.free_from, self.leave_by, leave = free_time(n_rows, rows, s, e, out, inn, self.day.dwell, floor,
+                                                         ceiling, leaves=True)
+        if self.give_way and not self.atwork:  # each person's tour before each hour (GIVE_WAY)
+            self.el = dict(idx=el_idx, start=s, end=e, out=out, leave=leave)
+            key = (e * 100 + s).astype(np.int64) * len(rows) + np.arange(len(rows))
+            grid = np.full((n_rows, HOURS), -1, dtype=np.int64)
+            np.maximum.at(grid, (rows, e), key)
+            grid = np.maximum.accumulate(grid, axis=1)
+            self.prev_el = np.where(grid >= 0, grid % max(len(rows), 1), -1)
+            if not hasattr(self, "end_before"):
+                self.end_before = self.end.copy()
 
-    def allowed(self, batch, tour_ix, alt_ix) -> np.ndarray:
-        """For each (tour, option) pair of 1.x's (``tour_ix``: positions in ``batch``), whether it fits the day."""
+    def allowed(self, batch, tour_ix, alt_ix):
+        """For each (tour, option) pair of 1.x's (``tour_ix``: positions in ``batch``): whether it fits the
+        day, and what it costs in utility (GIVE_WAY: the person's earlier flexible tour ending earlier)."""
         tables = self.mine[batch[tour_ix]]
         s, e = self.alts["start"][alt_ix].astype(int), self.alts["end"][alt_ix].astype(int)
         h = self.day.travel.hour_label
         out, inn = self.out[tables, h[s]], self.inn[tables, h[e]]
+        cost = np.zeros(len(tour_ix))
+        self._gw, self._last = None, (tour_ix, alt_ix)
         if self.atwork:
             ok = tour_fits(self.free_from, self.leave_by, self.prow_of_tour[tables], s, e, out, inn,
                            self.day.dwell)
-        elif self.category == "joint":
+            self.note(tours=len(batch), options=len(tour_ix), options_fitting=int(ok.sum()))
+            return ok, cost
+        if self.category == "joint":  # one row per (option, participant)
             m = self.members.assign(r=self.persons.get_indexer(self.members.person_id.to_numpy()))
-            ok = np.ones(len(tour_ix), dtype=bool)
-            pairs = pd.DataFrame({"tour_id": self.ids[tables], "pair": np.arange(len(tour_ix))}).merge(m, on="tour_id")
-            each = tour_fits(self.free_from, self.leave_by, pairs.r.to_numpy(), s[pairs.pair], e[pairs.pair],
-                             out[pairs.pair], inn[pairs.pair], self.day.dwell)
-            np.logical_and.at(ok, pairs.pair.to_numpy(), each)
+            rows = pd.DataFrame({"tour_id": self.ids[tables], "pair": np.arange(len(tour_ix))}).merge(m, on="tour_id")
+            pair, r = rows.pair.to_numpy(), rows.r.to_numpy()
         else:
-            rows = self.persons.get_indexer(self.tours.person_id.to_numpy()[tables])
-            ok = tour_fits(self.free_from, self.leave_by, rows, s, e, out, inn, self.day.dwell)
+            pair = np.arange(len(tour_ix))
+            r = self.persons.get_indexer(self.tours.person_id.to_numpy()[tables])
+        fits = tour_fits(self.free_from, self.leave_by, r, s[pair], e[pair], out[pair], inn[pair], self.day.dwell)
+        row_cost = np.zeros(len(pair))
+        if self.give_way:  # a fixed tour that doesn't fit: does it if the tour before ends earlier?
+            can = np.flatnonzero(~fits & self.fixed[tables[pair]])
+            k, new_end, prev = self._give_way(r[can], s[pair[can]], e[pair[can]], out[pair[can]], inn[pair[can]])
+            gw = can[k > 0]
+            fits[gw] = True
+            row_cost[gw] = k[k > 0] * self.give_way["UTILITY_PER_HOUR"]
+            self._gw = (pair[gw], prev[k > 0], new_end[k > 0])
+            self.note(options_if_an_earlier_tour_gives_way=int(len(np.unique(pair[gw]))))
+        ok = np.ones(len(tour_ix), dtype=bool)
+        np.logical_and.at(ok, pair, fits)
+        np.add.at(cost, pair, row_cost)
+        cost[~ok] = 0.0
         self.note(tours=len(batch), options=len(tour_ix), options_fitting=int(ok.sum()))
-        return ok
+        return ok, cost
+
+    def _give_way(self, r, s, e, out, inn):
+        """For rows (person r, a fixed tour s..e that doesn't fit): the fewest hours k the person's tour before
+        it would have to end earlier for it to fit (0: can't), that tour's new end and its table row."""
+        gw, el = self.give_way, self.el
+        k_out, new_end, prev = np.zeros(len(r), dtype=np.int64), np.zeros(len(r)), np.full(len(r), -1)
+        pe = self.prev_el[r, s] if len(r) else np.empty(0, dtype=np.int64)
+        c = np.flatnonzero(pe >= 0)
+        c = c[self.flexible[el["idx"][pe[c]]]]
+        if not len(c):
+            return k_out, new_end, prev
+        x = pe[c]
+        ti = el["idx"][x]
+        k, e2 = end_earlier(el["start"][x], el["end"][x], el["leave"][x], el["out"][x],
+                            self.inn[ti][:, self.day.travel.hour_label], self.min_hours[ti], gw["MAX_HOURS_EARLIER"],
+                            s[c], e[c], out[c], inn[c], self.leave_by[r[c], e[c]], self.day.dwell)
+        k_out[c], new_end[c], prev[c] = k, e2, ti
+        return k_out, new_end, prev
 
     def note(self, **counts):
         self.day.note(self.ctx.step, **counts)
