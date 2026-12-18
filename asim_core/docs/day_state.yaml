@@ -38,6 +38,13 @@ VEHICLES:
   # hour a tour leaves is free for it), as the vehicle tracking example did.
   TIMES: minutes
 
+  # By default a household's cars are as many interchangeable cars as auto ownership
+  # says, and a tour uses one if its mode is in MODES_NEEDING_A_HOUSEHOLD_CAR or
+  # SHARED_RIDE_MODES: what every region has. True: the region's own vehicle models
+  # instead (vehicle type choice's vehicles table and vehicle allocation's
+  # selected_vehicle), which MTC extended has.
+  USE_VEHICLE_MODELS: True
+
   # Tour modes in which a household member may drive or ride: two such tours of the
   # same household leaving in the same period may be one car trip.
   SHARED_RIDE_MODES:

@@ -68,6 +68,7 @@ import numpy as np
 import pandas as pd
 
 from ..component import SKIMS, Component, MissingInputError, StepContext
+from .. import day_state as day_state_module
 from ..day_state import leg_minutes, load as load_day_state
 from ..seams import register
 from ..spec.legacy import find_config_file, load_global_constants, load_top_settings, read_settings
@@ -360,10 +361,15 @@ class ArrayAttempts:
         self.in_before[order] = before - out_total  # inbound: the inbound trips before this one
         start = tours.start.reindex(self.tour_id).to_numpy(dtype=np.float64)
         end = tours.end.reindex(self.tour_id).to_numpy(dtype=np.float64)
-        self.ea0 = start * 60 + b
-        self.ld0 = (end + 1) * 60 - 1 - a
-        self.earliest = np.minimum(np.maximum(self.earliest, np.floor(self.ea0 / 60)), self.latest)
-        self.latest = np.maximum(np.minimum(self.latest, np.floor(self.ld0 / 60)), self.earliest)
+        P = self.period = day_state_module.PERIOD  # minutes in a departure period
+        self.base_earliest = self.earliest.copy()  # 1.x's set_tour_hour: an inbound trip after the tour's subtours
+        # outbound departures decided so far, kept across attempts (an attempt may retry only inbound trips)
+        self.decided = np.full(len(self.ids), np.nan)
+        _, self.tour_of = np.unique(self.tour_id, return_inverse=True)
+        self.ea0 = start * P + b
+        self.ld0 = (end + 1) * P - 1 - a
+        self.earliest = np.minimum(np.maximum(self.earliest, np.floor(self.ea0 / P)), self.latest)
+        self.latest = np.maximum(np.minimum(self.latest, np.floor(self.ld0 / P)), self.earliest)
 
     def attempt(self, m: np.ndarray, last: bool) -> np.ndarray:
         """run_trip_scheduling on arrays: departures for trips m (missing where a trip failed)."""
@@ -383,13 +389,25 @@ class ArrayAttempts:
                 earliest = np.where(is_out, earliest, max_out)
             else:
                 earliest = np.where(~is_out & ~np.isnan(max_out), max_out, earliest)
-            if self.minutes is not None:  # day_state: inbound trips leave after the tour's destination is reached
-                reach = np.where(is_out, out * 60 + self.out_rest[m], np.nan)
-                arrive = np.fmax.reduceat(reach[order], starts)[np.searchsorted(keys, tours)]
-                arrive = np.fmax(arrive, self.ea0[m] - self.in_before[m])  # from the tour's start at least
-                floor_in = np.floor((arrive + self.in_before[m]) / 60)
-                earliest = np.where(is_out | np.isnan(floor_in), earliest,
-                                    np.minimum(np.fmax(earliest, floor_in), latest))
+            if self.minutes is not None:
+                self.decided[m[leg]] = out[leg]
+        if self.minutes is not None and (~is_out).any():
+            # day_state: inbound trips leave after the tour's destination is reached and after its at-work subtours
+            # are back (the bound 1.x's update_tour_earliest drops), and never before the tour's outbound trips
+            # decided so far, in this attempt or an earlier one, so that no trip leaves before the one before it
+            dec, t = self.decided, self.tour_of
+            n_tours = int(t.max()) + 1
+            done = np.flatnonzero(self.outbound & ~np.isnan(dec))
+            last_out = np.full(n_tours, -np.inf)
+            np.fmax.at(last_out, t[done], dec[done])
+            reach = np.full(n_tours, -np.inf)
+            np.fmax.at(reach, t[done], dec[done] * self.period + self.out_rest[done])
+            tm = t[m]
+            own = np.where(is_out, earliest, np.fmax(np.fmax(earliest, self.base_earliest[m]), last_out[tm]))
+            latest = np.maximum(latest, own)
+            arrive = np.fmax(reach[tm], self.ea0[m] - self.in_before[m])  # from the tour's start at least
+            floor_in = np.floor((arrive + self.in_before[m]) / self.period)
+            earliest = np.where(is_out, earliest, np.maximum(own, np.minimum(floor_in, latest)))
         if (~is_out).any():
             leg = np.flatnonzero(~is_out)
             out[leg] = self._leg(False, m[leg], earliest[leg].copy(), latest[leg].copy(), last)
@@ -446,13 +464,13 @@ class ArrayAttempts:
                 if self.minutes is not None:
                     a, b, c = nth[has_next], nth_next[has_next], choice[has_next]
                     if outbound:  # the next trip leaves after this one arrives
-                        leave = np.where(np.isnan(c), bound[a], np.maximum(c * 60, bound[a]))
+                        leave = np.where(np.isnan(c), bound[a], np.maximum(c * self.period, bound[a]))
                         bound[b] = np.maximum(bound[b], leave + mins[a])
-                        adjust[b] = np.minimum(np.maximum(adjust[b], np.floor(bound[b] / 60)), hi[b])
+                        adjust[b] = np.minimum(np.maximum(adjust[b], np.floor(bound[b] / self.period)), hi[b])
                     else:  # the trip before this one arrives before this one leaves
-                        leave = np.where(np.isnan(c), bound[a], np.minimum(c * 60 + 59, bound[a]))
+                        leave = np.where(np.isnan(c), bound[a], np.minimum((c + 1) * self.period - 1, bound[a]))
                         bound[b] = np.minimum(bound[b], leave - mins[b])
-                        adjust[b] = np.maximum(np.minimum(adjust[b], np.floor(bound[b] / 60)), lo[b])
+                        adjust[b] = np.maximum(np.minimum(adjust[b], np.floor(bound[b] / self.period)), lo[b])
             out[nth] = choice
             first = False
         return out

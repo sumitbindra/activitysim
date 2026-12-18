@@ -2,7 +2,9 @@
 
 import numpy as np
 
-from asim_core.day_state import end_earlier, free_time, late_trips, load, tour_fits
+import pandas as pd
+
+from asim_core.day_state import end_earlier, fallback_cars, free_time, late_trips, load, tour_fits
 
 
 def test_free_time_between_tours():
@@ -62,3 +64,14 @@ def test_free_time_gives_each_tour_its_times():
     assert each["leave"].tolist() == [13 * 60, 8 * 60]
     assert each["back"].tolist() == [15 * 60 + 30, 12 * 60 + 40]
     assert each["latest"].tolist() == [13 * 60 + 59, 8 * 60 + 59]
+
+
+def test_cars_from_auto_ownership():
+    # no vehicle models: each household's auto ownership as interchangeable cars; a car for the car-mode tours
+    owned = pd.Series([2, 0, 1], index=pd.Index([10, 11, 12], name="household_id"))
+    modes = pd.Series(["DRIVEALONE", "WALK", "SHARED2", "PNR_MR"], index=pd.Index([1, 2, 3, 4], name="tour_id"))
+    cars, selected = fallback_cars(owned, modes, {"MODES_NEEDING_A_HOUSEHOLD_CAR": ["DRIVEALONE", "PNR_MR"],
+                                                  "SHARED_RIDE_MODES": ["SHARED2"]})
+    assert cars.household_id.tolist() == [10, 10, 12] and cars.vehicle_num.tolist() == [1, 2, 1]
+    assert cars.index.tolist() == [1001, 1002, 1201] and (cars.vehicle_type == "car").all()
+    assert selected.tolist() == ["car", None, "car", "car"]

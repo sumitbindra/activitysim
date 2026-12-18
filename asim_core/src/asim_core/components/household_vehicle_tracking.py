@@ -82,7 +82,7 @@ import numpy as np
 import pandas as pd
 
 from ..component import SKIMS, Component
-from ..day_state import tour_times, vehicle_settings
+from ..day_state import fallback_cars, tour_times, vehicle_settings
 from ..spec.legacy import read_settings
 from .tour_mode_choice import escortee_tour_modes, tour_mode_choice_component
 
@@ -252,6 +252,10 @@ def _categorical(values, current) -> pd.Categorical:
 def household_vehicle_tracking(configs_dirs) -> Component:
     day, s = vehicle_settings(configs_dirs)
     timed = str(s.get("TIMES", "minutes")).lower() != "hours"  # on the day state's timeline (minutes)
+    # the household's cars: by default as many interchangeable cars as auto ownership says, a car for each tour
+    # whose mode drives one (day_state.fallback_cars); USE_VEHICLE_MODELS: the region's own vehicle models
+    # (vehicle type choice's vehicles table, vehicle allocation's selected_vehicle)
+    use_models = bool(s.get("USE_VEHICLE_MODELS", False))
     shared_ride_modes = list(s.get("SHARED_RIDE_MODES") or [])
     carpool_together = bool(s.get("SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR", True))
     non_household = s.get("NON_HOUSEHOLD_VEHICLE", "non_hh_veh")
@@ -284,9 +288,18 @@ def household_vehicle_tracking(configs_dirs) -> Component:
             else "tours with no household car free keep their mode, with a car from outside the household")
 
     def resolve_needs(available):
-        tour_cols = set(TOUR_COLUMNS) | ({"parent_tour_id"} & set(available.get("tours", ()))) \
-            | set(_occupancy_columns(available))
-        needs = {"tours": tour_cols, "vehicles": set(VEHICLE_COLUMNS)}
+        tours_have = set(available.get("tours", ()))
+        tour_cols = set(TOUR_COLUMNS) | ({"parent_tour_id"} & tours_have)
+        if use_models:
+            if "vehicles" not in available or "selected_vehicle" not in tours_have:
+                from ..component import MissingInputError
+
+                raise MissingInputError("USE_VEHICLE_MODELS: needs the vehicles table and tours.selected_vehicle "
+                                        "(vehicle type choice and vehicle allocation)")
+            needs = {"tours": tour_cols | set(_occupancy_columns(available)), "vehicles": set(VEHICLE_COLUMNS)}
+        else:  # the cars from auto ownership; 1.x's selected_vehicle (if any) updated for tours that lose theirs
+            needs = {"tours": (tour_cols - {"selected_vehicle"}) | ({"selected_vehicle"} & tours_have),
+                     "households": {"auto_ownership"}}
         if "escort_bundles" in available:  # school escorting: escorted children ride in their chauffeur's car
             needs["escort_bundles"] = {"school_tour_ids", "chauf_tour_id"}
         if timed:  # each tour's minutes on its people's day: the travel by its mode, every person's tours
@@ -306,7 +319,15 @@ def household_vehicle_tracking(configs_dirs) -> Component:
     def run(ctx):
         logger.info("%s: %s", STEP, rule)
         tours = ctx.table_frame("tours")
-        vehicles = ctx.table_frame("vehicles", VEHICLE_COLUMNS)
+        region_selected = None
+        if not use_models:  # each household's cars from auto ownership, interchangeable
+            hh = ctx.table_frame("households", ["auto_ownership"])
+            vehicles, selected = fallback_cars(hh.auto_ownership, tours.tour_mode, s)
+            if "selected_vehicle" in tours.columns:
+                region_selected = tours["selected_vehicle"]
+            tours = tours.assign(selected_vehicle=selected)
+        else:
+            vehicles = ctx.table_frame("vehicles", VEHICLE_COLUMNS)
         escorted = {}
         if ctx.has("escort_bundles") and "chauf_tour_id" in ctx.declared("escort_bundles"):
             escorted = chauffeur_tours(ctx.column("escort_bundles", "school_tour_ids"),
@@ -371,6 +392,15 @@ def household_vehicle_tracking(configs_dirs) -> Component:
         counts = pd.Series(status).value_counts()
         logger.info("%s: %s", STEP, ", ".join(f"{k} {v}" for k, v in counts.items() if k))
         uses = result.attrs["vehicle_uses"]
+        if not use_models:  # the tracking's columns; 1.x's selected_vehicle, if any, only for tours that lost theirs
+            out.update({"vehicle_id": result["vehicle_id"].to_numpy(dtype=np.int64),
+                        "vehicle_tracking": pd.Categorical(status, categories=STATUSES)})
+            if region_selected is not None:
+                lost = (status == NO_CAR) | (modes != modes_before)
+                values = region_selected.astype(object).to_numpy().copy()
+                values[lost] = vehicle[lost]
+                out["selected_vehicle"] = _categorical(list(values) + [non_household], region_selected)[:-1]
+            return {"tours": out}
         before = tours["selected_vehicle"]
         # 1.x's vehicle allocation columns: the tour's car at every occupancy, for the tours tracked here
         # (1.x's annotations after this step, at at-work subtour mode choice, set selected_vehicle again
@@ -396,7 +426,12 @@ def household_vehicle_tracking(configs_dirs) -> Component:
     tour_out = ["vehicle_id", "vehicle_tracking", "selected_vehicle", "selected_vehicle_allocated"]
     if mode_choice is not None:
         tour_out += ["tour_mode", "tour_mode_before_tracking"] + ([logsum_column] if logsum_column else [])
+
     def resolve_provides(available):
+        if not use_models:
+            keep = {"selected_vehicle"} & set(available.get("tours", ()))
+            return {"tours": [c for c in tour_out if c != "selected_vehicle_allocated"
+                              and (c != "selected_vehicle" or keep)]}
         return {"tours": tour_out + _occupancy_columns(available), "vehicles": ["vehicle_uses"]}
 
     return Component(

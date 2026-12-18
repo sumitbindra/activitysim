@@ -26,6 +26,15 @@ in minutes:
   `household_vehicle_tracking_trips`, `src/asim_core/components/`): which car
   each tour takes, on the same timeline. A car is free for a tour if it is back
   home by the latest minute the tour can leave, as the people's timeline says.
+  - **By default:** the household's cars come from auto ownership, which every
+    region has. They're interchangeable, and a tour uses one if its mode drives
+    one (drive alone, drive to transit, shared ride).
+  - **`USE_VEHICLE_MODELS: True`:** uses the region's own vehicle models instead
+    (vehicle type choice's cars, vehicle allocation's car per tour), for the
+    regions that have them (MTC extended does).
+
+Times are in the region's own periods (`network_los.yaml`'s
+`skim_time_periods`): hours for MTC, half hours for MWCOG and ARC.
 
 One settings file, `day_state.yaml`, turns each part on. Without it, runs give
 1.x's results exactly. The MTC examples' file is `docs/day_state.yaml`.
@@ -105,7 +114,9 @@ match 1.x value for value. A run is judged in two ways instead:
 
 ## Results: MTC example, full region, 50,000 households
 
-These are two runs on the same inputs, two processes each.
+These are two runs on the same inputs, two processes each. They're from the
+first version of `FEASIBLE_ONLY`; trip scheduling has since kept two more 1.x
+bounds, which takes late trips to 12,073 (see "People and cars together").
 
 | | 1.x | `FEASIBLE_ONLY` |
 |---|---|---|
@@ -145,45 +156,92 @@ tour.
 
 ## People and cars together
 
-MTC full region, 50,000 households, two processes, 1.x's step order (no mode
-before time, no giving way). Every run is checked the same way, on the final
-tables, with cars by the minute:
+### MTC, full region
 
-| | 1.x | people (`FEASIBLE_ONLY`) | cars by hour | cars (`VEHICLES`) | both |
-|---|---|---|---|---|---|
-| households short of cars | 6,914 | 6,782 | 492 | 0 | 0 |
-| trips driving a car that is elsewhere | 18,499 | 18,505 | 0 | 0 | 0 |
-| cars left away from home | 10,841 | 10,826 | 21 | 22 | 22 |
-| trips that can't leave in their hour | 16,933 | 12,546 | 15,999 | 15,992 | 11,374 |
-| tours that overlap | 53 | 66 | 53 | 53 | 66 |
+50,000 households, two processes, 1.x's step order (no mode before time, no
+giving way). Each run's own checks after its last step:
 
-- **Cars by the hour aren't enough:** tracking cars by 1.x's hours (as the
-  vehicle tracking example did) leaves 492 households where a car is booked for
-  a tour before it is actually back. On the people's timeline, none.
-- **Fixing the cars helps the people too:** cars alone cut late trips by 6%.
-  Trips that had walked away from the car, or taken one that wasn't there,
-  choose again, often driving, which is faster. Together with `FEASIBLE_ONLY`:
-  11,374 late trips, a third fewer than 1.x, against 12,546 with the people
-  part alone.
+| | 1.x | people (`FEASIBLE_ONLY`) | both, MTC's vehicle models | both, car counts (the default) |
+|---|---|---|---|---|
+| households short of cars | 6,914 | 6,782 | 0 | 1 |
+| trips driving a car that is elsewhere | 18,499 | 18,505 | 0 | 0 |
+| cars left away from home | 10,841 | 10,826 | 22 | 22 |
+| trips that can't leave in their hour | 16,933 | 12,073 (−29%) | 10,912 (−36%) | 10,890 (−36%) |
+| trips that leave before the trip before them | 359 | 200 | 200 | 200 |
+| tours that overlap | 53 | 66 | 66 | 66 |
+
+- **Car counts do as well as the vehicle models.** Tours that chose again:
+  4,370 against 4,300. Late trips: 10,890 against 10,912. Mode shares are
+  within 0.05 points of each other.
+- **Tracking cars by 1.x's hours isn't enough.** An earlier run with `TIMES:
+  hours`, as the vehicle tracking example did, left 492 households where a car
+  is booked for a tour before it is actually back. On the people's timeline,
+  none.
+- **Fixing the cars helps the people too.** Cars alone cut late trips by 6%:
+  trips that had walked away from the car, or taken one that wasn't there,
+  choose again, often driving, which is faster.
 - **The two parts don't get in each other's way.** The cars change modes and
   leave times alone; the people change times and leave modes alone:
 
-  | Change against 1.x, in points | people | cars | both |
-  |---|---|---|---|
-  | start-hour shares (largest) | 0.97 (joint) | 0.05 | 0.97 (joint) |
-  | duration shares (largest) | 1.75 (joint) | 0.13 | 1.75 (joint) |
-  | tour mode shares (largest) | 0.02 | 2.25 (drive alone) | 2.21 (drive alone) |
-  | trip mode shares (largest) | 0.03 | 1.48 (drive alone) | 1.44 (drive alone) |
-  | departure-hour shares (largest) | 0.17 | 0.01 | 0.17 |
+  | Change against 1.x, in points | people | both |
+  |---|---|---|
+  | start-hour shares (largest) | 0.97 (joint) | 0.97 (joint) |
+  | duration shares (largest) | 1.75 (joint) | 1.75 (joint) |
+  | tour mode shares (largest) | 0.02 | 2.21 (drive alone) |
+  | trip mode shares (largest) | 0.03 | 1.44 (drive alone) |
+  | departure-hour shares (largest) | 0.17 | 0.16 |
 
 - **Drive alone drops about 2 points** among tours: those that found no
-  household car free choose again without it (4,300 of them). That's the
-  correction the car steps exist for. 1.x's mode constants were calibrated with
-  the double-booked cars in, so a region would recalibrate them. Auto miles
-  barely change (+0.4%), because trips that walked away from the car now drive
-  it home.
+  household car free choose again without it. That's the correction the car
+  steps exist for. 1.x's mode constants were calibrated with the double-booked
+  cars in, so a region would recalibrate them. Auto miles barely change
+  (+0.4%), because trips that walked away from the car now drive it home.
 - **Cost:** about 1 s for the tour step and 2.5 s for the trip step per
   process. Laying the cars on the timeline adds about 0.2 s.
+
+### MWCOG, the example region
+
+A second, different model: MWCOG's own specs, modes and skims, half-hour time
+periods, and no vehicle models, so its cars come from auto ownership.
+
+- **The example:** 29,969 households on 53 zones of central Washington. Half
+  the households have no car, drives take 5 minutes on average, and transit
+  takes 20 to 40.
+- **The settings:** `docs/day_state_mwcog.yaml` names MWCOG's modes and skims
+  (total transit time skims, park-and-ride and kiss-and-ride by direction).
+- **The run:** one process, about 45 s.
+
+| | 1.x | people | cars | both |
+|---|---|---|---|---|
+| households short of cars | 299 | 299 | 0 | 0 |
+| trips driving a car that is elsewhere | 9 | 9 | 0 | 0 |
+| cars left away from home | 109 | 109 | 0 | 0 |
+| trips that can't leave in their hour | 3,425 | 1,392 (−59%) | 3,421 | 1,387 (−60%) |
+| trips that leave before the trip before them | 44 | 13 | 44 | 13 |
+| tours that overlap | 3 | 3 | 3 | 3 |
+
+- **Patterns barely move.** Start-hour and duration shares change at most 0.05
+  points, and departure-period shares 0.19. Drive alone drops 0.28 points
+  among tours and trips.
+- **The 143 tours with no car free** mostly walk (78) or take Metrorail (33),
+  where MTC's mostly took a shared ride.
+- **Tour scheduling cuts nothing here.** In 53 zones every round trip fits its
+  hours. The gain comes from trip destination and trip scheduling.
+- **Without `day_state.yaml`,** MWCOG's results match 1.x's file for file.
+
+### Two things in 1.x's trip scheduling, kept as they are unless `FEASIBLE_ONLY`
+
+- **The trip home after lunch.** For a work tour with an at-work subtour,
+  `set_tour_hour` makes the trips home leave after the subtour ends. Then
+  `update_tour_earliest` replaces that bound with "after the last trip to
+  work". So 1.x can send someone home before their lunch trip is back: 29 trips
+  in MWCOG's example.
+- **Retries forget the trips out.** When only the trips home are retried, their
+  earliest departure is the tour's start, not the last trip out. That's 10 more
+  trips out of order in MWCOG's example.
+
+With `FEASIBLE_ONLY`, trip scheduling keeps both bounds, which takes MWCOG's 44
+trips out of order to 13 and MTC's 359 to 200.
 
 ## Mode before time
 

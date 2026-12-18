@@ -1,0 +1,43 @@
+# Each household's day (src/asim_core/day_state.py, docs/day_state.md), for MWCOG's example
+# (examples/prototype_mwcog): its modes and skims. No vehicle models: cars from auto ownership.
+FEASIBLE_ONLY: True
+CHECKS: True
+DWELL_MINUTES: 0
+FASTEST_MODES: [DRIVEALONE, WALK]
+VEHICLES:
+  TIMES: minutes
+  SHARED_RIDE_MODES: [SHARED2, SHARED3]
+  SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: True
+  NON_HOUSEHOLD_VEHICLE: non_hh_veh
+  MODES_NEEDING_A_HOUSEHOLD_CAR: [DRIVEALONE, PNR_AB, PNR_BM, PNR_MR, PNR_CR]
+  CHOOSE_MODE_AGAIN: True
+  CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR: unavailable
+  TRIP_MODES_DRIVING_THE_CAR: [DRIVEALONE]
+  TRIP_MODES_DRIVING_TO_TRANSIT: [PNR_AB, PNR_BM, PNR_MR, PNR_CR]
+  TRIP_CAR_NOT_THERE: unavailable
+  TRIP_CAR_LEFT_BEHIND: unavailable
+SKIMS_WITHOUT_PERIODS: [DIST, DISTWALK, DISTBIKE]
+DEFAULT_MODE: DRIVEALONE
+TRAVEL_TIME:
+  DRIVEALONE: {skims: [SOV_TIME]}
+  SHARED2: {skims: [HOV2_TIME]}
+  SHARED3: {skims: [HOV3_TIME]}
+  WALK: {skims: [DISTWALK], scale: 20}  # 3 miles an hour
+  BIKE: {skims: [DISTBIKE], scale: 5}  # 12 miles an hour
+  # transit: the skims' total travel time (minutes), walking, waiting and riding
+  WALK_AB: {skims: [WK_AB_WK_TOTTT]}
+  WALK_BM: {skims: [WK_BM_WK_TOTTT]}
+  WALK_MR: {skims: [WK_MR_WK_TOTTT]}
+  WALK_CR: {skims: [WK_CR_WK_TOTTT]}
+  PNR_AB: {outbound: [DR_AB_WK_TOTTT], inbound: [WK_AB_DR_TOTTT]}
+  PNR_BM: {outbound: [DR_BM_WK_TOTTT], inbound: [WK_BM_DR_TOTTT]}
+  PNR_MR: {outbound: [DR_MR_WK_TOTTT], inbound: [WK_MR_DR_TOTTT]}
+  PNR_CR: {outbound: [DR_CR_WK_TOTTT], inbound: [WK_CR_DR_TOTTT]}
+  KNR_AB: {outbound: [KR_AB_WK_TOTTT], inbound: [WK_AB_KR_TOTTT]}
+  KNR_BM: {outbound: [KR_BM_WK_TOTTT], inbound: [WK_BM_KR_TOTTT]}
+  KNR_MR: {outbound: [KR_MR_WK_TOTTT], inbound: [WK_MR_KR_TOTTT]}
+  KNR_CR: {outbound: [KR_CR_WK_TOTTT], inbound: [WK_CR_KR_TOTTT]}
+  SCHOOLBUS: {skims: [SOV_TIME], scale: 2, plus: 5}  # an assumption: twice the drive, with stops
+  TAXI: {skims: [SOV_TIME], plus: 5}
+  TNC_SINGLE: {skims: [SOV_TIME], plus: 5}
+  TNC_SHARED: {skims: [HOV2_TIME], plus: 10}
