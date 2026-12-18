@@ -208,7 +208,13 @@ Mode before time costs almost nothing in the modes: 173 of 536,061 trips get
 a different mode from 1.x's order. On its own it changes nothing else, since
 trip scheduling only uses the modes with `FEASIBLE_ONLY`.
 
-Of the 11,042 trips still late with both:
+With the cars as well (`VEHICLES`; the trip step after trip scheduling, since
+it needs each trip's departure), mode before time takes late trips from 11,375
+to 10,415, against 16,933 in 1.x. That's about 960 trips, under 0.2% of all
+trips, and the cars' checks are the same either way. It stays an option: 1.x's
+order is the default, since 1.x can't run the other one.
+
+Of the 11,042 trips still late with both (without the cars):
 
 | Cause | Trips |
 |---|---|
