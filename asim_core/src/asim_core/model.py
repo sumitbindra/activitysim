@@ -56,6 +56,8 @@ from .components import (
     trip_scheduling_choice,
     vehicle_allocation,
     vehicle_type_choice,
+    household_vehicle_tracking,
+    household_vehicle_tracking_trips,
     work_from_home,
     workplace_location,
 )
@@ -74,10 +76,11 @@ STEPS = [input_checker, initialize_proto_population, compute_disaggregate_access
          joint_tour_participation, joint_tour_destination, joint_tour_scheduling,
          non_mandatory_tour_frequency, non_mandatory_tour_destination,
          non_mandatory_tour_scheduling, vehicle_allocation, park_and_ride_lot_choice, tour_mode_choice,
-         atwork_subtour_frequency,
+         household_vehicle_tracking, atwork_subtour_frequency,
          atwork_subtour_destination, atwork_subtour_scheduling, atwork_subtour_mode_choice,
          stop_frequency, trip_purpose, trip_destination, trip_purpose_and_destination, trip_scheduling,
-         trip_scheduling_choice, trip_departure_choice, trip_mode_choice, parking_location,
+         trip_scheduling_choice, trip_departure_choice, trip_mode_choice, household_vehicle_tracking_trips,
+         parking_location,
          write_data_dictionary, track_skim_usage, write_trip_matrices, write_tables, summarize]
 # the step each factory makes, where the names differ
 STEP_NAMES = {auto_ownership: "auto_ownership_simulate", tour_mode_choice: "tour_mode_choice_simulate"}

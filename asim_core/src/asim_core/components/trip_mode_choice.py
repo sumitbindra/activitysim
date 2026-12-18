@@ -80,7 +80,13 @@ def tours_merged_columns(settings: Mapping, trip_columns: set[str]) -> list[str]
     return [c for c in cols if c not in trip_columns]
 
 
-def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "trip_mode_choice.yaml") -> Component:
+def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "trip_mode_choice.yaml",
+                     with_annotations: bool = True) -> Component:
+    """
+    ``with_annotations``: False for a component used only through its
+    ``choose_again`` (``info["choose_again"]``), by a region's step that sends
+    some trips back to choose their mode: 1.x's annotate_trips isn't bound.
+    """
     configs_dirs = [Path(d) for d in configs_dirs]
     settings = read_settings(configs_dirs, settings_file)
     keep_cols = list(settings.get("CHOOSER_COLS_TO_KEEP") or [])  # chooser columns written to the trips
@@ -90,7 +96,8 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
     from ..spec.legacy import load_top_settings
 
     annotations = annotate.legacy_annotations(configs_dirs, settings, load_top_settings(configs_dirs), STEP,
-                                              skim_accessors=list(TRIP_SKIM_WRAPPERS), model_constants=True)
+                                              skim_accessors=list(TRIP_SKIM_WRAPPERS),
+                                              model_constants=True) if with_annotations else []
     alternatives = model.alternatives
     logsum_column = settings.get("MODE_CHOICE_LOGSUM_COLUMN_NAME", "mode_choice_logsum")
     names = {"ORIGIN": ORIG, "DESTINATION": DEST, **period_values(configs_dirs)}
@@ -225,6 +232,91 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
             annotate.run(ctx, resolved["annotations"], made, skims=skims)
         return made
 
+    def choose_again(ctx: StepContext, trip_ids, unavailable=(), penalties=None,
+                     label: str = "choose_again", trace=()) -> tuple[np.ndarray, np.ndarray]:
+        """
+        The model again, for some trips only, with some modes changed: those
+        ``unavailable`` taken away (a utility of -999, as 1.x's specs make a
+        mode unavailable), and ``penalties`` ({mode: value}) added to the
+        utility of others. Either can be the same for every trip (a list of
+        modes; a dict) or one per trip, in ``trip_ids``' order (a list of
+        lists of modes; a list of dicts). For a region's step that sends trips
+        back to choose (as vehicle tracking does). The calling step declares
+        this component's needs among its own (``resolve_needs``), the draws
+        come from the calling step's random streams, and traced trips'
+        preprocessor values, utilities (after the changes), probabilities,
+        draws and choices are written to the calling step's trace files,
+        labelled ``label`` (the trips the run traces, and those in ``trace``).
+        Returns the modes (None for a trip with no usable mode left) and the
+        logsums, in ``trip_ids``' order.
+        """
+        bound = resolved["bound"]
+        trip_ids = np.asarray(trip_ids)
+        all_ids = ctx.ids("trips")
+        rows = pd.Index(all_ids).get_indexer(trip_ids)
+        if (rows < 0).any():
+            raise ValueError(f"{STEP}: choose_again for trips not in the trips table, e.g. "
+                             f"{trip_ids[rows < 0][:5].tolist()}")
+        n, k = len(rows), len(alternatives)
+        col_of = {a: j for j, a in enumerate(alternatives)}
+
+        def per_trip(value, kind):  # the same for every trip, or one per trip
+            if kind == "unavailable":
+                same = all(isinstance(m, str) for m in value)
+            else:
+                same = value is None or isinstance(value, Mapping)
+            if same:
+                return [value or ({} if kind == "penalties" else ())] * n
+            value = list(value)
+            if len(value) != n:
+                raise ValueError(f"{STEP}: choose_again: {kind} for {len(value)} trips, not {n}")
+            return value
+
+        gone = np.zeros((n, k), dtype=bool)
+        added = np.zeros((n, k), dtype=np.float64)
+        for i, (u, p) in enumerate(zip(per_trip(unavailable, "unavailable"), per_trip(penalties, "penalties"))):
+            unknown = sorted((set(u) | set(p or {})) - set(col_of))
+            if unknown:
+                raise ValueError(f"{STEP}: choose_again: modes not in the model: {unknown}")
+            gone[i, [col_of[m] for m in u]] = True
+            for m, v in (p or {}).items():
+                added[i, col_of[m]] += float(v)
+
+        cols = {c: np.asarray(plain(ctx.column("trips", c)))[rows] for c in resolved["needs"]["trips"]}
+        cols.update(merged_tour_columns(ctx, resolved["tours_view"], resolved["from_tours"], cols["tour_id"]))
+        cols[PERIOD] = model.periods.labels_for(trip_hours(ctx, resolved["before_scheduling"])[rows])
+        primary = ctx.column("trips", "primary_purpose")
+        order = (list(primary.categories) if isinstance(primary, pd.Categorical)
+                 else sorted(set(np.asarray(primary, dtype=object))))
+        purposes = np.asarray(cols["primary_purpose"], dtype=object)
+        names_ = np.asarray(alternatives, dtype=object)
+        modes = np.full(n, None, dtype=object)
+        logsums = np.full(n, np.nan)
+        traced = np.union1d(ctx.tracer.targets("trips", trip_ids), np.flatnonzero(np.isin(trip_ids, np.asarray(trace))))
+        from .tour_mode_choice import _trace
+
+        for purpose in order:
+            r = np.flatnonzero(purposes == purpose)
+            if not len(r):
+                continue
+            c = {key: v[r] for key, v in cols.items()}
+            utils, probs, bad, seg_logsums, pre_values = model.evaluate(ctx, bound, c, len(r), purpose, trip_ids[r],
+                                                                        channel=CHANNEL)
+            if gone[r].any() or added[r].any():
+                utils = np.array(utils, dtype=np.float64, copy=True) + added[r]
+                utils[gone[r]] = -999.0
+                probs, bad, seg_logsums = ctx.engine.nested_probabilities(utils, alternatives,
+                                                                          model.segments[purpose]["nests"])
+            rands = ctx.random.uniform(CHANNEL, trip_ids[r])
+            chosen = np.where(bad, 0, ctx.engine.choose(probs, rands))
+            modes[r] = np.where(bad, None, names_[chosen])
+            logsums[r] = np.where(bad, np.nan, seg_logsums)
+            local = np.flatnonzero(np.isin(r, traced))
+            if len(local):
+                _trace(ctx, f"{label}.{purpose}", trip_ids[r], local, pre_values, bound.preprocessor, utils, probs,
+                       seg_logsums, rands, chosen, alternatives, id_name="trip_id")
+        return modes, logsums
+
     provides = {"trips": [model.choice_column] + ([logsum_column] if logsum_column else [])
                 + [c for c in keep_cols if c not in (model.choice_column, logsum_column)]}
     for a in annotations:
@@ -238,7 +330,8 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
         description=f"trip mode choice: nested logit over {len(alternatives)} modes, "
                     f"{len(model.segments)} purpose segments",
         info={"model": model, "definition": model.definition, "preprocessor": model.preprocessor,
-              "generated_source": model.generated_source, "trace_table": "trips", "resolved": resolved},
+              "generated_source": model.generated_source, "trace_table": "trips", "resolved": resolved,
+              "choose_again": choose_again, "logsum_column": logsum_column},
     )
 
 

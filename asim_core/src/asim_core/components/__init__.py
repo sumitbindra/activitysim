@@ -36,6 +36,8 @@ from .tour_destination import (
 from .park_and_ride import park_and_ride_lot_choice
 from .tour_mode_choice import atwork_subtour_mode_choice, tour_mode_choice
 from .vehicle_allocation import vehicle_allocation
+from .household_vehicle_tracking import household_vehicle_tracking
+from .household_vehicle_trips import household_vehicle_tracking_trips
 from .vehicle_type_choice import vehicle_type_choice
 from .work_from_home import work_from_home
 from .tour_scheduling import (
@@ -51,4 +53,5 @@ __all__ = ["atwork_subtour_destination", "atwork_subtour_frequency", "atwork_sub
            "mandatory_tour_frequency",
            "mandatory_tour_scheduling", "non_mandatory_tour_destination", "non_mandatory_tour_frequency", "non_mandatory_tour_scheduling",
            "park_and_ride_lot_choice", "parking_location", "school_escorting", "school_location", "stop_frequency", "tour_mode_choice", "trip_departure_choice", "trip_destination", "trip_mode_choice", "trip_purpose", "trip_purpose_and_destination", "trip_scheduling", "trip_scheduling_choice", "workplace_location",
-           "telecommute_frequency", "telecommute_status", "transit_pass_ownership", "transit_pass_subsidy", "vehicle_allocation", "vehicle_type_choice", "work_from_home"]
+           "telecommute_frequency", "telecommute_status", "transit_pass_ownership", "transit_pass_subsidy", "vehicle_allocation", "vehicle_type_choice", "work_from_home",
+           "household_vehicle_tracking", "household_vehicle_tracking_trips"]

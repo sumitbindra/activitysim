@@ -54,8 +54,11 @@ def test_an_earlier_tour_gives_way():
     assert hours.tolist() == [1, 0] and new_end[0] == 15
 
 
-def test_free_time_gives_each_tour_its_leaving_minute():
-    _, _, leave = free_time(1, np.array([0, 0]), np.array([13, 8]), np.array([15, 12]), np.array([30.0, 40]),
-                            np.array([30.0, 40]), 0, leaves=True)
-    # in the order given: the 13-15 tour can leave at 13:00 (back from work at 12:40); work at 8:00
-    assert leave.tolist() == [13 * 60, 8 * 60]
+def test_free_time_gives_each_tour_its_times():
+    _, _, each = free_time(1, np.array([0, 0]), np.array([13, 8]), np.array([15, 12]), np.array([30.0, 40]),
+                           np.array([30.0, 40]), 0, leaves=True)
+    # in the order given: the 13-15 tour can leave at 13:00 (back from work at 12:40), is back at 15:30 and
+    # must leave by 13:59; work leaves at 8:00, is back at 12:40 and must leave by 8:59
+    assert each["leave"].tolist() == [13 * 60, 8 * 60]
+    assert each["back"].tolist() == [15 * 60 + 30, 12 * 60 + 40]
+    assert each["latest"].tolist() == [13 * 60 + 59, 8 * 60 + 59]

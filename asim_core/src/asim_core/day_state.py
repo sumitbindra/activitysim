@@ -34,7 +34,16 @@ leave in their hour. ``day_state.yaml`` turns on (docs/day_state.md):
   tours that overlap, subtours outside their work tour, trips outside
   their tour's hours, trips that leave before the trip before them, and
   trips that can't leave in their hour after the travel before them (by
-  the trip's mode once chosen, else the tour's).
+  the trip's mode once chosen, else the tour's). With ``VEHICLES``, every
+  household's cars too: households with more cars out at once than they
+  own (a car tour finding none free, as household_vehicle_tracking lays them
+  out), trips that drive a car from where it isn't, cars left away from home.
+* ``VEHICLES``: the household's cars, on the same day: the steps
+  ``household_vehicle_tracking`` (after tour mode choice) and
+  ``household_vehicle_tracking_trips`` (after trip mode choice) give each
+  car tour a car that is free, on this timeline (a car is free for a tour
+  if it is back home by the latest minute the tour can leave), and send the
+  tours and trips that find no car where they need it back to mode choice.
 
 Times are minutes from midnight. Hours are 1.x's: a tour's start and end
 are the hours its first and last trips leave in. A trip "fits" when the
@@ -143,6 +152,7 @@ class DayState:
     dwell: float
     travel: TravelTimes
     give_way: dict | None = None  # GIVE_WAY: FIXED, FLEXIBLE, MIN_HOURS, MAX_HOURS_EARLIER, UTILITY_PER_HOUR
+    vehicles: dict | None = None  # VEHICLES: the household cars' settings (household_vehicle_tracking*)
     counts: dict = field(default_factory=dict)  # step -> what happened (options offered, fallbacks)
 
     def note(self, step: str, **counts):
@@ -158,12 +168,12 @@ class DayState:
 
 
 def load(configs_dirs) -> DayState | None:
-    """The day state's settings, or None (no ``day_state.yaml``, or both FEASIBLE_ONLY and CHECKS off)."""
+    """The day state's settings, or None (no ``day_state.yaml``, or FEASIBLE_ONLY, CHECKS and VEHICLES all off)."""
     from .skims import time_periods_from_settings
     from .spec.legacy import read_settings
 
     s = read_settings([Path(d) for d in configs_dirs], SETTINGS_FILE, mandatory=False)
-    if not s or not (s.get("FEASIBLE_ONLY") or s.get("CHECKS")):
+    if not s or not (s.get("FEASIBLE_ONLY") or s.get("CHECKS") or s.get("VEHICLES")):
         return None
     gw = s.get("GIVE_WAY")
     give_way = None if not gw else {
@@ -172,7 +182,16 @@ def load(configs_dirs) -> DayState | None:
         "UTILITY_PER_HOUR": float(gw.get("UTILITY_PER_HOUR", 0.0))}
     return DayState(feasible_only=bool(s.get("FEASIBLE_ONLY")), checks=bool(s.get("CHECKS")),
                     dwell=float(s.get("DWELL_MINUTES", 0)),
-                    travel=TravelTimes(s, time_periods_from_settings(configs_dirs)), give_way=give_way)
+                    travel=TravelTimes(s, time_periods_from_settings(configs_dirs)), give_way=give_way,
+                    vehicles=dict(s["VEHICLES"]) if s.get("VEHICLES") else None)
+
+
+def vehicle_settings(configs_dirs) -> tuple[DayState, dict]:
+    """The day state and its ``VEHICLES`` settings, for the household vehicle steps (an error without them)."""
+    day = load(configs_dirs)
+    if day is None or not day.vehicles:
+        raise ValueError(f"{SETTINGS_FILE}: the household vehicle steps need its VEHICLES settings")
+    return day, day.vehicles
 
 
 # --------------------------------------------------------------------------- tour scheduling
@@ -184,12 +203,14 @@ def free_time(n_rows, rows, start, end, out, inn, dwell, floor=None, ceiling=Non
     can leave home for the tours starting in hour h or later and still fit them. ``rows``, ``start``,
     ``end`` (hours), ``out``, ``inn`` (minutes there and back): the tours. ``floor``, ``ceiling``: each
     row's own bounds (a work tour's subtours: arriving at work, the last minute to leave it).
-    ``leaves``: also each tour's earliest minute to leave home (in the tours' order).
+    ``leaves``: also, for each tour (in the tours' order), the earliest minute it can leave home
+    (``leave``), the earliest it can be back (``back``) and the latest it can leave (``latest``).
     """
     free_from = np.full((n_rows, HOURS), -BIG) if floor is None else np.repeat(floor[:, None], HOURS, axis=1)
     leave_by = np.full((n_rows, HOURS), BIG) if ceiling is None else np.repeat(ceiling[:, None], HOURS, axis=1)
     if not len(rows):
-        return (free_from, leave_by, np.empty(0)) if leaves else (free_from, leave_by)
+        empty = {"leave": np.empty(0), "back": np.empty(0), "latest": np.empty(0)}
+        return (free_from, leave_by, empty) if leaves else (free_from, leave_by)
     order = np.lexsort((end, start, rows))
     r, s, e, o, i = rows[order], start[order] * 60.0, end[order] * 60.0, out[order], inn[order]
     first = np.r_[True, r[1:] != r[:-1]]
@@ -212,8 +233,8 @@ def free_time(n_rows, rows, start, end, out, inn, dwell, floor=None, ceiling=Non
     np.minimum.at(leave_by, (r, start[order]), latest)
     leave_by = np.minimum.accumulate(leave_by[:, ::-1], axis=1)[:, ::-1]
     if leaves:
-        each = np.empty(len(r))
-        each[order] = gone_at
+        each = {k: np.empty(len(r)) for k in ("leave", "back", "latest")}
+        each["leave"][order], each["back"][order], each["latest"][order] = gone_at, arrive, latest
         return free_from, leave_by, each
     return free_from, leave_by
 
@@ -377,7 +398,7 @@ class TourFit:
         self.free_from, self.leave_by, leave = free_time(n_rows, rows, s, e, out, inn, self.day.dwell, floor,
                                                          ceiling, leaves=True)
         if self.give_way and not self.atwork:  # each person's tour before each hour (GIVE_WAY)
-            self.el = dict(idx=el_idx, start=s, end=e, out=out, leave=leave)
+            self.el = dict(idx=el_idx, start=s, end=e, out=out, leave=leave["leave"])
             key = (e * 100 + s).astype(np.int64) * len(rows) + np.arange(len(rows))
             grid = np.full((n_rows, HOURS), -1, dtype=np.int64)
             np.maximum.at(grid, (rows, e), key)
@@ -525,6 +546,89 @@ class StopFit:
         return ok
 
 
+# --------------------------------------------------------------------------- cars
+
+def tour_times(ctx, day: DayState, tours: pd.DataFrame, members: pd.DataFrame | None = None) -> pd.DataFrame:
+    """
+    Each tour's minutes on its people's day, by its own mode: the earliest it can leave home (``leave``),
+    the latest it can leave and still fit the person's day (``latest``) and the earliest it can be back
+    (``back``); a joint tour's are its participants' (the latest leave, the earliest latest, the latest
+    back). ``tours``: indexed by tour ID, with person_id, tour_category, origin, destination, start, end
+    and tour_mode. At-work subtours and tours not scheduled yet get NaN.
+    """
+    tt = day.travel
+    out = pd.DataFrame(np.nan, index=tours.index, columns=["leave", "latest", "back"])
+    cat = tours.tour_category.astype(str).to_numpy()
+    idx = np.flatnonzero((cat != "atwork") & tours.start.notna().to_numpy() & tours.end.notna().to_numpy())
+    if not len(idx):
+        return out
+    t = tours.iloc[idx]
+    s, e = t.start.to_numpy().astype(int), t.end.to_numpy().astype(int)
+    mode = t.tour_mode.astype(object).to_numpy() if "tour_mode" in t else np.full(len(t), None, dtype=object)
+    o = ctx.skim_positions(t.origin.to_numpy().astype(np.int64))
+    d = ctx.skim_positions(t.destination.to_numpy().astype(np.int64))
+    there = tt.minutes(ctx, mode, o, d, tt.hour_label[s], np.ones(len(t), dtype=bool))
+    back = tt.minutes(ctx, mode, d, o, tt.hour_label[e], np.zeros(len(t), dtype=bool))
+    who = t.person_id.to_numpy()
+    el = np.arange(len(t))
+    if members is not None and (cat[idx] == "joint").any():  # a joint tour in every participant's day
+        joint = cat[idx] == "joint"
+        m = members.merge(pd.DataFrame({"tour_id": t.index[joint], "k": el[joint]}), on="tour_id")
+        el = np.r_[el[~joint], m.k.to_numpy()]
+        who = np.r_[who[~joint], m.person_id.to_numpy()]
+    people = pd.Index(pd.unique(who))
+    _, _, each = free_time(len(people), people.get_indexer(who), s[el], e[el], there[el], back[el], day.dwell,
+                           leaves=True)
+    per = pd.DataFrame({"k": el, "leave": each["leave"], "latest": each["latest"], "back": each["back"]})
+    g = per.groupby("k").agg(leave=("leave", "max"), latest=("latest", "min"), back=("back", "max"))
+    out.iloc[idx[g.index.to_numpy()]] = g[["leave", "latest", "back"]].to_numpy()
+    return out
+
+
+def car_checks(ctx, day: DayState, tours: pd.DataFrame, vehicles: pd.DataFrame, members=None,
+               trips: pd.DataFrame | None = None, escorted: dict | None = None) -> dict:
+    """
+    The household cars' day (VEHICLES' rules, read only): the households where a tour that uses a household
+    car (``selected_vehicle``: 1.x's vehicle allocation, or the tracking's) finds none free when the car
+    tours are laid on the day state's timeline as household_vehicle_tracking does; and, with trips, the
+    trips that drive a household car from where it isn't and the tours that leave it away from home.
+    """
+    from .components.household_vehicle_tracking import NO_CAR, track_vehicles
+
+    v = day.vehicles
+    counts: dict = {}
+    non_hh = v.get("NON_HOUSEHOLD_VEHICLE", "non_hh_veh")
+    shared = set(v.get("SHARED_RIDE_MODES") or [])
+    if "selected_vehicle" not in tours or not {"vehicle_type", "vehicle_num"} <= set(vehicles.columns):
+        return counts
+    cat = tours.tour_category.astype(str).to_numpy()
+    sel = tours.selected_vehicle.astype(object)
+    uses = (sel.notna() & (sel != non_hh)).to_numpy() & (cat != "atwork") & tours.start.notna().to_numpy()
+    minutes = tour_times(ctx, day, tours, members) if str(v.get("TIMES", "minutes")).lower() != "hours" else None
+    laid = track_vehicles(tours, vehicles, shared_ride_modes=list(shared), non_household=non_hh,
+                          carpool_together=bool(v.get("SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR", True)),
+                          escorted=escorted, minutes=minutes)
+    short = laid.vehicle_tracking.to_numpy() == NO_CAR
+    counts["households_short_of_cars"] = int(tours.household_id[short].nunique())
+    if trips is not None and "trip_mode" in trips:
+        from .components.household_vehicle_trips import follow_cars, tour_sequences
+
+        t = tours.copy()
+        if "vehicle_id" not in t:  # before tracking: the tours 1.x's allocation gives a household car
+            t["vehicle_id"] = np.where(uses, 0, -1)
+        need = ["tour_id", "trip_num", "outbound", "origin", "destination", "trip_mode"]
+        seq = tour_sequences(trips[need], t)
+        drive = list(v.get("TRIP_MODES_DRIVING_THE_CAR") or ["DRIVEALONEFREE", "DRIVEALONEPAY"])
+        followed, home = follow_cars(seq, lambda ids, **_: [None] * len(ids), drive_modes=drive,
+                                     shared_modes=list(shared),
+                                     transit_drive_modes=list(v.get("TRIP_MODES_DRIVING_TO_TRANSIT") or []),
+                                     all_modes=[])
+        st = followed.status.astype(str)
+        counts["trips_driving_a_car_that_is_elsewhere"] = int((st == "other_car").sum())
+        counts["cars_left_away_from_home"] = int((~home).sum())
+    return counts
+
+
 # --------------------------------------------------------------------------- checks
 
 CHECKS = ["tours_overlapping", "subtours_outside_work_tour", "trips_outside_tour", "trips_out_of_order",
@@ -544,6 +648,24 @@ def check_day(ctx, day: DayState, store) -> dict:
     if "joint_tour_participants" in store:
         members = store["joint_tour_participants"].to_pandas(["tour_id", "person_id"])
     cat = tours.tour_category.astype(str).to_numpy()
+    if day.vehicles and "vehicles" in store and "tour_mode" in tours:  # the household's cars (VEHICLES)
+        car_tours = store["tours"].to_pandas([c for c in ("household_id", "person_id", "tour_category", "origin",
+                                                          "destination", "start", "end", "tour_mode",
+                                                          "selected_vehicle", "vehicle_id", "vehicle_tracking",
+                                                          "parent_tour_id") if c in store["tours"].column_names])
+        car_trips = None
+        if "trips" in store and "trip_mode" in store["trips"].column_names:
+            car_trips = store["trips"].to_pandas(["tour_id", "trip_num", "outbound", "origin", "destination",
+                                                  "trip_mode"])
+        cars = store["vehicles"].to_pandas([c for c in ("household_id", "vehicle_type", "vehicle_num")
+                                            if c in store["vehicles"].column_names])
+        escorted = None
+        if "escort_bundles" in store and "chauf_tour_id" in store["escort_bundles"].column_names:
+            from .components.household_vehicle_tracking import chauffeur_tours
+
+            b = store["escort_bundles"].to_pandas(["school_tour_ids", "chauf_tour_id"])
+            escorted = chauffeur_tours(b.school_tour_ids.to_numpy(), b.chauf_tour_id.to_numpy())
+        counts.update(car_checks(ctx, day, car_tours, cars, members, car_trips, escorted))
     # tours overlapping: a person's tours (joint ones in every participant's day) in order
     main = tours[cat != "atwork"][["person_id", "start", "end"]]
     if members is not None:

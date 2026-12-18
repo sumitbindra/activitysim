@@ -1,21 +1,34 @@
-# Each person's day (a prototype)
+# Each household's day: people and cars (a prototype)
 
-1.x chooses a person's day in pieces, and nothing checks that the pieces fit
-together in time:
+1.x chooses a household's day in pieces, and nothing checks that the pieces fit
+together, for its people or for its cars:
 
 - tour scheduling picks start and end hours before any stop or mode is known;
 - stop frequency and trip destination add stops without asking whether the tour
   has time for them;
 - trip scheduling draws departure hours from a table of shares;
-- trip mode choice then picks each trip's mode, after every time is fixed.
+- trip mode choice then picks each trip's mode, after every time is fixed;
+- vehicle allocation picks a car type for each tour on its own, and trip mode
+  choice picks each trip's mode on its own: two household members can drive the
+  family's only car at once, and a car can be driven from a stop it never went
+  to, or left at one.
 
 In the MTC example's full region (50,000 households), 16,933 trips (3%) can't
-leave in their hour: the person is still travelling from the trip before.
+leave in their hour: the person is still travelling from the trip before. And
+cars are double-booked or left behind (below).
 
-This prototype (`src/asim_core/day_state.py`) keeps each person's day as the
-steps choose it. Its settings file, `day_state.yaml`, is off unless present
-in a configs folder, so runs without it give 1.x's results exactly. The MTC
-examples' file is `docs/day_state.yaml`.
+This prototype keeps each household's day, people and cars, on one timeline,
+in minutes:
+
+- **People** (`src/asim_core/day_state.py`): when each person can leave and be
+  back for each tour, after their earlier tours, with the travel between.
+- **Cars** (`VEHICLES`; the steps `household_vehicle_tracking` and
+  `household_vehicle_tracking_trips`, `src/asim_core/components/`): which car
+  each tour takes, on the same timeline. A car is free for a tour if it is back
+  home by the latest minute the tour can leave, as the people's timeline says.
+
+One settings file, `day_state.yaml`, turns each part on. Without it, runs give
+1.x's results exactly. The MTC examples' file is `docs/day_state.yaml`.
 
 ## What it does
 
@@ -28,7 +41,12 @@ are unchanged. The checks:
 - subtours outside their work tour;
 - trips outside their tour's hours;
 - trips that leave before the trip before them;
-- trips that can't leave in their hour after the travel before them.
+- trips that can't leave in their hour after the travel before them;
+- with `VEHICLES`, the household's cars:
+  - households short of cars: a car tour finds no car free when the car tours
+    are laid on the timeline as the vehicle step does;
+  - trips that drive a household car from where it isn't;
+  - cars left away from home at the end of their tour.
 
 `FEASIBLE_ONLY: True` changes results. Three steps offer only the options the
 person's day has time for:
@@ -45,6 +63,35 @@ offers 1.x's options and counts the case in the log.
 Travel times come from the skims, as `TRAVEL_TIME` in the settings file says.
 Each mode's time is a scale, times the sum of its skims, plus a fixed number
 of minutes.
+
+`VEHICLES` (with its two steps in `settings.yaml`'s models) changes mode choice
+for the tours and trips that find no household car where they need one:
+
+- **`household_vehicle_tracking`**, right after `tour_mode_choice_simulate`,
+  takes the household's car tours in the order they leave. Each gets a free car
+  of the type 1.x chose, else another free car, else none. A tour whose mode
+  needs a household car (drive alone, drive to transit) and finds none chooses
+  its mode again, with tour mode choice's own model and the car modes taken away
+  (or penalised, as set).
+  - Shared rides of the household leaving in the same hour can share a car.
+  - A school-escorted child rides in the chauffeur's car.
+  - At-work subtours use their work tour's car.
+  - `TIMES: hours` keeps 1.x's hours instead of the timeline: a car back in the
+    hour a tour leaves is free for it.
+- **`household_vehicle_tracking_trips`**, right after `trip_mode_choice`,
+  follows each tour's car trip by trip. A trip whose mode needs the car where
+  it isn't chooses its mode again; so does a trip that would leave the car
+  where no later trip of the tour starts. A car is driven only from where it
+  is, and comes back home.
+
+They write `tours.vehicle_id` and `tours.vehicle_tracking` (`kept`,
+`other_car`, `carpool`, `no_car`, `chose_again`, `with_chauffeur`,
+`parent_car`), `tours.selected_vehicle`, and the modes before tracking.
+They also write `trips.vehicle_id` and `trips.vehicle_tracking` (`drove`,
+`rode`, `chose_again`, `other_car`, `left_behind`, `with_chauffeur`).
+Traced households' re-choices go in the trace files, and the rules go in the
+run's log. `harness/vehicle_days.py` shows a household's cars hour by hour
+from a run's outputs.
 
 ## Comparing with 1.x
 
@@ -95,6 +142,48 @@ of the failed checks. It sets each tour's times from one child but each trip's
 time from all of them. Every trip outside its tour's hours is a school-escort
 trip, and 44 of the 53 overlapping tours (51 of 66) involve a school-escort
 tour.
+
+## People and cars together
+
+MTC full region, 50,000 households, two processes, 1.x's step order (no mode
+before time, no giving way). Every run is checked the same way, on the final
+tables, with cars by the minute:
+
+| | 1.x | people (`FEASIBLE_ONLY`) | cars by hour | cars (`VEHICLES`) | both |
+|---|---|---|---|---|---|
+| households short of cars | 6,914 | 6,782 | 492 | 0 | 0 |
+| trips driving a car that is elsewhere | 18,499 | 18,505 | 0 | 0 | 0 |
+| cars left away from home | 10,841 | 10,826 | 21 | 22 | 22 |
+| trips that can't leave in their hour | 16,933 | 12,546 | 15,999 | 15,992 | 11,374 |
+| tours that overlap | 53 | 66 | 53 | 53 | 66 |
+
+- **Cars by the hour aren't enough:** tracking cars by 1.x's hours (as the
+  vehicle tracking example did) leaves 492 households where a car is booked for
+  a tour before it is actually back. On the people's timeline, none.
+- **Fixing the cars helps the people too:** cars alone cut late trips by 6%.
+  Trips that had walked away from the car, or taken one that wasn't there,
+  choose again, often driving, which is faster. Together with `FEASIBLE_ONLY`:
+  11,374 late trips, a third fewer than 1.x, against 12,546 with the people
+  part alone.
+- **The two parts don't get in each other's way.** The cars change modes and
+  leave times alone; the people change times and leave modes alone:
+
+  | Change against 1.x, in points | people | cars | both |
+  |---|---|---|---|
+  | start-hour shares (largest) | 0.97 (joint) | 0.05 | 0.97 (joint) |
+  | duration shares (largest) | 1.75 (joint) | 0.13 | 1.75 (joint) |
+  | tour mode shares (largest) | 0.02 | 2.25 (drive alone) | 2.21 (drive alone) |
+  | trip mode shares (largest) | 0.03 | 1.48 (drive alone) | 1.44 (drive alone) |
+  | departure-hour shares (largest) | 0.17 | 0.01 | 0.17 |
+
+- **Drive alone drops about 2 points** among tours: those that found no
+  household car free choose again without it (4,300 of them). That's the
+  correction the car steps exist for. 1.x's mode constants were calibrated with
+  the double-booked cars in, so a region would recalibrate them. Auto miles
+  barely change (+0.4%), because trips that walked away from the car now drive
+  it home.
+- **Cost:** about 1 s for the tour step and 2.5 s for the trip step per
+  process. Laying the cars on the timeline adds about 0.2 s.
 
 ## Mode before time
 

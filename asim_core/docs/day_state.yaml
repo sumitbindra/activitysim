@@ -23,6 +23,104 @@ GIVE_WAY:
   MAX_HOURS_EARLIER: 2
   UTILITY_PER_HOUR: -1.0
 
+
+# The household's cars (needs the steps household_vehicle_tracking, right after
+# tour_mode_choice_simulate, and household_vehicle_tracking_trips, right after
+# trip_mode_choice, in settings.yaml's models). They follow each household car
+# through the day, on the same timeline as the people: a car is free for a tour if
+# it is back home by the latest minute the tour can leave. THEY CHANGE TOUR AND
+# TRIP MODE CHOICE FOR SOME TOURS AND TRIPS: those that find no household car where
+# they need it choose their mode again with mode choice's own model, the car modes
+# treated as below. With CHECKS, every household's cars are checked after each step.
+VEHICLES:
+  # minutes: a car's day on the day state's timeline (the travel by each tour's
+  # mode, after the person's earlier tours); hours: 1.x's hours (a car back in the
+  # hour a tour leaves is free for it), as the vehicle tracking example did.
+  TIMES: minutes
+
+  # Tour modes in which a household member may drive or ride: two such tours of the
+  # same household leaving in the same period may be one car trip.
+  SHARED_RIDE_MODES:
+    - SHARED2FREE
+    - SHARED2PAY
+    - SHARED3FREE
+    - SHARED3PAY
+
+  # True: shared-ride tours of a household that leave in the same period can share
+  # a car. False: every tour that uses a household car needs one to itself.
+  SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: True
+
+  # The label 1.x's vehicle_allocation gives a car from outside the household.
+  NON_HOUSEHOLD_VEHICLE: non_hh_veh
+
+  # Tour modes that need a household car to drive (drive alone, drive to transit).
+  MODES_NEEDING_A_HOUSEHOLD_CAR:
+    - DRIVEALONEFREE
+    - DRIVEALONEPAY
+    - DRIVE_LOC
+    - DRIVE_LRF
+    - DRIVE_EXP
+    - DRIVE_HVY
+    - DRIVE_COM
+
+  # True: a tour with one of those modes that finds no household car free chooses
+  # its tour mode again. False: it keeps its mode, with a car from outside the
+  # household.
+  CHOOSE_MODE_AGAIN: True
+
+  # How those modes are treated when a tour chooses again:
+  #   unavailable  taken away (a utility of -999, as 1.x's specs make a mode
+  #                unavailable)
+  #   a number     added to their utility: a penalty, e.g. -2.0 (a car from outside
+  #                the household, borrowed or rented, is possible but costly). A tour
+  #                that still chooses one of them uses a car from outside the
+  #                household.
+  CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR: unavailable
+
+  # --- Trip by trip (components/household_vehicle_trips.py) ----------------------------
+  #
+  # A second step, household_vehicle_tracking_trips, runs right after trip_mode_choice
+  # and follows each tour's household car through its trips: a car is driven only from
+  # where it is, and comes back home at the end of the tour.
+  #
+  # IT CHANGES TRIP MODE CHOICE FOR SOME TRIPS. Those trips choose their trip mode again
+  # with trip mode choice's own model (trip_mode_choice.yaml, its spec, coefficients and
+  # preprocessor, unchanged), with only the modes below treated differently. The rule is
+  # in the run's log, and asim_core check prints it for the step.
+
+  # Trip modes in which the person drives the household car: it goes where the trip goes.
+  TRIP_MODES_DRIVING_THE_CAR:
+    - DRIVEALONEFREE
+    - DRIVEALONEPAY
+
+  # Drive-to-transit trip modes: outbound, the car is left at a park-and-ride lot;
+  # inbound, it is driven back from the lot.
+  TRIP_MODES_DRIVING_TO_TRANSIT:
+    - DRIVE_LOC
+    - DRIVE_LRF
+    - DRIVE_EXP
+    - DRIVE_HVY
+    - DRIVE_COM
+
+  # (SHARED_RIDE_MODES above: a shared-ride trip takes the car if it is where the trip
+  # starts, a household member driving it; otherwise it rides in someone else's car.)
+  #
+  # A school-escorted child's trip takes the mode of the chauffeur's trip it rides on.
+
+  # Rule 1: a trip whose mode needs the car where it isn't (drive alone from a stop the
+  # car never went to). Those modes, when it chooses again:
+  #   unavailable  taken away (a utility of -999)
+  #   a number     added to their utility, a penalty (e.g. -2.0); a trip that still
+  #                chooses one drives a car from outside the household (other_car)
+  TRIP_CAR_NOT_THERE: unavailable
+
+  # Rule 2: a trip that would leave the car where no later trip of the tour starts (for
+  # a car at a park-and-ride lot, the tour's last trip). The modes that leave it, when it
+  # chooses again: unavailable, or a number added to their utility; a trip that still
+  # leaves it (or has no mode left that takes it) leaves the car there (left_behind).
+  # A trip both rules apply to chooses again once, with both rules' modes changed.
+  TRIP_CAR_LEFT_BEHIND: unavailable
+
 # Travel minutes by mode: scale * (the sum of these skims) + plus. Skims named
 # without a time period are read for the row's period (SOV_TIME -> SOV_TIME__AM),
 # except those in SKIMS_WITHOUT_PERIODS. A mode with outbound and inbound skims
