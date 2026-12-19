@@ -434,6 +434,21 @@ def test_an_at_work_subtour_finds_the_car_where_its_tour_left_it():
     assert set(asked[21]) == set(DA + DT) and result.loc[21, "status"] == "chose_again"
 
 
+def test_a_subtour_to_the_home_zone_does_not_leave_the_car_there_for_the_drive_home():
+    # drove to work; a lunch subtour home in the car, walking back: the car would be at home while the trip home
+    # from work drives it (rule 2 takes the walk back, as for any stop)
+    tours = _trip_tours([(1, 10, "mandatory", 100, 7, 500), (2, 10, "atwork", 400, 12, 500, 1)])
+    trips = _trips([(11, 1, 1, True, 100, 400, "DRIVEALONEFREE"), (21, 2, 1, True, 400, 100, "SHARED2FREE"),
+                    (22, 2, 1, False, 100, 400, "WALK"), (12, 1, 1, False, 400, 100, "DRIVEALONEFREE")])
+    result, home, asked = _follow(trips, tours, wants={22: "DRIVEALONEFREE"})
+    assert set(asked) == {22} and set(asked[22]) == set(ALL) - set(DA + SHARED)
+    assert result["status"].tolist() == ["drove", "drove", "chose_again", "drove"] and home.loc[1]
+    # walking home from work instead, the car at home stays there: nothing to do
+    walks = trips.assign(trip_mode=["DRIVEALONEFREE", "SHARED2FREE", "WALK", "WALK"])
+    result, home, asked = _follow(walks, tours)
+    assert not asked and home.loc[1]
+
+
 def test_with_penalties_a_trip_can_still_drive_another_car_or_leave_the_car():
     trips = _trips([(11, 1, 1, True, 100, 200, "WALK"), (12, 1, 1, False, 200, 100, "DRIVEALONEFREE")])
     result, home, asked = _follow(trips, ONE_TOUR, wants={12: "DRIVEALONEFREE"}, car_not_there=-2.0)

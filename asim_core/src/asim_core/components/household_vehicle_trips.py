@@ -28,7 +28,11 @@ car is wherever the tour left it), trips in order, the car starting at home:
   is, when no later trip of the tour starts there (or, for a car at a
   park-and-ride lot, the tour's last trip), chooses its mode again with the
   modes that leave it taken away or penalised (``TRIP_CAR_LEFT_BEHIND``). A
-  trip that still leaves it leaves the car there (``left_behind``).
+  trip that still leaves it leaves the car there (``left_behind``). A car at
+  home isn't left behind (it isn't used); a car driven back to the home zone
+  partway through the tour is, if a later trip would drive it from somewhere
+  else (an at-work subtour home whose trip back to work walks, before the
+  drive home from work).
 - Otherwise the trip keeps its mode: ``drove`` (it moves the car), ``rode`` (a
   shared ride in someone else's car), or nothing.
 
@@ -207,6 +211,13 @@ def follow_cars(seq: pd.DataFrame, rechoose, *, drive_modes, shared_modes, trans
     drives = np.zeros(len(seq), dtype=bool)
     # the last place in its chain where a trip starts at each zone (a car left there can be picked up again)
     last_start = pd.Series(pos).groupby([cidx, orig]).max().to_dict()
+    # each chain's trips, in order, and whether its car has been driven yet (a car driven back to the home zone
+    # partway through is home only if no later trip would drive it from somewhere else)
+    moved = np.zeros(len(chains), dtype=bool)
+    in_order = np.lexsort((pos, cidx))
+    chain_rows = dict(zip(*np.unique(cidx[in_order], return_index=True)))
+    chain_end = np.append(np.flatnonzero(np.diff(cidx[in_order])) + 1, len(in_order))
+    chain_end = dict(zip(np.unique(cidx[in_order]), chain_end))
     car_using = DA | SR
     every = list(all_modes)
 
@@ -231,8 +242,17 @@ def follow_cars(seq: pd.DataFrame, rechoose, *, drive_modes, shared_modes, trans
         not_there = needs_it_elsewhere(m, a, o, ob)
         takes, _ = moves(m, a, o, ob)
         later = np.array([last_start.get((ci, ai), -1) > k for ci, ai in zip(c, a)], dtype=bool)
-        # the car is left behind unless this trip takes it (a car at home isn't left behind: it isn't used)
-        must_take = ((a == o) & (a != home[c]) & ~later) | ((a == LOT) & last[r])
+        # the car is left behind unless this trip takes it (a car at home isn't left behind: it isn't used; but a
+        # car driven back to the home zone, by a subtour from work say, is if a later trip would drive it from
+        # somewhere else)
+        away = a != home[c]
+        for i in np.flatnonzero((a == o) & ~away & ~later & moved[c]):
+            rows_after = in_order[chain_rows[c[i]]:chain_end[c[i]]]
+            rows_after = rows_after[pos[rows_after] > k]
+            m_after = modes[rows_after]
+            drive_after = np.isin(m_after, list(DA)) | (np.isin(m_after, list(DT)) & outb[rows_after])
+            away[i] = bool((drive_after & (orig[rows_after] != a[i])).any())
+        must_take = ((a == o) & away & ~later) | ((a == LOT) & last[r])
         left = ~not_there & ~takes & must_take
         again = np.flatnonzero(not_there | left)
         if len(again):
@@ -267,6 +287,7 @@ def follow_cars(seq: pd.DataFrame, rechoose, *, drive_modes, shared_modes, trans
         still_not_there = needs_it_elsewhere(m, a, o, ob)
         new_at = np.where(takes, np.where(lot == LOT, LOT, dest[r]), a)
         car_at[c] = new_at
+        moved[c[takes]] = True
         drives[r] = takes
         s = np.where(takes, DROVE, np.where(np.isin(m, list(SR)), RODE, "")).astype(object)
         chosen = not_there | left  # the trips that chose again: driving a car from outside the household,

@@ -166,12 +166,12 @@ giving way). Each run's own checks after its last step:
 | households short of cars | 6,914 | 6,782 | 0 | 1 |
 | trips driving a car that is elsewhere | 18,499 | 18,505 | 0 | 0 |
 | cars left away from home | 10,841 | 10,826 | 22 | 22 |
-| trips that can't leave in their hour | 16,933 | 12,073 (−29%) | 10,912 (−36%) | 10,890 (−36%) |
+| trips that can't leave in their hour | 16,933 | 12,073 (−29%) | 10,869 (−36%) | 10,845 (−36%) |
 | trips that leave before the trip before them | 359 | 200 | 200 | 200 |
 | tours that overlap | 53 | 66 | 66 | 66 |
 
 - **Car counts do as well as the vehicle models.** Tours that chose again:
-  4,370 against 4,300. Late trips: 10,890 against 10,912. Mode shares are
+  4,370 against 4,300. Late trips: 10,845 against 10,869. Mode shares are
   within 0.05 points of each other.
 - **Tracking cars by 1.x's hours isn't enough.** An earlier run with `TIMES:
   hours`, as the vehicle tracking example did, left 492 households where a car
@@ -188,7 +188,7 @@ giving way). Each run's own checks after its last step:
   | start-hour shares (largest) | 0.97 (joint) | 0.97 (joint) |
   | duration shares (largest) | 1.75 (joint) | 1.75 (joint) |
   | tour mode shares (largest) | 0.02 | 2.21 (drive alone) |
-  | trip mode shares (largest) | 0.03 | 1.44 (drive alone) |
+  | trip mode shares (largest) | 0.03 | 1.38 (shared ride 2) |
   | departure-hour shares (largest) | 0.17 | 0.16 |
 
 - **Drive alone drops about 2 points** among tours: those that found no
@@ -228,6 +228,48 @@ periods, and no vehicle models, so its cars come from auto ownership.
 - **Tour scheduling cuts nothing here.** In 53 zones every round trip fits its
   hours. The gain comes from trip destination and trip scheduling.
 - **Without `day_state.yaml`,** MWCOG's results match 1.x's file for file.
+
+### ARC, the example region
+
+A third model: ARC's own specs and modes, half-hour periods, no vehicle models,
+and its own trip scheduling (`trip_scheduling_choice` and
+`trip_departure_choice` instead of `trip_scheduling`).
+
+- **The example:** 24,061 households on 36 zones of Atlanta. Unlike MWCOG's,
+  it has as many cars as MTC's sample: 1.83 a household, 3% with none, and
+  three tours in four use a household car. Drives take up to 37 minutes.
+- **The settings:** `docs/day_state_arc.yaml` (ARC's transit time is the sum
+  of its riding, waiting and walking skims, plus driving to the lot).
+- **The run:** one process, about 2 minutes.
+
+| | 1.x | people | cars | both |
+|---|---|---|---|---|
+| households short of cars | 4,011 | 3,954 | 0 | 0 |
+| trips driving a car that is elsewhere | 203 | 204 | 0 | 0 |
+| cars left away from home | 683 | 683 | 0 | 0 |
+| trips that can't leave in their period | 7,860 | 6,812 (−13%) | 7,752 | 6,705 (−15%) |
+| trips that leave before the trip before them | 485 | 483 | 469 | 468 |
+| tours that overlap | 4 | 3 | 4 | 3 |
+
+- **The cars, as in MTC.** The 1,334 tours with no car free mostly take a
+  shared ride (1,177); 77 walk and 52 bike. Drive alone drops 1.9 points among
+  tours and 1.3 among trips.
+- **Patterns otherwise barely move.** Start and duration shares change at most
+  0.51 points (joint tours' durations), departure-period shares 0.06.
+- **Fewer late trips are fixed than in MTC or MWCOG,** because `FEASIBLE_ONLY`
+  covers 1.x's `trip_scheduling`, not ARC's two trip scheduling steps. The gain
+  here is from tour scheduling and trip destination alone.
+- **ARC's 485 trips out of order** are all between a work tour and its at-work
+  subtour: the trip home leaving before the subtour's trips (306), or a subtour
+  trip leaving before the trip to work (169). It is the first of the two
+  things below, in ARC's steps, and `FEASIBLE_ONLY` doesn't fix it there.
+- **One thing it found in the trip step,** now fixed: a car driven back to the
+  home zone by an at-work subtour, whose trip back to work walks, counted as
+  home, so the drive home from work found no car (3 trips). The walk back now
+  chooses again, as for a car left at any stop. MWCOG's results don't change;
+  in MTC about 480 of 535,000 trips change mode (the MTC numbers above include
+  the fix).
+- **Without `day_state.yaml`,** ARC's results match 1.x's file for file.
 
 ### Two things in 1.x's trip scheduling, kept as they are unless `FEASIBLE_ONLY`
 
