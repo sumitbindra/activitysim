@@ -354,11 +354,15 @@ def household_vehicle_tracking_trips(configs_dirs) -> Component:
         new_logsums = {}
         calls = [0]
 
+        modes_now = {}  # the trips' modes as earlier rounds left them (day_state FEASIBLE_ONLY's room)
+
         def rechoose(ids, unavailable=None, penalties=None):
             calls[0] += 1  # each round's re-choices in their own trace files
             m, ls = mode_choice.info["choose_again"](ctx, ids, unavailable=unavailable or (), penalties=penalties,
-                                                     label=f"choose_again.round{calls[0]}", trace=traced)
+                                                     label=f"choose_again.round{calls[0]}", trace=traced,
+                                                     modes_now=modes_now)
             new_logsums.update(zip(ids.tolist(), ls.tolist()))
+            modes_now.update((i, x) for i, x in zip(ids.tolist(), m) if x is not None)
             return m
 
         result, home_again = follow_cars(seq, rechoose, drive_modes=drive, shared_modes=shared,

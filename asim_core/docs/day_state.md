@@ -57,7 +57,7 @@ are unchanged. The checks:
   - trips that drive a household car from where it isn't;
   - cars left away from home at the end of their tour.
 
-`FEASIBLE_ONLY: True` changes results. Three steps offer only the options the
+`FEASIBLE_ONLY: True` changes results. Four steps offer only the options the
 person's day has time for:
 
 | Step | Only offers | Travel time by |
@@ -65,9 +65,15 @@ person's day has time for:
 | tour scheduling (all four) | start and end hours whose round trip fits between the person's other tours (joint tours: every participant's; subtours: inside the work tour) | the fastest of `FASTEST_MODES` (the mode isn't chosen yet) |
 | trip destination | stops whose detour fits in the tour's hours, with the stops already chosen | the tour's mode |
 | trip scheduling | departure hours the trip can leave in after the trips before it, leaving time for those after it | the tour's mode |
+| trip mode choice (after trip scheduling) | modes that get the person to their next trip's departure hour in time, leaving when the trip before arrives; trips choose in the order of each person's day | the mode offered |
 
 If nothing fits, or nothing that fits has a usable probability, the step
 offers 1.x's options and counts the case in the log.
+
+Trip mode choice keeps 1.x's utilities and random draws; choosing in day order
+only changes which modes are offered, so a trip with every mode fitting gets
+1.x's choice. Run before trip scheduling (mode before time, below), it offers
+every mode, and trip scheduling fits the departures to the modes chosen.
 
 Travel times come from the skims, as `TRAVEL_TIME` in the settings file says.
 Each mode's time is a scale, times the sum of its skims, plus a fixed number
@@ -91,7 +97,9 @@ for the tours and trips that find no household car where they need one:
   follows each tour's car trip by trip. A trip whose mode needs the car where
   it isn't chooses its mode again; so does a trip that would leave the car
   where no later trip of the tour starts. A car is driven only from where it
-  is, and comes back home.
+  is, and comes back home. With `FEASIBLE_ONLY`, a trip choosing again is
+  offered only the modes that fit too, counting the modes the step has changed
+  so far; if none of the modes the car's rule leaves fits, the car's rule wins.
 
 They write `tours.vehicle_id` and `tours.vehicle_tracking` (`kept`,
 `other_car`, `carpool`, `no_car`, `chose_again`, `with_chauffeur`,
@@ -115,8 +123,9 @@ match 1.x value for value. A run is judged in two ways instead:
 ## Results: MTC example, full region, 50,000 households
 
 These are two runs on the same inputs, two processes each. They're from the
-first version of `FEASIBLE_ONLY`; trip scheduling has since kept two more 1.x
-bounds, which takes late trips to 12,073 (see "People and cars together").
+first version of `FEASIBLE_ONLY`. Since then trip scheduling keeps two more 1.x
+bounds, and trip mode choice offers only the modes that fit, which takes late
+trips to 7,494 (see "People and cars together").
 
 | | 1.x | `FEASIBLE_ONLY` |
 |---|---|---|
@@ -163,15 +172,15 @@ giving way). Each run's own checks after its last step:
 
 | | 1.x | people (`FEASIBLE_ONLY`) | both, MTC's vehicle models | both, car counts (the default) |
 |---|---|---|---|---|
-| households short of cars | 6,914 | 6,782 | 0 | 1 |
-| trips driving a car that is elsewhere | 18,499 | 18,505 | 0 | 0 |
-| cars left away from home | 10,841 | 10,826 | 22 | 22 |
-| trips that can't leave in their hour | 16,933 | 12,073 (−29%) | 10,869 (−36%) | 10,845 (−36%) |
+| households short of cars | 6,914 | 6,794 | 0 | 1 |
+| trips driving a car that is elsewhere | 18,499 | 18,558 | 0 | 0 |
+| cars left away from home | 10,841 | 10,970 | 32 | 32 |
+| trips that can't leave in their hour | 16,933 | 7,494 (−56%) | 7,374 (−56%) | 7,367 (−56%) |
 | trips that leave before the trip before them | 359 | 200 | 200 | 200 |
 | tours that overlap | 53 | 66 | 66 | 66 |
 
 - **Car counts do as well as the vehicle models.** Tours that chose again:
-  4,370 against 4,300. Late trips: 10,845 against 10,869. Mode shares are
+  4,370 against 4,300. Late trips: 7,367 against 7,374. Mode shares are
   within 0.05 points of each other.
 - **Tracking cars by 1.x's hours isn't enough.** An earlier run with `TIMES:
   hours`, as the vehicle tracking example did, left 492 households where a car
@@ -181,21 +190,22 @@ giving way). Each run's own checks after its last step:
   trips that had walked away from the car, or taken one that wasn't there,
   choose again, often driving, which is faster.
 - **The two parts don't get in each other's way.** The cars change modes and
-  leave times alone; the people change times and leave modes alone:
+  leave times alone; the people change times, and trip modes only where a mode
+  can't make it in time (0.6% of trips, mostly walks that become rides):
 
   | Change against 1.x, in points | people | both |
   |---|---|---|
   | start-hour shares (largest) | 0.97 (joint) | 0.97 (joint) |
   | duration shares (largest) | 1.75 (joint) | 1.75 (joint) |
   | tour mode shares (largest) | 0.02 | 2.21 (drive alone) |
-  | trip mode shares (largest) | 0.03 | 1.38 (shared ride 2) |
+  | trip mode shares (largest) | 0.25 (walk) | 1.50 (shared ride 2) |
   | departure-hour shares (largest) | 0.17 | 0.16 |
 
 - **Drive alone drops about 2 points** among tours: those that found no
   household car free choose again without it. That's the correction the car
   steps exist for. 1.x's mode constants were calibrated with the double-booked
   cars in, so a region would recalibrate them. Auto miles barely change
-  (+0.4%), because trips that walked away from the car now drive it home.
+  (+0.8%), because trips that walked away from the car now drive it home.
 - **Cost:** about 1 s for the tour step and 2.5 s for the trip step per
   process. Laying the cars on the timeline adds about 0.2 s.
 
@@ -214,15 +224,16 @@ periods, and no vehicle models, so its cars come from auto ownership.
 | | 1.x | people | cars | both |
 |---|---|---|---|---|
 | households short of cars | 299 | 299 | 0 | 0 |
-| trips driving a car that is elsewhere | 9 | 9 | 0 | 0 |
-| cars left away from home | 109 | 109 | 0 | 0 |
-| trips that can't leave in their hour | 3,425 | 1,392 (−59%) | 3,421 | 1,387 (−60%) |
+| trips driving a car that is elsewhere | 9 | 8 | 0 | 0 |
+| cars left away from home | 109 | 111 | 0 | 0 |
+| trips that can't leave in their hour | 3,425 | 1,058 (−69%) | 3,421 | 1,065 (−69%) |
 | trips that leave before the trip before them | 44 | 13 | 44 | 13 |
 | tours that overlap | 3 | 3 | 3 | 3 |
 
 - **Patterns barely move.** Start-hour and duration shares change at most 0.05
   points, and departure-period shares 0.19. Drive alone drops 0.28 points
-  among tours and trips.
+  among tours and trips. Trip mode choice changes 0.23% of trips' modes to fit
+  (mostly walks that become shared rides or Metrorail).
 - **The 143 tours with no car free** mostly walk (78) or take Metrorail (33),
   where MTC's mostly took a shared ride.
 - **Tour scheduling cuts nothing here.** In 53 zones every round trip fits its
@@ -245,9 +256,9 @@ and its own trip scheduling (`trip_scheduling_choice` and
 | | 1.x | people | cars | both |
 |---|---|---|---|---|
 | households short of cars | 4,011 | 3,954 | 0 | 0 |
-| trips driving a car that is elsewhere | 203 | 204 | 0 | 0 |
-| cars left away from home | 683 | 683 | 0 | 0 |
-| trips that can't leave in their period | 7,860 | 6,812 (−13%) | 7,752 | 6,705 (−15%) |
+| trips driving a car that is elsewhere | 203 | 186 | 0 | 0 |
+| cars left away from home | 683 | 626 | 0 | 0 |
+| trips that can't leave in their period | 7,860 | 6,559 (−17%) | 7,752 | 6,519 (−17%) |
 | trips that leave before the trip before them | 485 | 483 | 469 | 468 |
 | tours that overlap | 4 | 3 | 4 | 3 |
 
@@ -255,10 +266,11 @@ and its own trip scheduling (`trip_scheduling_choice` and
   shared ride (1,177); 77 walk and 52 bike. Drive alone drops 1.9 points among
   tours and 1.3 among trips.
 - **Patterns otherwise barely move.** Start and duration shares change at most
-  0.51 points (joint tours' durations), departure-period shares 0.06.
+  0.51 points (joint tours' durations), departure-period shares 0.06. Trip
+  mode choice changes 0.11% of trips' modes to fit.
 - **Fewer late trips are fixed than in MTC or MWCOG,** because `FEASIBLE_ONLY`
   covers 1.x's `trip_scheduling`, not ARC's two trip scheduling steps. The gain
-  here is from tour scheduling and trip destination alone.
+  here is from tour scheduling, trip destination and trip mode choice.
 - **ARC's 485 trips out of order** are all between a work tour and its at-work
   subtour: the trip home leaving before the subtour's trips (306), or a subtour
   trip leaving before the trip to work (169). It is the first of the two
@@ -270,6 +282,45 @@ and its own trip scheduling (`trip_scheduling_choice` and
   in MTC about 480 of 535,000 trips change mode (the MTC numbers above include
   the fix).
 - **Without `day_state.yaml`,** ARC's results match 1.x's file for file.
+
+### SANDAG's one-zone example
+
+The SANDAG examples here run other regions' specs on San Diego's data: the
+one-zone example MTC's model, the two-zone one PSRC's. This is the one-zone
+example, so it's MTC's model and settings (`docs/day_state.yaml`, with
+`USE_VEHICLE_MODELS: False`, since `prototype_mtc` has no vehicle models, and
+no giving way, as the MTC runs) on a different place. SANDAG's own model is too large for this machine.
+
+- **The example:** 48,769 households on 90 zones, 1.7 cars a household, two
+  tours in three with a household car. Half its drive-alone tours have a leg
+  that isn't driven (14% of their trips walk, 8% take a taxi).
+- **The run:** one process, about 90 s.
+
+| | 1.x | people | cars | both |
+|---|---|---|---|---|
+| households short of cars | 7,319 | 7,319 | 0 | 0 |
+| trips driving a car that is elsewhere | 20,780 | 20,780 | 0 | 0 |
+| cars left away from home | 20,001 | 19,983 | 10 | 10 |
+| trips that can't leave in their hour | 979 | 312 (−68%) | 1,175 (+20%) | 424 (−57%) |
+| trips that leave before the trip before them | 179 | 38 | 177 | 37 |
+| tours that overlap | 7 | 8 | 7 | 8 |
+
+- **The worst cars of the four regions,** all fixed: one car tour in five
+  leaves the car away from home in 1.x. The 10 left are trips with no mode
+  that takes the car.
+- **Modes chosen after the times made trips late here.** Before trip mode
+  choice offered only the modes that fit, people alone had 722 late trips and
+  both 892: trip mode choice gave legs of drive tours slower modes after their
+  departures were fixed, and the car step's re-choices did the same. With it,
+  312 and 424. The car step still adds about 100: where the car's rule leaves
+  no mode that fits, the car's rule wins.
+- **Cars alone add late trips** (1,175): without `FEASIBLE_ONLY` nothing checks
+  the times of the modes the car steps choose.
+- **Patterns barely move.** With people alone, start and duration shares change
+  at most 0.02 points and trip mode shares 0.06; 0.09% of trips change mode.
+  With both, drive alone drops 2.6 points among tours (4,296 tours with no
+  car free; most take a shared ride).
+- **Without `day_state.yaml`,** its results match 1.x's file for file.
 
 ### Two things in 1.x's trip scheduling, kept as they are unless `FEASIBLE_ONLY`
 
@@ -303,6 +354,12 @@ On the MTC full region:
 |---|---|---|---|---|
 | trips that can't leave in their hour | 16,933 | 12,546 | 16,944 | 11,042 (−35%) |
 | people with such a trip | 7,433 | 5,483 | 7,436 | 4,768 (−36%) |
+
+These runs predate trip mode choice offering only the modes that fit (in
+1.x's order, with `FEASIBLE_ONLY`). With it, 1.x's order does better than mode
+before time: 7,494 late trips on the MTC full region, and 312 against 664 in
+SANDAG's one-zone example. Run first, trip mode choice offers every mode, and
+trip scheduling can only fit the departures around them.
 
 Mode before time costs almost nothing in the modes: 173 of 536,061 trips get
 a different mode from 1.x's order. On its own it changes nothing else, since

@@ -75,3 +75,66 @@ def test_cars_from_auto_ownership():
     assert cars.household_id.tolist() == [10, 10, 12] and cars.vehicle_num.tolist() == [1, 2, 1]
     assert cars.index.tolist() == [1001, 1002, 1201] and (cars.vehicle_type == "car").all()
     assert selected.tolist() == ["car", None, "car", "car"]
+
+
+def _trip_fit_day():
+    """A person's four trips in hours 8, 8, 8 and 9: driving takes 10 minutes, walking 40."""
+    from asim_core.day_state import DayState, TravelTimes, TripFit
+    from asim_core.skims import TimePeriods
+
+    settings = {"TRAVEL_TIME": {"DRIVE": {"skims": ["T"]}, "WALK": {"skims": ["W"]}},
+                "SKIMS_WITHOUT_PERIODS": ["T", "W"], "DEFAULT_MODE": "DRIVE"}
+    day = DayState(True, True, 0.0, TravelTimes(settings, TimePeriods(periods=[0, 24], labels=["ALL"])))
+
+    class Ctx:
+        def skim_positions(self, z):
+            return np.asarray(z, dtype=np.int64)
+
+        def skim(self, name, o, d, by_period=None):
+            return np.full(len(o), 10.0 if name == "T" else 40.0)
+
+    trips = pd.DataFrame({"person_id": 1, "tour_id": 7, "outbound": [True, True, False, False],
+                          "trip_num": [1, 2, 1, 2], "depart": [8, 8, 8, 9], "origin": 0, "destination": 1},
+                         index=pd.Index([71, 72, 73, 74], name="trip_id"))
+    tours = pd.DataFrame({"person_id": [1], "tour_category": ["non_mandatory"], "start": [8], "end": [9]},
+                         index=pd.Index([7], name="tour_id"))
+    return TripFit(Ctx(), day, trips, tours)
+
+
+class _Engine:  # multinomial logit, enough for the rule
+    @staticmethod
+    def nested_probabilities(u, alternatives, nests):
+        e = np.where(u <= -999, 0.0, np.exp(np.minimum(u, 50)))
+        s = e.sum(axis=1)
+        with np.errstate(invalid="ignore"):
+            p = e / s[:, None]
+        bad = s == 0
+        p[bad] = 0
+        return p, bad, np.log(np.where(bad, 1, s))
+
+    @staticmethod
+    def choose(p, r):
+        return (np.cumsum(p, axis=1) < np.asarray(r).reshape(-1, 1)).sum(axis=1)
+
+
+def test_modes_after_scheduling_reach_the_next_trip_in_time():
+    # FEASIBLE_ONLY, trip mode choice: everyone would walk. The first walk (8:00-8:40) fits before the second
+    # trip leaves in hour 8; the second, leaving at 8:40, would arrive at 9:20, too late for the third in hour 8,
+    # so it drives (to 8:50); the third, from 8:50, can walk to 9:30 before the fourth in hour 9; the last
+    # has no limit.
+    fit = _trip_fit_day()
+    alts = ["DRIVE", "WALK"]
+    utils = np.tile([0.0, 5.0], (4, 1))
+    probs, bad, logsums = _Engine.nested_probabilities(utils, alts, None)
+    choices, _, narrowed = fit.choose(_Engine, utils, probs, bad, logsums, np.full(4, 0.5),
+                                      np.array(["shop"] * 4, dtype=object), lambda p: None, alts)
+    assert [alts[c] for c in choices] == ["WALK", "DRIVE", "WALK", "WALK"] and narrowed == 1
+    # leaving at the start of its hour, as a check of one trip at a time would assume, the second trip
+    # could walk: it's the day so far that leaves it no room
+    assert fit.rooms(fit.minutes_by(["WALK", "DRIVE", "WALK", "WALK"]))[1] == 19
+    # a trip whose only usable mode doesn't fit keeps 1.x's options
+    utils[1] = [-999.0, 5.0]
+    probs, bad, logsums = _Engine.nested_probabilities(utils, alts, None)
+    choices, _, _ = fit.choose(_Engine, utils, probs, bad, logsums, np.full(4, 0.5),
+                               np.array(["shop"] * 4, dtype=object), lambda p: None, alts)
+    assert alts[choices[1]] == "WALK"

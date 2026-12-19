@@ -495,6 +495,155 @@ def leg_minutes(ctx, day: DayState, trips: pd.DataFrame, tours: pd.DataFrame) ->
     return tt.minutes(ctx, mode, o, d, tt.hour_label[hour], outbound)
 
 
+class TripFit:
+    """
+    FEASIBLE_ONLY for the mode choices made after trip scheduling (trip mode choice, and the car steps'
+    re-choices through its ``choose_again``): a trip is offered the modes whose travel gets the person to
+    their next trip's departure period in time (its end, the dwell taken off), leaving when the trip
+    before it arrives (or at the start of its own departure period, if later). Trip mode choice chooses
+    in the order of each person's day (``choose``), so each trip's room counts the modes chosen before
+    it; a joint tour's trip has the least room among its participants. A day's last trip has no limit.
+    Modes without a ``TRAVEL_TIME`` are never taken away (a trip of one moves on with ``DEFAULT_MODE``'s
+    minutes).
+    """
+
+    TRIP_COLUMNS = ["person_id", "tour_id", "outbound", "trip_num", "depart", "origin", "destination"]
+    TOUR_COLUMNS = ["person_id", "tour_category", "start", "end", "parent_tour_id"]
+
+    def __init__(self, ctx, day: DayState, trips: pd.DataFrame, tours: pd.DataFrame, members=None):
+        """``trips``: the trips table's trips, in its order (indexed by trip ID)."""
+        self.day, self.ctx = day, ctx
+        t = trips[[c for c in self.TRIP_COLUMNS if c in trips]]
+        t.index = pd.Index(trips.index, name="trip_id")
+        seq = day_sequence(t, tours[[c for c in self.TOUR_COLUMNS if c in tours]], members)
+        self.trip_of = pd.Index(trips.index).get_indexer(seq["trip_id"].to_numpy())  # each day row's trip
+        person = seq.person_id.to_numpy()
+        self.first = np.r_[True, person[1:] != person[:-1]]
+        self.pos = np.arange(len(person)) - np.maximum.accumulate(np.where(self.first, np.arange(len(person)), 0))
+        self.depart = seq.depart.to_numpy(dtype=np.float64)
+        has_next = np.r_[person[1:] == person[:-1], False]
+        self.next_end = np.where(has_next, (np.r_[self.depart[1:], 0.0] + 1) * PERIOD - 1 - day.dwell, BIG)
+        tt = day.travel
+        self._o = ctx.skim_positions(trips["origin"].to_numpy())
+        self._d = ctx.skim_positions(trips["destination"].to_numpy())
+        self._label = tt.hour_label[trips["depart"].to_numpy().astype(np.int64)]
+        self._out = trips["outbound"].to_numpy(dtype=bool)
+        self._minutes: dict = {}
+
+    def minutes(self, mode) -> np.ndarray | None:
+        """Every trip's minutes by ``mode`` (None: the mode has no TRAVEL_TIME)."""
+        tt = self.day.travel
+        if mode not in tt.spec:
+            return None
+        if mode not in self._minutes:
+            self._minutes[mode] = tt._mode(self.ctx, tt.spec[mode], self._o, self._d, self._label, self._out)
+        return self._minutes[mode]
+
+    def minutes_by(self, modes, rows=None) -> np.ndarray:
+        """Trips' minutes by their own modes (``modes``: one per trip, or per trip at ``rows``; DEFAULT_MODE's
+        minutes for a mode without a time)."""
+        modes = np.asarray(modes, dtype=object)
+        rows = np.arange(len(modes)) if rows is None else np.asarray(rows)
+        out = np.zeros(len(modes))
+        default = self.minutes(self.day.travel.default) if self.day.travel.default else None
+        for mode in pd.unique(modes):
+            r = modes == mode
+            m = self.minutes(mode)
+            m = default if m is None else m
+            if m is not None:
+                out[r] = m[rows[r]]
+        return out
+
+    def fits(self, rows, room, alternatives) -> np.ndarray:
+        """A (trips, modes) mask for the trips at ``rows``: True where the mode's minutes fit their ``room``."""
+        ok = np.ones((len(rows), len(alternatives)), dtype=bool)
+        for j, mode in enumerate(alternatives):
+            m = self.minutes(mode)
+            if m is not None:
+                ok[:, j] = m[rows] <= room
+        return ok
+
+    def rooms(self, trip_minutes) -> np.ndarray:
+        """Every trip's room (minutes), with the trips before it travelling ``trip_minutes`` (one per trip)."""
+        leave = self._leave(trip_minutes)
+        room = np.full(len(trip_minutes), BIG)
+        np.minimum.at(room, self.trip_of, self.next_end - leave)
+        return room
+
+    def _leave(self, trip_minutes):
+        leave = np.empty(len(self.trip_of))
+        ready = np.full(len(self.trip_of), -BIG)
+        for k in range(int(self.pos.max()) + 1 if len(self.pos) else 0):
+            r = np.flatnonzero(self.pos == k)
+            leave[r] = np.maximum(self.depart[r] * PERIOD, ready[r])
+            nxt = r + 1
+            ok = (nxt < len(self.trip_of))
+            ok[ok] = ~self.first[nxt[ok]]
+            ready[nxt[ok]] = leave[r[ok]] + trip_minutes[self.trip_of[r[ok]]] + self.day.dwell
+        return leave
+
+    def choose(self, engine, utils, probs, bad, logsums, rands, purposes, nests_of, alternatives):
+        """Trip mode choice's choices, made in the order of each person's day: the trips at each place in
+        their days, the modes too slow for their room taken away (``only_fitting``), with each trip's own
+        utilities and random draw. Returns the choices (positions in ``alternatives``), logsums and the
+        number of trips offered fewer modes."""
+        n = len(rands)
+        choices = np.full(n, -1, dtype=np.int64)
+        logsums = np.array(logsums, copy=True)
+        trip_minutes = np.zeros(n)
+        ready = np.full(len(self.trip_of), -BIG)
+        names = np.asarray(alternatives, dtype=object)
+        narrowed = 0
+
+        def pick(rows, room):
+            nonlocal narrowed
+            for purpose in pd.unique(purposes[rows]):
+                same = purposes[rows] == purpose
+                r = rows[same]
+                fits = self.fits(r, room[same], alternatives)
+                p, _, ls, n_ = only_fitting(engine, utils[r], probs[r], bad[r], logsums[r], fits, alternatives,
+                                            nests_of(purpose))
+                choices[r] = np.where(bad[r], 0, engine.choose(p, rands[r]))
+                logsums[r] = ls
+                narrowed += int(n_.sum())
+            trip_minutes[rows] = self.minutes_by(names[choices[rows]], rows)
+
+        for k in range(int(self.pos.max()) + 1 if len(self.pos) else 0):
+            r = np.flatnonzero(self.pos == k)
+            leave = np.maximum(self.depart[r] * PERIOD, ready[r])
+            trips = self.trip_of[r]
+            todo = choices[trips] < 0
+            if todo.any():  # a joint trip: chosen at its first place in a participant's day, the least room
+                room = pd.Series(self.next_end[r][todo] - leave[todo]).groupby(trips[todo]).min()
+                pick(room.index.to_numpy(), room.to_numpy())
+            nxt = r + 1
+            ok = nxt < len(self.trip_of)
+            ok[ok] = ~self.first[nxt[ok]]
+            ready[nxt[ok]] = leave[ok] + trip_minutes[trips[ok]] + self.day.dwell
+        rest = np.flatnonzero(choices < 0)  # trips in no one's day (none expected): as 1.x
+        if len(rest):
+            choices[rest] = np.where(bad[rest], 0, engine.choose(probs[rest], rands[rest]))
+        return choices, logsums, narrowed
+
+
+def only_fitting(engine, utils, probs, bad, logsums, fits, alternatives, nests):
+    """FEASIBLE_ONLY on a mode choice: the modes that don't fit (``fits`` False) taken away (a utility of
+    -999, as 1.x's specs make a mode unavailable), for the rows where a usable mode is left; the other
+    rows keep 1.x's options. Returns probabilities, unusable rows, logsums and the rows narrowed."""
+    narrow = ~fits.all(axis=1) & ~bad
+    if not narrow.any():
+        return probs, bad, logsums, narrow
+    u = np.array(utils[narrow], dtype=np.float64, copy=True)
+    u[~fits[narrow]] = -999.0
+    p, b, ls = engine.nested_probabilities(u, alternatives, nests)
+    rows = np.flatnonzero(narrow)[~b]
+    probs, logsums = np.array(probs, copy=True), np.array(logsums, copy=True)
+    probs[rows], logsums[rows] = p[~b], ls[~b]
+    narrowed = np.zeros(len(narrow), dtype=bool)
+    narrowed[rows] = True
+    return probs, bad, logsums, narrowed
+
+
 class StopFit:
     """
     Trip destination with FEASIBLE_ONLY: of the zones 1.x would sample a stop from, those whose detour

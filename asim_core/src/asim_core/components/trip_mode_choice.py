@@ -21,10 +21,17 @@ Run before trip scheduling (the trips have no departure yet; 1.x can't), each
 trip's skims are its tour's start period (outbound) or end period (inbound),
 as trip destination's, so trip scheduling can fit departures to the modes
 chosen (docs/day_state.md).
+
+With day_state.yaml's ``FEASIBLE_ONLY``, run after trip scheduling, a trip is
+offered only the modes whose travel reaches the person's next trip in time
+(``day_state.TripFit``); a trip with no usable mode among them keeps 1.x's
+options. The same holds for the trips a region's step sends back to choose
+(``choose_again``). Without it, as 1.x.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -38,6 +45,7 @@ from .runtime import plain
 from .simple_choice import ChooserView
 from .tour_mode_choice import TourModeChoiceModel
 
+logger = logging.getLogger(__name__)
 STEP = "trip_mode_choice"
 CHANNEL = "trips"
 ORIG, DEST = "origin", "destination"
@@ -102,6 +110,10 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
     logsum_column = settings.get("MODE_CHOICE_LOGSUM_COLUMN_NAME", "mode_choice_logsum")
     names = {"ORIGIN": ORIG, "DESTINATION": DEST, **period_values(configs_dirs)}
     resolved: dict = {}
+    from ..day_state import TripFit, load as load_day_state, only_fitting
+
+    day = load_day_state(configs_dirs)  # day_state.yaml FEASIBLE_ONLY: only the modes that reach the next trip in time
+    fit_day = day is not None and day.feasible_only
 
     def resolve_needs(available: Mapping[str, set[str]]) -> Needs:
         trip_cols = set(available.get("trips", set()))
@@ -168,9 +180,33 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
                     else:
                         needs[SKIMS].update(f"{key}__{p}" for p in model.periods.unique_labels)
             needs["trips"] |= {*when, ORIG, DEST}
+        resolved["fit"] = fit_day and not before  # before trip scheduling, trip scheduling fits the times
+        if resolved["fit"]:  # day_state.TripFit: the trips in each person's day, and the modes' travel times
+            needs["trips"] |= set(TripFit.TRIP_COLUMNS) & trip_cols
+            needs.setdefault("tours", set()).update(set(TripFit.TOUR_COLUMNS) & set(available.get("tours", ())))
+            if {"tour_id", "person_id"} <= set(available.get("joint_tour_participants", ())):
+                needs.setdefault("joint_tour_participants", set()).update({"tour_id", "person_id"})
+            needs[SKIMS] |= day.travel.skim_names(set(alternatives))
         resolved.update(bound=bound, tours_view=tours_view, from_tours=from_tours,
                         needs={t: sorted(c) for t, c in needs.items()})
         return resolved["needs"]
+
+    def trip_fit(ctx: StepContext):
+        """day_state.TripFit for the trips as they are (None without FEASIBLE_ONLY, or before scheduling)."""
+        if not resolved.get("fit"):
+            return None
+        cached = resolved.get("trip_fit")
+        if cached is not None and cached[0] is ctx:
+            return cached[1]
+        have = [c for c in TripFit.TRIP_COLUMNS if c in resolved["needs"]["trips"]]
+        trips = pd.DataFrame({c: np.asarray(plain(ctx.column("trips", c))) for c in have},
+                             index=pd.Index(ctx.ids("trips"), name="trip_id"))
+        tours = ctx.table_frame("tours", TripFit.TOUR_COLUMNS)
+        members = (ctx.table_frame("joint_tour_participants", ["tour_id", "person_id"])
+                   if "joint_tour_participants" in resolved["needs"] else None)
+        fit = TripFit(ctx, day, trips, tours, members)
+        resolved["trip_fit"] = (ctx, fit)
+        return fit
 
     def run(ctx: StepContext):
         bound = resolved["bound"]
@@ -186,6 +222,11 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
         choices = np.full(len(ids), -1, dtype=np.int64)
         logsums = np.full(len(ids), np.nan)
         kept = []  # per segment: the CHOOSER_COLS_TO_KEEP (1.x: trips_segment[cols_to_keep])
+        fit = trip_fit(ctx)
+        if fit is not None:  # day_state FEASIBLE_ONLY: every trip's utilities and draw, then choices in day order
+            k = len(alternatives)
+            all_utils, all_probs = np.zeros((len(ids), k)), np.zeros((len(ids), k))
+            all_bad, all_rands = np.zeros(len(ids), dtype=bool), None
         for purpose in order:  # 1.x: groupby on the category (observed values, category order)
             rows = np.flatnonzero(purposes == purpose)
             if not len(rows):
@@ -198,11 +239,21 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
                 ctx.failed_choices(f"{STEP}: {int(bad.sum())} '{purpose}' trips have no usable probabilities, "
                                    f"e.g. {seg_ids[bad][:5].tolist()}", table="trips", ids=seg_ids[bad])
             rands = ctx.random.uniform(CHANNEL, seg_ids)
-            choices[rows] = np.where(bad, 0, ctx.engine.choose(probs, rands))
+            if fit is not None:
+                if all_rands is None:  # the draws as the model takes them (one row per trip)
+                    all_rands = np.zeros((len(ids),) + np.shape(rands)[1:])
+                all_utils[rows], all_probs[rows], all_bad[rows], all_rands[rows] = utils, probs, bad, rands
+            else:
+                choices[rows] = np.where(bad, 0, ctx.engine.choose(probs, rands))
             logsums[rows] = seg_logsums
             if keep_cols:
                 kept.append(pd.DataFrame({k: (c[k] if np.ndim(c[k]) else np.full(len(rows), c[k]))
                                           for k in keep_cols}, index=pd.Index(seg_ids)))
+        if fit is not None:
+            choices, logsums, narrowed = fit.choose(ctx.engine, all_utils, all_probs, all_bad, logsums, all_rands,
+                                                    purposes, lambda p_: model.segments[p_]["nests"], alternatives)
+            logger.info("%s: FEASIBLE_ONLY: %d trips offered only the modes that reach the next trip in time",
+                        STEP, narrowed)
         if (choices < 0).any():
             raise ValueError(f"{STEP}: trips without a mode (primary purposes with no coefficients?)")
         chosen = np.asarray(alternatives, dtype=object)[choices]
@@ -233,7 +284,7 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
         return made
 
     def choose_again(ctx: StepContext, trip_ids, unavailable=(), penalties=None,
-                     label: str = "choose_again", trace=()) -> tuple[np.ndarray, np.ndarray]:
+                     label: str = "choose_again", trace=(), modes_now=None) -> tuple[np.ndarray, np.ndarray]:
         """
         The model again, for some trips only, with some modes changed: those
         ``unavailable`` taken away (a utility of -999, as 1.x's specs make a
@@ -248,7 +299,10 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
         draws and choices are written to the calling step's trace files,
         labelled ``label`` (the trips the run traces, and those in ``trace``).
         Returns the modes (None for a trip with no usable mode left) and the
-        logsums, in ``trip_ids``' order.
+        logsums, in ``trip_ids``' order. With day_state.yaml's ``FEASIBLE_ONLY``,
+        only the modes that reach the next trip in time (``day_state.TripFit``),
+        the trips before travelling by their modes now (the table's, or
+        ``modes_now``: {trip ID: mode} for those the caller has changed).
         """
         bound = resolved["bound"]
         trip_ids = np.asarray(trip_ids)
@@ -295,6 +349,15 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
         traced = np.union1d(ctx.tracer.targets("trips", trip_ids), np.flatnonzero(np.isin(trip_ids, np.asarray(trace))))
         from .tour_mode_choice import _trace
 
+        fit = trip_fit(ctx)
+        room = None
+        if fit is not None:
+            now = np.asarray(plain(ctx.column("trips", model.choice_column)), dtype=object).copy()
+            if modes_now:
+                changed = pd.Index(all_ids).get_indexer(list(modes_now))
+                now[changed[changed >= 0]] = np.asarray(list(modes_now.values()), dtype=object)[changed >= 0]
+            room = fit.rooms(fit.minutes_by(now))
+
         for purpose in order:
             r = np.flatnonzero(purposes == purpose)
             if not len(r):
@@ -307,6 +370,11 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
                 utils[gone[r]] = -999.0
                 probs, bad, seg_logsums = ctx.engine.nested_probabilities(utils, alternatives,
                                                                           model.segments[purpose]["nests"])
+            if fit is not None:  # day_state FEASIBLE_ONLY, after the caller's changes: the room left by the trips'
+                # modes as they are now
+                fits = fit.fits(rows[r], room[rows[r]], alternatives)
+                probs, bad, seg_logsums, _ = only_fitting(ctx.engine, utils, probs, bad, seg_logsums, fits,
+                                                          alternatives, model.segments[purpose]["nests"])
             rands = ctx.random.uniform(CHANNEL, trip_ids[r])
             chosen = np.where(bad, 0, ctx.engine.choose(probs, rands))
             modes[r] = np.where(bad, None, names_[chosen])
