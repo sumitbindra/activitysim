@@ -57,6 +57,12 @@ VEHICLES:
   # a car. False: every tour that uses a household car needs one to itself.
   SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: True
 
+  # A shared ride of people under this age only (a child's ride to school) holds no
+  # household car: someone else drives, and the car isn't gone all day. A mode choice
+  # doesn't say who drives a shared ride, so an adult's still takes a car. 16 unless
+  # set; 0 turns the rule off.
+  MINIMUM_DRIVING_AGE: 16
+
   # The label 1.x's vehicle_allocation gives a car from outside the household.
   NON_HOUSEHOLD_VEHICLE: non_hh_veh
 

@@ -762,14 +762,45 @@ def fallback_cars(auto_ownership: pd.Series, tour_modes: pd.Series, vehicles: di
     return cars, selected
 
 
+MINIMUM_DRIVING_AGE = 16  # VEHICLES' default
+
+
+def minimum_driving_age(vehicles: dict) -> float:
+    """VEHICLES' MINIMUM_DRIVING_AGE (16 unless set; 0: the rule is off)."""
+    value = vehicles.get("MINIMUM_DRIVING_AGE", MINIMUM_DRIVING_AGE)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        raise ValueError(f"{SETTINGS_FILE} (VEHICLES): MINIMUM_DRIVING_AGE is an age in years (0: off), not {value!r}")
+    return float(value)
+
+
+def passenger_tours(tours: pd.DataFrame, ages: pd.Series, vehicles: dict, members=None) -> np.ndarray:
+    """
+    Which shared-ride tours no one on them can drive: everyone travelling is under MINIMUM_DRIVING_AGE, so
+    someone else drives them and the household car isn't theirs to keep until they come back (a child's ride to
+    school). A mode choice doesn't say who drives a shared ride; age is all that rules a driver out. A joint
+    tour has its participants (``members``: tour_id, person_id); any other tour its person. ``tours``: indexed
+    by tour ID, with person_id, tour_category and tour_mode; ``ages``: by person ID (an unknown age can drive).
+    """
+    least = minimum_driving_age(vehicles)
+    young = ages.reindex(tours.person_id.to_numpy()).to_numpy(dtype=np.float64) < least
+    joint = tours.tour_category.astype(str).eq("joint").to_numpy()
+    if joint.any() and members is not None:
+        can = ~(ages.reindex(members.person_id.to_numpy()).to_numpy(dtype=np.float64) < least)
+        with_driver = pd.Index(members.tour_id.to_numpy()[can])
+        known = tours.index.isin(members.tour_id.to_numpy())
+        young = np.where(joint & known, ~tours.index.isin(with_driver), young)
+    return young & tours.tour_mode.astype(object).isin(list(vehicles.get("SHARED_RIDE_MODES") or [])).to_numpy()
+
+
 def car_checks(ctx, day: DayState, tours: pd.DataFrame, vehicles: pd.DataFrame, members=None,
                trips: pd.DataFrame | None = None, escorted: dict | None = None,
-               households: pd.DataFrame | None = None) -> dict:
+               households: pd.DataFrame | None = None, ages: pd.Series | None = None) -> dict:
     """
     The household cars' day (VEHICLES' rules, read only): the households where a tour that uses a household
     car (``selected_vehicle``: 1.x's vehicle allocation, or the tracking's) finds none free when the car
     tours are laid on the day state's timeline as household_vehicle_tracking does; and, with trips, the
     trips that drive a household car from where it isn't and the tours that leave it away from home.
+    Passengers' tours (``passenger_tours``, with ``ages``) use no car of the household's.
     """
     from .components.household_vehicle_tracking import NO_CAR, track_vehicles
 
@@ -789,11 +820,12 @@ def car_checks(ctx, day: DayState, tours: pd.DataFrame, vehicles: pd.DataFrame, 
         tours = tours.assign(selected_vehicle=selected)
     cat = tours.tour_category.astype(str).to_numpy()
     sel = tours.selected_vehicle.astype(object)
-    uses = (sel.notna() & (sel != non_hh)).to_numpy() & (cat != "atwork") & tours.start.notna().to_numpy()
+    riders = passenger_tours(tours, ages, v, members) if ages is not None else np.zeros(len(tours), dtype=bool)
+    uses = (sel.notna() & (sel != non_hh)).to_numpy() & (cat != "atwork") & tours.start.notna().to_numpy() & ~riders
     minutes = tour_times(ctx, day, tours, members) if str(v.get("TIMES", "minutes")).lower() != "hours" else None
     laid = track_vehicles(tours, vehicles, shared_ride_modes=list(shared), non_household=non_hh,
                           carpool_together=bool(v.get("SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR", True)),
-                          escorted=escorted, minutes=minutes)
+                          escorted=escorted, minutes=minutes, passengers=riders)
     short = laid.vehicle_tracking.to_numpy() == NO_CAR
     counts["households_short_of_cars"] = int(tours.household_id[short].nunique())
     if trips is not None and "trip_mode" in trips:
@@ -853,7 +885,9 @@ def check_day(ctx, day: DayState, store) -> dict:
 
             b = store["escort_bundles"].to_pandas(["school_tour_ids", "chauf_tour_id"])
             escorted = chauffeur_tours(b.school_tour_ids.to_numpy(), b.chauf_tour_id.to_numpy())
-        counts.update(car_checks(ctx, day, car_tours, cars, members, car_trips, escorted, households))
+        ages = (store["persons"].to_pandas(["age"]).age
+                if "persons" in store and "age" in store["persons"].column_names else None)
+        counts.update(car_checks(ctx, day, car_tours, cars, members, car_trips, escorted, households, ages))
     # tours overlapping: a person's tours (joint ones in every participant's day) in order
     main = tours[cat != "atwork"][["person_id", "start", "end"]]
     if members is not None:

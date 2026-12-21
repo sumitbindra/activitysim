@@ -43,6 +43,12 @@ The rules, applied household by household:
   trace files ``household_vehicle_tracking.choose_again.<purpose>.*``. Other tours with no car free
   (shared rides) keep their mode, with a car from outside the household (1.x's
   own ``non_hh_veh`` alternative).
+- A shared-ride tour no one on it can drive (everyone is under
+  ``MINIMUM_DRIVING_AGE``, 16 unless set) is a passenger's (``passenger``):
+  someone else drives, so it holds no household car while the passenger is
+  away. The drop-off and the pick-up aren't given a car either: 1.x doesn't
+  say who drives them. Its mode and ``selected_vehicle`` stay as 1.x chose
+  them. An adult's shared ride still takes a car, as the adult may drive.
 - A school-escorted child's tour (school escorting's ``escort_bundles``) takes
   no car from home: the child rides in the chauffeur's (``with_chauffeur``; its
   ``selected_vehicle`` is the chauffeur tour's), and takes the chauffeur's new
@@ -82,7 +88,7 @@ import numpy as np
 import pandas as pd
 
 from ..component import SKIMS, Component
-from ..day_state import fallback_cars, tour_times, vehicle_settings
+from ..day_state import fallback_cars, minimum_driving_age, passenger_tours, tour_times, vehicle_settings
 from ..spec.legacy import read_settings
 from .tour_mode_choice import escortee_tour_modes, tour_mode_choice_component
 
@@ -97,8 +103,8 @@ VEHICLE_COLUMNS = ["household_id", "vehicle_type", "vehicle_num"]
 CATEGORY_ORDER = {"mandatory": 0, "joint": 1}  # the rest after these
 
 KEPT, CARPOOL, OTHER_CAR, NO_CAR, PARENT_CAR = "kept", "carpool", "other_car", "no_car", "parent_car"
-CHOSE_AGAIN, WITH_CHAUFFEUR = "chose_again", "with_chauffeur"
-STATUSES = ["", KEPT, CARPOOL, OTHER_CAR, NO_CAR, CHOSE_AGAIN, WITH_CHAUFFEUR, PARENT_CAR]
+CHOSE_AGAIN, WITH_CHAUFFEUR, PASSENGER = "chose_again", "with_chauffeur", "passenger"
+STATUSES = ["", KEPT, CARPOOL, OTHER_CAR, NO_CAR, CHOSE_AGAIN, WITH_CHAUFFEUR, PARENT_CAR, PASSENGER]
 
 
 def chauffeur_tours(school_tour_ids, chauf_tour_id) -> dict:
@@ -131,13 +137,14 @@ def ride_with_chauffeur(tour_ids, escorted: dict, applies, status, selected, non
 
 def track_vehicles(tours: pd.DataFrame, vehicles: pd.DataFrame, *, shared_ride_modes, non_household: str,
                    carpool_together: bool = True, escorted: dict | None = None,
-                   minutes: pd.DataFrame | None = None) -> pd.DataFrame:
+                   minutes: pd.DataFrame | None = None, passengers=None) -> pd.DataFrame:
     """
     The tracking rules, on whole tables: ``tours`` indexed by tour ID with TOUR_COLUMNS
     (and ``parent_tour_id`` if there are at-work subtours), ``vehicles`` indexed by vehicle
     ID with VEHICLE_COLUMNS; ``escorted``: {escorted child's school tour: chauffeur's tour}
     (``chauffeur_tours``), tours that take no car from home. ``minutes``: each tour's ``leave``, ``latest``
-    and ``back`` minutes (day_state.tour_times), the times compared instead of hours. Returns, in the tours' order,
+    and ``back`` minutes (day_state.tour_times), the times compared instead of hours. ``passengers``: for each
+    tour, whether no one on it can drive (day_state.passenger_tours): it takes no car. Returns, in the tours' order,
     ``vehicle_id``, ``vehicle_tracking`` and ``selected_vehicle`` (as plain values).
     """
     escorted = escorted or {}
@@ -155,8 +162,12 @@ def track_vehicles(tours: pd.DataFrame, vehicles: pd.DataFrame, *, shared_ride_m
                               cars["vehicle_type"].astype(object).to_numpy()):
         cars_by_hh.setdefault(hh, []).append((vid, vtype))
 
-    # the tours that take a household car from home, in the order they leave (an escorted child doesn't)
-    pos = np.flatnonzero(uses_car.to_numpy() & ~atwork & ~tours.index.isin(list(escorted)))
+    # the tours that take a household car from home, in the order they leave (an escorted child or another
+    # passenger doesn't)
+    riders = np.zeros(len(tours), dtype=bool) if passengers is None else np.asarray(passengers, dtype=bool)
+    riders = riders & uses_car.to_numpy() & ~atwork
+    out_status[riders] = PASSENGER
+    pos = np.flatnonzero(uses_car.to_numpy() & ~atwork & ~riders & ~tours.index.isin(list(escorted)))
     timed = minutes is not None
     if timed:  # the minutes each tour can leave (earliest, latest) and be back, by position
         m = minutes.reindex(tours.index)
@@ -259,6 +270,7 @@ def household_vehicle_tracking(configs_dirs) -> Component:
     shared_ride_modes = list(s.get("SHARED_RIDE_MODES") or [])
     carpool_together = bool(s.get("SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR", True))
     non_household = s.get("NON_HOUSEHOLD_VEHICLE", "non_hh_veh")
+    least_age = minimum_driving_age(s)  # shared rides of younger people only hold no car (0: off)
     car_modes = list(s.get("MODES_NEEDING_A_HOUSEHOLD_CAR") or [])
     # tour mode choice's own model, for the tours that choose again
     mode_choice = (tour_mode_choice_component(configs_dirs, with_annotations=False)
@@ -286,6 +298,8 @@ def household_vehicle_tracking(configs_dirs) -> Component:
     rule = (f"tours with no household car free that need one ({', '.join(car_modes)}) choose their tour mode "
             f"again with tour mode choice's own model and spec, {rule_text}" if mode_choice is not None
             else "tours with no household car free keep their mode, with a car from outside the household")
+    if least_age:
+        rule += f"; shared rides of people under {least_age:g} only hold no household car"
 
     def resolve_needs(available):
         tours_have = set(available.get("tours", ()))
@@ -300,6 +314,15 @@ def household_vehicle_tracking(configs_dirs) -> Component:
         else:  # the cars from auto ownership; 1.x's selected_vehicle (if any) updated for tours that lose theirs
             needs = {"tours": (tour_cols - {"selected_vehicle"}) | ({"selected_vehicle"} & tours_have),
                      "households": {"auto_ownership"}}
+        if least_age:
+            if "age" not in available.get("persons", ()):
+                from ..component import MissingInputError
+
+                raise MissingInputError("MINIMUM_DRIVING_AGE: needs persons.age (0 turns the rule off)")
+            needs["persons"] = {"age"}
+            needs["tours"].add("person_id")
+            if "joint_tour_participants" in available:
+                needs["joint_tour_participants"] = {"tour_id", "person_id"}
         if "escort_bundles" in available:  # school escorting: escorted children ride in their chauffeur's car
             needs["escort_bundles"] = {"school_tour_ids", "chauf_tour_id"}
         if timed:  # each tour's minutes on its people's day: the travel by its mode, every person's tours
@@ -332,14 +355,14 @@ def household_vehicle_tracking(configs_dirs) -> Component:
         if ctx.has("escort_bundles") and "chauf_tour_id" in ctx.declared("escort_bundles"):
             escorted = chauffeur_tours(ctx.column("escort_bundles", "school_tour_ids"),
                                        ctx.column("escort_bundles", "chauf_tour_id"))
-        minutes = None
-        if timed:
-            members = (pd.DataFrame({c: ctx.column("joint_tour_participants", c) for c in ("tour_id", "person_id")})
-                       if ctx.has("joint_tour_participants") else None)
-            minutes = tour_times(ctx, day, tours, members)
+        members = (pd.DataFrame({c: ctx.column("joint_tour_participants", c) for c in ("tour_id", "person_id")})
+                   if (timed or least_age) and ctx.has("joint_tour_participants") else None)
+        minutes = tour_times(ctx, day, tours, members) if timed else None
+        riders = (passenger_tours(tours, ctx.table_frame("persons", ["age"]).age, s, members) if least_age
+                  else None)
         result = track_vehicles(tours, vehicles, shared_ride_modes=shared_ride_modes,
                                 non_household=non_household, carpool_together=carpool_together,
-                                escorted=escorted, minutes=minutes)
+                                escorted=escorted, minutes=minutes, passengers=riders)
         status = result["vehicle_tracking"].to_numpy(dtype=object).copy()
         vehicle = result["selected_vehicle"].to_numpy(dtype=object).copy()
         modes_before = tours["tour_mode"].astype(object).to_numpy()
@@ -405,7 +428,7 @@ def household_vehicle_tracking(configs_dirs) -> Component:
         # 1.x's vehicle allocation columns: the tour's car at every occupancy, for the tours tracked here
         # (1.x's annotations after this step, at at-work subtour mode choice, set selected_vehicle again
         # from them, for the whole tours table)
-        tracked = status != ""
+        tracked = (status != "") & (status != PASSENGER)  # (a passenger's ride: as 1.x allocated it)
         for col in [c for c in tours.columns if c.startswith(OCCUPANCY_PREFIX)]:
             values = tours[col].astype(object).to_numpy().copy()
             values[tracked] = np.where(pd.isna(vehicle[tracked]), non_household, vehicle[tracked])

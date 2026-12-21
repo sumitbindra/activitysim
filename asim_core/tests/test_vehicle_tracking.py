@@ -19,6 +19,7 @@ NON_HH = "non_hh_veh"
 
 from asim_core.components.household_vehicle_tracking import (  # noqa: E402
     chauffeur_tours, track_vehicles as TRACK, vehicle_for_mode)
+from asim_core.day_state import passenger_tours  # noqa: E402
 
 
 def _tours(rows):
@@ -105,6 +106,41 @@ def test_on_the_day_states_timeline_a_car_back_too_late_is_not_free():
                                 "back": [17 * 60 + 40, 19 * 60 + 20]}, index=pd.Index([1, 2], name="tour_id"))
         r = TRACK(t, v, shared_ride_modes=SHARED, non_household=NON_HH, minutes=minutes)
         assert (r.loc[2, "vehicle_id"] == 100) == has_car, latest
+
+
+def test_a_childs_ride_to_school_does_not_hold_the_car_all_day():
+    # two cars: one parent drives to work, a 7-year-old rides to school (someone drops the child off), and the
+    # other parent drives to work after them: with the ride holding the second car, no car was left
+    t = _tours([(1, 10, "mandatory", 7, 17, "DRIVEALONEFREE", "Car_A"),
+                (2, 10, "mandatory", 8, 15, "SHARED2FREE", "Car_A"),
+                (3, 10, "mandatory", 9, 17, "DRIVEALONEFREE", "Car_A")]).assign(person_id=[1, 2, 3])
+    v = _vehicles([(100, 10, "Car_A", 1), (101, 10, "Car_A", 2)])
+    assert _track(t, v).loc[3, "vehicle_tracking"] == "no_car"
+    ages = pd.Series({1: 31, 2: 7, 3: 43})
+    riders = passenger_tours(t, ages, {"SHARED_RIDE_MODES": SHARED})
+    r = TRACK(t, v, shared_ride_modes=SHARED, non_household=NON_HH, passengers=riders)
+    assert r["vehicle_tracking"].tolist() == ["kept", "passenger", "kept"]
+    assert r["vehicle_id"].tolist() == [100, -1, 101]
+    assert r.loc[2, "selected_vehicle"] == "Car_A"  # as 1.x allocated it: only the household's car isn't held
+
+
+def test_a_shared_ride_is_a_passengers_only_if_no_one_on_it_can_drive():
+    t = _tours([(1, 10, "mandatory", 8, 15, "SHARED2FREE", "Car_A"),       # a 15-year-old
+                (2, 10, "mandatory", 8, 15, "SHARED2FREE", "Car_A"),       # a 16-year-old may drive
+                (3, 10, "mandatory", 8, 15, "DRIVEALONEFREE", "Car_A"),    # drives, whatever the age says
+                (4, 10, "joint", 17, 19, "SHARED3FREE", "Car_A"),          # booked by the child, a parent along
+                (5, 10, "joint", 17, 19, "SHARED3FREE", "Car_A"),          # two children
+                (6, 10, "non_mandatory", 17, 19, "SHARED2FREE", "Car_A"),  # age not known: may drive
+                ]).assign(person_id=[1, 2, 1, 1, 1, 9])
+    ages = pd.Series({1: 15, 2: 16, 3: 40, 4: 8})
+    members = pd.DataFrame({"tour_id": [4, 4, 5, 5], "person_id": [1, 3, 1, 4]})
+    v = {"SHARED_RIDE_MODES": SHARED}
+    assert passenger_tours(t, ages, v, members).tolist() == [True, False, False, False, True, False]
+    assert not passenger_tours(t, ages, dict(v, MINIMUM_DRIVING_AGE=0), members).any()  # off
+    assert passenger_tours(t, ages, dict(v, MINIMUM_DRIVING_AGE=17), members).tolist()[1]
+    for wrong in ("sixteen", True, -1, None):
+        with pytest.raises(ValueError, match="MINIMUM_DRIVING_AGE"):
+            passenger_tours(t, ages, dict(v, MINIMUM_DRIVING_AGE=wrong), members)
 
 
 def test_at_the_same_period_a_mandatory_tour_keeps_the_car():
@@ -248,6 +284,11 @@ def test_mtc_extended_with_vehicle_tracking(tmp_path):
     assert not again["tour_mode"].isin(CAR_MODES).any()
     assert (again["tour_mode"] != again["tour_mode_before_tracking"]).all()
     assert (again["vehicle_id"] == -1).all()
+    # no one under 16 holds a household car on a shared ride of their own (the default MINIMUM_DRIVING_AGE)
+    age = pd.read_csv(out / "final_persons.csv").set_index("person_id")["age"].reindex(tours["person_id"]).to_numpy()
+    own_ride = (age < 16) & (tours["tour_category"] != "joint") & tours["tour_mode"].isin(SHARED)
+    assert own_ride.any() and (tours.loc[own_ride, "vehicle_id"] == -1).all()
+    assert (tours.loc[status == "passenger", "tour_mode"].isin(SHARED)).all() and (status == "passenger").any()
     # the tracked car is the tour's selected_vehicle at the end of the run (after at-work subtour mode choice)
     vehicles = pd.read_csv(out / "final_vehicles.csv").set_index("vehicle_id")
     with_car = tours[tours["vehicle_id"] >= 0]
