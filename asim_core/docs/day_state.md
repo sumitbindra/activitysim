@@ -89,6 +89,11 @@ for the tours and trips that find no household car where they need one:
   its mode again, with tour mode choice's own model and the car modes taken away
   (or penalised, as set).
   - Shared rides of the household leaving in the same hour can share a car.
+  - A shared ride no one on it is old enough to drive (`MINIMUM_DRIVING_AGE`, 16)
+    is a passenger's, and holds no household car: a child's ride to school
+    doesn't keep the car away all school day. A joint tour goes by everyone on
+    it. The drop-off and pick-up themselves aren't given a car, and an adult's
+    shared ride still takes one, since mode choice doesn't say who drives.
   - A school-escorted child rides in the chauffeur's car.
   - At-work subtours use their work tour's car.
   - `TIMES: hours` keeps 1.x's hours instead of the timeline: a car back in the
@@ -103,7 +108,8 @@ for the tours and trips that find no household car where they need one:
 
 They write `tours.vehicle_id` and `tours.vehicle_tracking` (`kept`,
 `other_car`, `carpool`, `no_car`, `chose_again`, `with_chauffeur`,
-`parent_car`), `tours.selected_vehicle`, and the modes before tracking.
+`parent_car`, `passenger`), `tours.selected_vehicle`, and the modes before
+tracking.
 They also write `trips.vehicle_id` and `trips.vehicle_tracking` (`drove`,
 `rode`, `chose_again`, `other_car`, `left_behind`, `with_chauffeur`).
 Traced households' re-choices go in the trace files, and the rules go in the
@@ -165,6 +171,12 @@ tour.
 
 ## People and cars together
 
+In these tables, "households with a tour that finds no household car free" is
+counted the same way in every column. After the car steps, the tours left in it
+are adults' shared rides: they keep their mode and ride in a car from outside
+the household. The run's own check (`households_short_of_cars`) leaves those out
+once the car steps have run, so it shows 0 there.
+
 ### MTC, full region
 
 50,000 households, two processes, 1.x's step order (no mode before time, no
@@ -172,21 +184,27 @@ giving way). Each run's own checks after its last step:
 
 | | 1.x | people (`FEASIBLE_ONLY`) | both, MTC's vehicle models | both, car counts (the default) |
 |---|---|---|---|---|
-| households short of cars | 6,914 | 6,794 | 0 | 1 |
+| households with a tour that finds no household car free | 4,809 | 4,668 | 2,701 | 3,342 (1.x by car counts: 5,477) |
+| tours that chose another mode for it | | | 3,626 | 3,697 |
 | trips driving a car that is elsewhere | 18,499 | 18,558 | 0 | 0 |
-| cars left away from home | 10,841 | 10,970 | 32 | 32 |
-| trips that can't leave in their hour | 16,933 | 7,494 (−56%) | 7,374 (−56%) | 7,367 (−56%) |
+| cars left away from home | 9,807 | 9,947 | 33 | 33 |
+| trips that can't leave in their hour | 16,936 | 7,494 (−56%) | 7,428 (−56%) | 7,422 (−56%) |
 | trips that leave before the trip before them | 359 | 200 | 200 | 200 |
 | tours that overlap | 53 | 66 | 66 | 66 |
 
 - **Car counts do as well as the vehicle models.** Tours that chose again:
-  4,370 against 4,300. Late trips: 7,367 against 7,374. Mode shares are
-  within 0.05 points of each other.
+  3,697 against 3,626. Late trips: 7,422 against 7,428. Drive alone's share of
+  tours is within 0.04 points.
+- **Children's rides.** School escorting puts 11,772 children's tours in their
+  chauffeur's car; `MINIMUM_DRIVING_AGE` keeps another 10,084 from holding a car
+  of their own. With it off, 4,300 tours chose again and drive alone dropped 2.2
+  points.
 - **Tracking cars by 1.x's hours isn't enough.** An earlier run with `TIMES:
   hours`, as the vehicle tracking example did, left 492 households where a car
   is booked for a tour before it is actually back. On the people's timeline,
   none.
-- **Fixing the cars helps the people too.** Cars alone cut late trips by 6%:
+- **Fixing the cars helps the people too.** Cars alone cut late trips by 6% (a
+  run from before `MINIMUM_DRIVING_AGE`):
   trips that had walked away from the car, or taken one that wasn't there,
   choose again, often driving, which is faster.
 - **The two parts don't get in each other's way.** The cars change modes and
@@ -197,15 +215,15 @@ giving way). Each run's own checks after its last step:
   |---|---|---|
   | start-hour shares (largest) | 0.97 (joint) | 0.97 (joint) |
   | duration shares (largest) | 1.75 (joint) | 1.75 (joint) |
-  | tour mode shares (largest) | 0.02 | 2.21 (drive alone) |
-  | trip mode shares (largest) | 0.25 (walk) | 1.50 (shared ride 2) |
+  | tour mode shares (largest) | 0.02 | 1.86 (drive alone) |
+  | trip mode shares (largest) | 0.25 (walk) | 1.32 (shared ride 2) |
   | departure-hour shares (largest) | 0.17 | 0.16 |
 
-- **Drive alone drops about 2 points** among tours: those that found no
+- **Drive alone drops 1.9 points** among tours: those that found no
   household car free choose again without it. That's the correction the car
   steps exist for. 1.x's mode constants were calibrated with the double-booked
   cars in, so a region would recalibrate them. Auto miles barely change
-  (+0.8%), because trips that walked away from the car now drive it home.
+  (+0.7%), because trips that walked away from the car now drive it home.
 - **Cost:** about 1 s for the tour step and 2.5 s for the trip step per
   process. Laying the cars on the timeline adds about 0.2 s.
 
@@ -223,19 +241,20 @@ periods, and no vehicle models, so its cars come from auto ownership.
 
 | | 1.x | people | cars | both |
 |---|---|---|---|---|
-| households short of cars | 299 | 299 | 0 | 0 |
+| households with a tour that finds no household car free | 276 | 276 | 152 | 152 |
+| tours that chose another mode for it | | | 134 | 134 |
 | trips driving a car that is elsewhere | 9 | 8 | 0 | 0 |
-| cars left away from home | 109 | 111 | 0 | 0 |
+| cars left away from home | 103 | 105 | 0 | 0 |
 | trips that can't leave in their hour | 3,425 | 1,058 (−69%) | 3,421 | 1,065 (−69%) |
 | trips that leave before the trip before them | 44 | 13 | 44 | 13 |
 | tours that overlap | 3 | 3 | 3 | 3 |
 
 - **Patterns barely move.** Start-hour and duration shares change at most 0.05
-  points, and departure-period shares 0.19. Drive alone drops 0.28 points
-  among tours and trips. Trip mode choice changes 0.23% of trips' modes to fit
+  points, and departure-period shares 0.19. Drive alone drops 0.26 points
+  among tours and 0.25 among trips. Trip mode choice changes 0.23% of trips' modes to fit
   (mostly walks that become shared rides or Metrorail).
-- **The 143 tours with no car free** mostly walk (78) or take Metrorail (33),
-  where MTC's mostly took a shared ride.
+- **The 134 tours that chose another mode** mostly walk (71) or take Metrorail
+  (32), where the other regions' mostly take a shared ride.
 - **Tour scheduling cuts nothing here.** In 53 zones every round trip fits its
   hours. The gain comes from trip destination and trip scheduling.
 - **Without `day_state.yaml`,** MWCOG's results match 1.x's file for file.
@@ -255,16 +274,24 @@ and its own trip scheduling (`trip_scheduling_choice` and
 
 | | 1.x | people | cars | both |
 |---|---|---|---|---|
-| households short of cars | 4,011 | 3,954 | 0 | 0 |
+| households with a tour that finds no household car free | 1,165 | 1,077 | 867 | 809 |
+| tours that chose another mode for it | | | 471 | 431 |
 | trips driving a car that is elsewhere | 203 | 186 | 0 | 0 |
-| cars left away from home | 683 | 626 | 0 | 0 |
-| trips that can't leave in their period | 7,860 | 6,559 (−17%) | 7,752 | 6,519 (−17%) |
-| trips that leave before the trip before them | 485 | 483 | 469 | 468 |
+| cars left away from home | 347 | 316 | 0 | 0 |
+| trips that can't leave in their period | 7,860 | 6,559 (−17%) | 7,799 | 6,541 (−17%) |
+| trips that leave before the trip before them | 485 | 483 | 482 | 480 |
 | tours that overlap | 4 | 3 | 4 | 3 |
 
-- **The cars, as in MTC.** The 1,334 tours with no car free mostly take a
-  shared ride (1,177); 77 walk and 52 bike. Drive alone drops 1.9 points among
-  tours and 1.3 among trips.
+- **The cars.** The 431 tours that chose another mode mostly take a shared ride
+  (358); 45 walk and 18 bike. Drive alone drops 0.56 points among tours and 0.39
+  among trips.
+- **Children's rides made most of it before.** With `MINIMUM_DRIVING_AGE: 0`,
+  1,334 tours chose again and drive alone dropped 1.9 points: a child's ride to
+  school held a car for 8.5 hours (the median). ARC has no school escorting
+  model to say who drives the child.
+- **Adults' shared rides with no car** (1,170 tours) ride in a car from outside
+  the household. 1,218 drive-alone trips are on those tours: they drive a car
+  that isn't the household's either.
 - **Patterns otherwise barely move.** Start and duration shares change at most
   0.51 points (joint tours' durations), departure-period shares 0.06. Trip
   mode choice changes 0.11% of trips' modes to fit.
@@ -298,29 +325,53 @@ no giving way, as the MTC runs) on a different place. SANDAG's own model is too 
 
 | | 1.x | people | cars | both |
 |---|---|---|---|---|
-| households short of cars | 7,319 | 7,319 | 0 | 0 |
+| households with a tour that finds no household car free | 3,323 | 3,324 | 1,782 | 1,783 |
+| tours that chose another mode for it | | | 2,269 | 2,269 |
 | trips driving a car that is elsewhere | 20,780 | 20,780 | 0 | 0 |
-| cars left away from home | 20,001 | 19,983 | 10 | 10 |
-| trips that can't leave in their hour | 979 | 312 (−68%) | 1,175 (+20%) | 424 (−57%) |
-| trips that leave before the trip before them | 179 | 38 | 177 | 37 |
+| cars left away from home | 16,707 | 16,688 | 11 | 11 |
+| trips that can't leave in their hour | 979 | 312 (−68%) | 1,175 (+20%) | 432 (−56%) |
+| trips that leave before the trip before them | 179 | 38 | 179 | 38 |
 | tours that overlap | 7 | 8 | 7 | 8 |
 
-- **The worst cars of the four regions,** all fixed: one car tour in five
-  leaves the car away from home in 1.x. The 10 left are trips with no mode
-  that takes the car.
+- **Many cars left behind:** nearly one car tour in five leaves the car away
+  from home in 1.x. After the steps, 11 do: trips with no mode that
+  takes the car.
+- **Children's rides made half of the re-choices before.** With
+  `MINIMUM_DRIVING_AGE: 0`, 4,296 tours chose again and drive alone dropped 2.6
+  points.
 - **Modes chosen after the times made trips late here.** Before trip mode
   choice offered only the modes that fit, people alone had 722 late trips and
-  both 892: trip mode choice gave legs of drive tours slower modes after their
+  both 892 (with `MINIMUM_DRIVING_AGE: 0`): trip mode choice gave legs of drive tours slower modes after their
   departures were fixed, and the car step's re-choices did the same. With it,
-  312 and 424. The car step still adds about 100: where the car's rule leaves
+  312 and 432. The car step still adds about 120: where the car's rule leaves
   no mode that fits, the car's rule wins.
 - **Cars alone add late trips** (1,175): without `FEASIBLE_ONLY` nothing checks
   the times of the modes the car steps choose.
 - **Patterns barely move.** With people alone, start and duration shares change
   at most 0.02 points and trip mode shares 0.06; 0.09% of trips change mode.
-  With both, drive alone drops 2.6 points among tours (4,296 tours with no
-  car free; most take a shared ride).
+  With both, drive alone drops 1.4 points among tours (2,269 tours chose
+  another mode; most take a shared ride).
 - **Without `day_state.yaml`,** its results match 1.x's file for file.
+
+### PSRC's example, two zone systems
+
+`placeholder_psrc`: 14,871 households on 487 small zones (MAZs) over PSRC's
+larger skim zones, 1.8 cars a household, with the MTC settings
+(`USE_VEHICLE_MODELS: False`, no giving way). It runs as it is on two zone
+systems, in about 50 s.
+
+| | 1.x | people | cars | both |
+|---|---|---|---|---|
+| households with a tour that finds no household car free | 468 | 467 | 240 | 239 |
+| tours that chose another mode for it | | | 301 | 301 |
+| trips driving a car that is elsewhere | 7,257 | 7,259 | 0 | 0 |
+| cars left away from home | 5,128 | 5,128 | 6 | 6 |
+| trips that can't leave in their hour | 358 | 184 (−49%) | 434 (+21%) | 238 (−34%) |
+| trips that leave before the trip before them | 62 | 14 | 62 | 14 |
+| tours that overlap | 1 | 1 | 1 | 1 |
+
+Drive alone drops 0.73 points among tours. With `MINIMUM_DRIVING_AGE: 0`, 472
+tours chose again.
 
 ### Two things in 1.x's trip scheduling, kept as they are unless `FEASIBLE_ONLY`
 
