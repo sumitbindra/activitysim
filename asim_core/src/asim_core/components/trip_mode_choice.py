@@ -27,6 +27,14 @@ offered only the modes whose travel reaches the person's next trip in time
 (``day_state.TripFit``); a trip with no usable mode among them keeps 1.x's
 options. The same holds for the trips a region's step sends back to choose
 (``choose_again``). Without it, as 1.x.
+
+With its ``VEHICLES: TRIP_MODES_TOGETHER``, the trips of a tour with a car
+choose their modes as one set, 1.x's odds given that the car is where each trip
+that drives it starts, gets used, and comes home (``car_chains``); a tour whose
+trips work as 1.x chose them keeps its choices. A tour has a car if
+household_vehicle_tracking gave it one, or if its mode drives one (from outside
+the household, where the settings allow it); its at-work subtours use its car.
+The trips of the other tours aren't offered the modes that drive one.
 """
 
 from __future__ import annotations
@@ -48,6 +56,7 @@ from .tour_mode_choice import TourModeChoiceModel
 logger = logging.getLogger(__name__)
 STEP = "trip_mode_choice"
 CHANNEL = "trips"
+CAR_TOUR_COLUMNS = ["tour_category", "origin", "start", "tour_mode", "vehicle_id"]  # for TRIP_MODES_TOGETHER
 ORIG, DEST = "origin", "destination"
 PERIOD = "trip_period"
 # 1.x's trip skim wrappers: (from, to, period column)
@@ -114,6 +123,15 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
 
     day = load_day_state(configs_dirs)  # day_state.yaml FEASIBLE_ONLY: only the modes that reach the next trip in time
     fit_day = day is not None and day.feasible_only
+    cars = (day.vehicles or {}) if day is not None else {}
+    together = bool(cars.get("TRIP_MODES_TOGETHER"))  # day_state.yaml VEHICLES: a tour's trip modes as one set
+    if together:
+        from ..car_chains import ALONE, TRANSIT, mode_classes
+
+        drives = {k: list(cars.get(k) or []) for k in ("TRIP_MODES_DRIVING_THE_CAR", "SHARED_RIDE_MODES",
+                                                       "TRIP_MODES_DRIVING_TO_TRANSIT")}
+        what = mode_classes(alternatives, *drives.values())
+        trace_hh = load_top_settings(configs_dirs).get("trace_hh_id")
 
     def resolve_needs(available: Mapping[str, set[str]]) -> Needs:
         trip_cols = set(available.get("trips", set()))
@@ -187,6 +205,13 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
             if {"tour_id", "person_id"} <= set(available.get("joint_tour_participants", ())):
                 needs.setdefault("joint_tour_participants", set()).update({"tour_id", "person_id"})
             needs[SKIMS] |= day.travel.skim_names(set(alternatives))
+        if together:
+            tours_have = set(available.get("tours", ()))
+            if "vehicle_id" not in tours_have:
+                raise MissingInputError("TRIP_MODES_TOGETHER: tours.vehicle_id is needed: household_vehicle_tracking "
+                                        "must run before trip mode choice")
+            needs["trips"] |= {"trip_num", "outbound", *({"household_id"} if trace_hh else ())}
+            needs.setdefault("tours", set()).update({*CAR_TOUR_COLUMNS, *({"parent_tour_id"} & tours_have)})
         resolved.update(bound=bound, tours_view=tours_view, from_tours=from_tours,
                         needs={t: sorted(c) for t, c in needs.items()})
         return resolved["needs"]
@@ -208,6 +233,52 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
         resolved["trip_fit"] = (ctx, fit)
         return fit
 
+    def car_chains(ctx: StepContext, ids):
+        """The trips of tours with a car, in order (``car_chains.CarChains``)."""
+        from ..car_chains import CarChains
+        from .household_vehicle_trips import escorted_tours, tour_sequences
+
+        trips = pd.DataFrame({c: np.asarray(plain(ctx.column("trips", c)))
+                              for c in ("tour_id", "trip_num", "outbound", ORIG, DEST)}, index=pd.Index(ids))
+        tours = ctx.table_frame("tours", [*CAR_TOUR_COLUMNS, "parent_tour_id"])
+        own = tours["tour_mode"].astype(object).isin(cars.get("MODES_NEEDING_A_HOUSEHOLD_CAR") or [])
+        tours["vehicle_id"] = np.where((tours["vehicle_id"].to_numpy() >= 0) | own.to_numpy(), 0, -1)
+        skip = escorted_tours(ctx, trips["tour_id"])[1] if resolved["escort"] else ()
+        return CarChains.from_sequences(tour_sequences(trips.assign(trip_mode=""), tours, skip), ids)
+
+    def choose_sets(ctx: StepContext, ids, chains, choices, probs, fit):
+        """``choices`` with the tours whose trips don't work for their car choosing again, each as one set."""
+        from ..car_chains import choose_together
+
+        names_ = np.asarray(alternatives, dtype=object)
+        choices = np.array(choices, copy=True)
+
+        def in_order(todo):  # the order of each person's day, or without its clock, of each tour's trips
+            if fit is None:
+                for k in range(int(chains.pos.max()) + 1):
+                    trips = chains.trip[chains.pos == k]
+                    if todo[trips].any():
+                        yield trips[todo[trips]], None
+                return
+            minutes = fit.minutes_by(names_[choices])
+            for trips, room in fit.in_day_order(todo, minutes):
+                yield trips, room
+                minutes[trips] = fit.minutes_by(names_[choices[trips]], trips)
+
+        first = choices.copy()
+        n = choose_together(chains, choices, probs, what, ctx.engine.choose,
+                            lambda rows: ctx.random.uniform(CHANNEL, ids[rows]), in_order,
+                            None if fit is None else lambda trips, room: fit.fits(trips, room, alternatives))
+        logger.info("%s: TRIP_MODES_TOGETHER: of %d tours with a car, %d work as their trips first chose; %d chose "
+                    "again as a set (%d trips changed mode; %d tours can't use their car); %d have no set that works",
+                    STEP, n["tours"], n["worked"], n["again"], n["changed"], n["unused"], n["none"])
+        if trace_hh:  # the traced household's trips that chose again
+            here = n["redone"][np.asarray(plain(ctx.column("trips", "household_id")))[n["redone"]] == trace_hh]
+            tour = np.asarray(plain(ctx.column("trips", "tour_id")))
+            ctx.tracer.write(ctx.step, "together", ["trip_id", "tour_id", "first_choice", "trip_mode"],
+                             [[ids[i], tour[i], names_[first[i]], names_[choices[i]]] for i in here])
+        return choices
+
     def run(ctx: StepContext):
         bound = resolved["bound"]
         ids = ctx.ids("trips")
@@ -223,7 +294,11 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
         logsums = np.full(len(ids), np.nan)
         kept = []  # per segment: the CHOOSER_COLS_TO_KEEP (1.x: trips_segment[cols_to_keep])
         fit = trip_fit(ctx)
-        if fit is not None:  # day_state FEASIBLE_ONLY: every trip's utilities and draw, then choices in day order
+        if together:  # the tours with a car; the other tours' trips can't drive one
+            chains = car_chains(ctx, ids)
+            offered = np.ones((len(ids), len(alternatives)), dtype=bool)
+            offered[np.ix_(~np.isin(np.arange(len(ids)), chains.trip), np.isin(what, (ALONE, TRANSIT)))] = False
+        if fit is not None or together:  # every trip's utilities and draw, then the choices
             k = len(alternatives)
             all_utils, all_probs = np.zeros((len(ids), k)), np.zeros((len(ids), k))
             all_bad, all_rands = np.zeros(len(ids), dtype=bool), None
@@ -238,8 +313,12 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
             if bad.any():  # 1.x: skipped with their households, or the step stops
                 ctx.failed_choices(f"{STEP}: {int(bad.sum())} '{purpose}' trips have no usable probabilities, "
                                    f"e.g. {seg_ids[bad][:5].tolist()}", table="trips", ids=seg_ids[bad])
+            if together:
+                probs, _, seg_logsums, gone = only_fitting(ctx.engine, utils, probs, bad, seg_logsums, offered[rows],
+                                                           alternatives, model.segments[purpose]["nests"])
+                utils = np.where(gone[:, None] & ~offered[rows], -999.0, utils)
             rands = ctx.random.uniform(CHANNEL, seg_ids)
-            if fit is not None:
+            if fit is not None or together:
                 if all_rands is None:  # the draws as the model takes them (one row per trip)
                     all_rands = np.zeros((len(ids),) + np.shape(rands)[1:])
                 all_utils[rows], all_probs[rows], all_bad[rows], all_rands[rows] = utils, probs, bad, rands
@@ -254,11 +333,15 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
                                                     purposes, lambda p_: model.segments[p_]["nests"], alternatives)
             logger.info("%s: FEASIBLE_ONLY: %d trips offered only the modes that reach the next trip in time",
                         STEP, narrowed)
+        elif together:
+            choices = np.where(all_bad, 0, ctx.engine.choose(all_probs, all_rands)) if len(ids) else choices
+        if together and len(chains):
+            choices = choose_sets(ctx, ids, chains, choices, all_probs, fit)
         if (choices < 0).any():
             raise ValueError(f"{STEP}: trips without a mode (primary purposes with no coefficients?)")
         chosen = np.asarray(alternatives, dtype=object)[choices]
         if resolved.get("escort"):  # 1.x: escorted children's trips take their chauffeur's trip mode
-            chosen = escortee_trip_modes(ctx, ids, chosen, resolved["before_scheduling"])
+            chosen = escortee_trip_modes(ctx, ids, chosen, resolved["before_scheduling"], as_meant=together)
         modes = pd.Categorical(chosen, categories=[""] + list(alternatives))
         out = {model.choice_column: modes}
         if logsum_column:
@@ -414,8 +497,10 @@ def trip_hours(ctx: StepContext, before_scheduling: bool) -> np.ndarray:
                     np.asarray(ctx.column("tours", "end"), dtype=np.float64)[rows])
 
 
-def escortee_trip_modes(ctx: StepContext, ids, modes, before_scheduling: bool = False) -> np.ndarray:
-    """The trips' modes with escorted children's set to their chauffeur's (``match_chauffeur_modes``).
+def escortee_trip_modes(ctx: StepContext, ids, modes, before_scheduling: bool = False,
+                        as_meant: bool = False) -> np.ndarray:
+    """The trips' modes with escorted children's set to their chauffeur's (``match_chauffeur_modes``: as 1.x,
+    which gives the chauffeur's trip the child's mode; ``as_meant``: ``chauffeur_trip_modes``, the other way).
     Before trip scheduling, school escorting's trips' departures are its own (school_escort_trips)."""
     cols = ("origin", "destination", "escort_participants", "tour_id") + (() if before_scheduling else ("depart",))
     trips = pd.DataFrame({c: plain(ctx.column("trips", c)) for c in cols}, index=pd.Index(ids, name="trip_id"))
@@ -424,6 +509,10 @@ def escortee_trip_modes(ctx: StepContext, ids, modes, before_scheduling: bool = 
                                     index=ctx.ids("school_escort_trips")).reindex(trips.index).to_numpy()
     trips["trip_mode"] = np.asarray(modes, dtype=object)
     chauf = pd.Series(ctx.column("school_escort_trips", "chauf_tour_id"), index=pd.Index(ctx.ids("school_escort_trips")))
+    if as_meant:
+        from .household_vehicle_trips import chauffeur_trip_modes
+
+        return chauffeur_trip_modes(trips, chauf, modes, ids)
     return match_chauffeur_modes(trips, chauf)
 
 

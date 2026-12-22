@@ -387,6 +387,68 @@ tours chose again.
 With `FEASIBLE_ONLY`, trip scheduling keeps both bounds, which takes MWCOG's 44
 trips out of order to 13 and MTC's 359 to 200.
 
+## A tour's trip modes chosen together
+
+`VEHICLES: TRIP_MODES_TOGETHER: True` (off by default) removes the main cause of
+the cars' problems, instead of repairing the trips afterwards.
+
+1.x chooses each trip's mode on its own. A tour that drives to work can walk to
+its first stop, drive away from it, and take a taxi home. The car step then has
+to change the trips that can't work, and it can only take modes away: a tour
+whose first trip walked ends up never using the car it holds.
+
+With the setting, trip mode choice chooses the modes of a tour with a car as
+one set. Each trip still gets its own mode, and the odds are 1.x's own: of all
+the sets that work for the car, each is as likely, relative to the others, as
+1.x's odds for its trips make it. A set works if:
+
+- a trip that drives alone starts where the car is, and takes it along;
+- a shared ride takes the car if it is there, and otherwise rides in another;
+- drive to transit leaves the car at the lot and fetches it on the way home;
+- the car leaves home with the tour and comes back with it.
+
+So walking from work to lunch while the car stays at work is fine; driving away
+from a stop the tour walked to isn't. The at-work subtours' trips are part of
+their work tour's set. `src/asim_core/car_chains.py` has the method. It never
+lists the sets, so it adds under a second to SANDAG's 416,342 trips.
+
+- A tour whose trips work as 1.x chose them keeps them. Only the others choose
+  again, whole.
+- The trips of a tour without a car aren't offered the modes that drive one. A
+  tour whose own mode drives a car from outside the household (1.x's vehicle
+  models give some) counts as having it.
+- With `FEASIBLE_ONLY`, the modes that reach the next trip in time are offered,
+  as before. Where none of them works for the car, the car's rule wins.
+- A school-escorted child gets their chauffeur's mode. 1.x does it the other way
+  round, giving the chauffeur's trip the child's mode.
+- `household_vehicle_tracking` must run before trip mode choice, and
+  `household_vehicle_tracking_trips` stays after it to record which car each
+  trip drives. In the five regions it had no trip left to change.
+
+Each region with people and cars, before and after the setting:
+
+| | MTC | SANDAG | ARC | MWCOG | PSRC |
+|---|---|---|---|---|---|
+| tours with a car | 112,867 | 84,246 | 45,450 | 7,625 | 23,223 |
+| ... whose trips chose again | 18,426 | 33,018 | 912 | 257 | 9,906 |
+| drive-alone tours where nobody drives | 5,220 → 0 | 11,301 → 0 | 0 → 0 | 0 → 0 | 3,354 → 0 |
+| cars held by a tour that never uses them | 6,073 → 137 | 12,913 → 38 | 7 → 0 | 87 → 0 | 3,758 → 0 |
+| drive-alone trips on tours without a car | 5,528 → 0 | 2,289 → 0 | 1,218 → 0 | 136 → 0 | 360 → 0 |
+| trips that can't leave in their period | 7,430 → 6,113 | 432 → 191 | 6,541 → 6,534 | 1,065 → 1,064 | 238 → 124 |
+| walks over an hour | 562 → 163 | 555 → 85 | 0 → 0 | 0 → 0 | 26 → 1 |
+| trips that drive alone, % | 38.2 → 40.8 | 30.3 → 38.0 | 44.9 → 44.5 | 13.7 → 13.6 | 35.7 → 45.9 |
+| trips by taxi or ride-hail, % | 6.1 → 3.2 | 9.0 → 4.2 | 0 → 0 | 3.2 → 3.2 | 6.3 → 2.6 |
+
+MTC's 137 are park-and-ride work tours that take a child to school on the way:
+their escort trips can't be made by park and ride, so no set works for the car.
+SANDAG's 38 are drive-to-transit school tours whose trips can only go by taxi.
+
+**The driving share goes up, so mode choice may need calibrating again.** Tours
+that said they drove and then didn't are now driven. The size depends on how far
+a region's trip modes were from its tour modes: in ARC and MWCOG nearly every
+tour already worked, and the shares hardly move. SANDAG's and PSRC's examples
+are placeholder models, not calibrated ones, and theirs move most.
+
 ## Mode before time
 
 1.x chooses trip modes after every time is fixed, so trip scheduling can only

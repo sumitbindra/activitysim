@@ -582,6 +582,25 @@ class TripFit:
             ready[nxt[ok]] = leave[r[ok]] + trip_minutes[self.trip_of[r[ok]]] + self.day.dwell
         return leave
 
+    def in_day_order(self, todo, trip_minutes):
+        """The trips in ``todo`` (a mask, used up), as (trips, their room), at each place in the persons' days
+        in turn. The caller sets ``trip_minutes`` for those trips before going on: the trips after them leave
+        when they arrive."""
+        ready = np.full(len(self.trip_of), -BIG)
+        for k in range(int(self.pos.max()) + 1 if len(self.pos) else 0):
+            r = np.flatnonzero(self.pos == k)
+            leave = np.maximum(self.depart[r] * PERIOD, ready[r])
+            trips = self.trip_of[r]
+            now = todo[trips]
+            if now.any():  # a joint trip: chosen at its first place in a participant's day, the least room
+                room = pd.Series(self.next_end[r][now] - leave[now]).groupby(trips[now]).min()
+                yield room.index.to_numpy(), room.to_numpy()
+                todo[room.index.to_numpy()] = False
+            nxt = r + 1
+            ok = nxt < len(self.trip_of)
+            ok[ok] = ~self.first[nxt[ok]]
+            ready[nxt[ok]] = leave[ok] + trip_minutes[trips[ok]] + self.day.dwell
+
     def choose(self, engine, utils, probs, bad, logsums, rands, purposes, nests_of, alternatives):
         """Trip mode choice's choices, made in the order of each person's day: the trips at each place in
         their days, the modes too slow for their room taken away (``only_fitting``), with each trip's own
@@ -591,7 +610,6 @@ class TripFit:
         choices = np.full(n, -1, dtype=np.int64)
         logsums = np.array(logsums, copy=True)
         trip_minutes = np.zeros(n)
-        ready = np.full(len(self.trip_of), -BIG)
         names = np.asarray(alternatives, dtype=object)
         narrowed = 0
 
@@ -608,18 +626,8 @@ class TripFit:
                 narrowed += int(n_.sum())
             trip_minutes[rows] = self.minutes_by(names[choices[rows]], rows)
 
-        for k in range(int(self.pos.max()) + 1 if len(self.pos) else 0):
-            r = np.flatnonzero(self.pos == k)
-            leave = np.maximum(self.depart[r] * PERIOD, ready[r])
-            trips = self.trip_of[r]
-            todo = choices[trips] < 0
-            if todo.any():  # a joint trip: chosen at its first place in a participant's day, the least room
-                room = pd.Series(self.next_end[r][todo] - leave[todo]).groupby(trips[todo]).min()
-                pick(room.index.to_numpy(), room.to_numpy())
-            nxt = r + 1
-            ok = nxt < len(self.trip_of)
-            ok[ok] = ~self.first[nxt[ok]]
-            ready[nxt[ok]] = leave[ok] + trip_minutes[trips[ok]] + self.day.dwell
+        for trips, room in self.in_day_order(np.ones(n, dtype=bool), trip_minutes):
+            pick(trips, room)
         rest = np.flatnonzero(choices < 0)  # trips in no one's day (none expected): as 1.x
         if len(rest):
             choices[rest] = np.where(bad[rest], 0, engine.choose(probs[rest], rands[rest]))

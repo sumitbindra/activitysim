@@ -226,10 +226,11 @@ TRACED_HH = 703041  # in the 500-household sample, a household with a tour that 
 
 
 def _run_mtc_extended(tmp_path, car_modes_setting: str, trips: bool = False, traced_hh: int = TRACED_HH,
-                      times: str = "hours"):
+                      times: str = "hours", together: bool = False, feasible: bool = False):
     """MTC extended, 500 households, the step after tour mode choice, household ``traced_hh`` traced. With
     ``trips``: also the trip step after trip mode choice, and the example's escortee count corrected (finding
-    37: as shipped, MTC extended's trip mode choice never offers drive alone)."""
+    37: as shipped, MTC extended's trip mode choice never offers drive alone). ``together``:
+    TRIP_MODES_TOGETHER; ``feasible``: FEASIBLE_ONLY."""
     import subprocess
     import sys
 
@@ -255,9 +256,10 @@ def _run_mtc_extended(tmp_path, car_modes_setting: str, trips: bool = False, tra
                                         encoding="utf-8")
     # the day state's settings: only VEHICLES (1.x's hours, as these tests were written for; nothing else on)
     settings = yaml.safe_load(DAY_STATE.read_text(encoding="utf-8"))
-    vehicles = dict(settings["VEHICLES"], TIMES=times, CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR=car_modes_setting)
+    vehicles = dict(settings["VEHICLES"], TIMES=times, CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR=car_modes_setting,
+                    TRIP_MODES_TOGETHER=together)
     day = {k: v for k, v in settings.items() if k not in ("GIVE_WAY",)}
-    day.update(FEASIBLE_ONLY=False, CHECKS=False, VEHICLES=vehicles)
+    day.update(FEASIBLE_ONLY=feasible, CHECKS=False, VEHICLES=vehicles)
     (overlay / "day_state.yaml").write_text(yaml.safe_dump(day, sort_keys=False), encoding="utf-8")
     out = tmp_path / "output"
     run = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(tmp_path), "-c", str(overlay),
@@ -601,3 +603,36 @@ def test_mtc_extended_trips_follow_the_car(tmp_path):
     walked = [t for t in again if trips.loc[t, "trip_mode_before_tracking"] in DA]
     assert walked and (choices.loc[walked, [f"utility_{m}" for m in DA]] == -999).all().all()
     assert (choices.loc[again, "choice"] == trips.loc[again, "trip_mode"]).all()
+
+
+@pytest.mark.skipif(not (MTC_EXT / "configs" / "settings.yaml").exists(), reason="no MTC extended example")
+@pytest.mark.parametrize("feasible", [False, True], ids=["cars only", "with FEASIBLE_ONLY"])
+def test_mtc_extended_trip_modes_chosen_together(tmp_path, feasible):
+    """TRIP_MODES_TOGETHER: trip mode choice's own choices work for every car, so the trip step only records."""
+    out, log = _run_mtc_extended(tmp_path, "unavailable", trips=True, traced_hh=TRACED_TRIPS_HH, times="minutes",
+                                 together=True, feasible=feasible)
+    trips = pd.read_csv(out / "final_trips.csv").set_index("trip_id")
+    tours = pd.read_csv(out / "final_tours.csv").set_index("tour_id")
+    before = trips.assign(trip_mode=trips["trip_mode_before_tracking"])
+    assert _car_path_problems(before, tours) == {"driven where it isn't": 0, "not home at the end": 0}
+    status = trips["vehicle_tracking"].fillna("")
+    assert (status == "drove").any() and set(status) <= {"", "drove", "rode", "with_chauffeur"}
+    assert (trips["trip_mode"] == trips["trip_mode_before_tracking"]).all()
+    # every tour that holds a household car uses it (a chauffeur's too), itself or on an at-work subtour
+    chain = trips["tour_id"].map(tours["parent_tour_id"].where(tours["tour_category"] == "atwork")).fillna(trips["tour_id"])
+    holds = tours.index[(tours["vehicle_id"] >= 0) & (tours["tour_category"] != "atwork")]
+    assert set(holds) == set(chain[status == "drove"])
+    # and leaves home with it and comes back with it
+    car = trips["trip_mode"].isin([*CAR_MODES, *SHARED])
+    ends = trips[~trips["tour_id"].isin(tours.index[tours["tour_category"] == "atwork"])]
+    leaves = ends["outbound"] & (ends["trip_num"] == 1)
+    returns = ~ends["outbound"] & (ends["trip_num"] == ends["trip_count"])
+    assert car[ends.index[(leaves | returns) & ends["tour_id"].isin(holds)]].all()
+    # no one drives alone on a tour without a car (a tour whose own mode drives has one, from outside the household)
+    alone = chain[trips["trip_mode"].isin(CAR_MODES)].unique()
+    assert ((tours.loc[alone, "vehicle_id"] >= 0) | tours.loc[alone, "tour_mode"].isin(CAR_MODES)).all()
+    assert "TRIP_MODES_TOGETHER: of " in log and "chose again as a set" in log
+    traced = pd.read_csv(out / "asim_core" / "trace" / "trip_mode_choice.together.csv").set_index("trip_id")
+    assert set(trips.loc[traced.index, "household_id"]) == {TRACED_TRIPS_HH}
+    assert (traced["trip_mode"] == trips.loc[traced.index, "trip_mode"]).all()
+    assert (traced["trip_mode"] != traced["first_choice"]).any()

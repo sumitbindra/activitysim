@@ -115,6 +115,12 @@ VEHICLES:
     - DRIVE_HVY
     - DRIVE_COM
 
+  # True: the trips of a tour with a car choose their modes as one set, 1.x's odds
+  # given that the car is where each trip that drives it starts, is used, and comes
+  # home (docs/day_state.md, "A tour's trip modes chosen together"). Each trip still
+  # gets its own mode. More people drive: the car modes may need calibrating again.
+  TRIP_MODES_TOGETHER: False
+
   # (SHARED_RIDE_MODES above: a shared-ride trip takes the car if it is where the trip
   # starts, a household member driving it; otherwise it rides in someone else's car.)
   #

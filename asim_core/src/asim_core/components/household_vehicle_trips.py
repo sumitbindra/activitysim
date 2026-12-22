@@ -135,6 +135,16 @@ def tour_sequences(trips: pd.DataFrame, tours: pd.DataFrame, skip_tours=()) -> p
         .reset_index(drop=True)
 
 
+def escorted_tours(ctx, tour_of: pd.Series) -> tuple[pd.Series, set]:
+    """School escorting's trips' chauffeur tours (by trip ID), and the escorted children's tours, whose trips
+    follow their chauffeur's. ``tour_of``: every trip's tour, by trip ID."""
+    se_ids = ctx.ids("school_escort_trips")
+    chauf = pd.Series(ctx.column("school_escort_trips", "chauf_tour_id"), index=pd.Index(se_ids))
+    tour = tour_of.reindex(se_ids)
+    escortee = tour.index[(tour.to_numpy() != chauf.to_numpy()) & tour.notna().to_numpy()]
+    return chauf, set(tour_of.loc[tour_of.index.intersection(escortee)].tolist())
+
+
 ESCORT_KEYS = ["origin", "destination", "depart", "escort_participants"]
 
 
@@ -344,11 +354,7 @@ def household_vehicle_tracking_trips(configs_dirs) -> Component:
         skip = set()
         chauf = pd.Series(dtype=np.int64)
         if escort:  # a school-escorted child's trips follow their chauffeur's: their tours aren't followed here
-            se_ids = ctx.ids("school_escort_trips")
-            chauf = pd.Series(ctx.column("school_escort_trips", "chauf_tour_id"), index=pd.Index(se_ids))
-            se = trips.reindex(se_ids)
-            escortee = se.index[(se["tour_id"].to_numpy() != chauf.to_numpy()) & se["tour_id"].notna().to_numpy()]
-            skip = set(trips.loc[trips.index.intersection(escortee), "tour_id"].tolist())
+            chauf, skip = escorted_tours(ctx, trips["tour_id"])
         seq = tour_sequences(trips, tours, skip_tours=skip)
         traced = trips.index[trips["household_id"].to_numpy() == trace_hh].to_numpy() if trace_hh else ()
         new_logsums = {}
