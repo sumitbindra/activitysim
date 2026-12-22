@@ -39,6 +39,10 @@ Times are in the region's own periods (`network_los.yaml`'s
 One settings file, `day_state.yaml`, turns each part on. Without it, runs give
 1.x's results exactly. The MTC examples' file is `docs/day_state.yaml`.
 
+The example files choose a tour's trip modes together (`TRIP_MODES_TOGETHER`) and
+offer only the numbers of stops that fit (`MINUTES_PER_STOP`). Both are off in the
+code unless a settings file sets them.
+
 ## What it does
 
 `CHECKS: True` checks every person's day after each step that changes tours or
@@ -174,6 +178,10 @@ trip, and 44 of the 53 overlapping tours (51 of 66) involve a school-escort
 tour.
 
 ## People and cars together
+
+The tables in this section are without `TRIP_MODES_TOGETHER` and
+`MINUTES_PER_STOP`, which the example files now set. "A tour's trip modes chosen
+together" and "Numbers of stops that fit", below, give each region with them.
 
 In these tables, "households with a tour that finds no household car free" is
 counted the same way in every column. After the car steps, the tours left in it
@@ -393,8 +401,9 @@ trips out of order to 13 and MTC's 359 to 200.
 
 ## A tour's trip modes chosen together
 
-`VEHICLES: TRIP_MODES_TOGETHER: True` (off by default) removes the main cause of
-the cars' problems, instead of repairing the trips afterwards.
+`VEHICLES: TRIP_MODES_TOGETHER: True` (off by default, on in the example files)
+removes the main cause of the cars' problems, instead of repairing the trips
+afterwards.
 
 1.x chooses each trip's mode on its own. A tour that drives to work can walk to
 its first stop, drive away from it, and take a taxi home. The car step then has
@@ -457,7 +466,7 @@ are placeholder models, not calibrated ones, and theirs move most.
 ## School drop-offs on the way to park and ride
 
 `VEHICLES: SCHOOL_DROP_OFFS_BY_CAR: {2: SHARED2FREE, 3: SHARED3FREE}` (off by
-default; needs `TRIP_MODES_TOGETHER`).
+default and in the example files; needs `TRIP_MODES_TOGETHER`).
 
 A parent drives a child to school, goes on to the park-and-ride lot, and takes
 the train to work. 1.x's rules can't make that day, for two reasons:
@@ -523,8 +532,8 @@ Two limits:
 
 ## Numbers of stops that fit
 
-`MINUTES_PER_STOP` (off unless set; needs `FEASIBLE_ONLY`) stops the late trips
-that begin at stop frequency.
+`MINUTES_PER_STOP` (off unless set, as the example files do; needs
+`FEASIBLE_ONLY`) stops the late trips that begin at stop frequency.
 
 1.x chooses how many stops a tour makes before any stop has a place, and hardly
 looks at the tour's hours. In the MTC example, tours that start and end in the

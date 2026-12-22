@@ -1,8 +1,11 @@
 """Each person's day (day_state.py, a prototype): the time between tours, tours that fit, late trips."""
 
-import numpy as np
+from pathlib import Path
 
+import numpy as np
 import pandas as pd
+import pytest
+import yaml
 
 from asim_core.day_state import end_earlier, fallback_cars, free_time, late_trips, load, tour_fits
 
@@ -42,6 +45,16 @@ def test_off_without_the_settings_file(tmp_path):
     assert load([tmp_path]) is None
     (tmp_path / "day_state.yaml").write_text("FEASIBLE_ONLY: False\nCHECKS: False\n")
     assert load([tmp_path]) is None
+
+
+@pytest.mark.parametrize("name", ["day_state.yaml", "day_state_arc.yaml", "day_state_mwcog.yaml"])
+def test_the_example_files_choose_trip_modes_together_and_stops_that_fit(name):
+    s = yaml.safe_load((Path(__file__).parents[1] / "docs" / name).read_text(encoding="utf-8"))
+    assert s["FEASIBLE_ONLY"] is True and s["VEHICLES"]["TRIP_MODES_TOGETHER"] is True
+    # minutes for the default mode (every mode without its own takes them), and only for modes the file knows
+    assert s["DEFAULT_MODE"] in s["MINUTES_PER_STOP"] and set(s["MINUTES_PER_STOP"]) <= set(s["TRAVEL_TIME"])
+    # run on one region only
+    assert "SCHOOL_DROP_OFFS_BY_CAR" not in s["VEHICLES"]
 
 
 def test_an_earlier_tour_gives_way():

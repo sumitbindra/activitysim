@@ -7,7 +7,7 @@ DWELL_MINUTES: 0
 # With FEASIBLE_ONLY, stop frequency offers only the numbers of stops a tour has time
 # for, at these minutes of travel a stop adds, by tour mode (docs/day_state.md, "Numbers
 # of stops that fit"): the medians in a run of this example without the setting.
-# MINUTES_PER_STOP: {BIKE: 3, DRIVEALONEFREE: 11, SHARED2FREE: 11, SHARED3FREE: 11, WALK: 12, WALK_ALLTRN: 19}
+MINUTES_PER_STOP: {BIKE: 3, DRIVEALONEFREE: 11, SHARED2FREE: 11, SHARED3FREE: 11, WALK: 12, WALK_ALLTRN: 19}
 FASTEST_MODES: [DRIVEALONEFREE, WALK]
 VEHICLES:
   TIMES: minutes
@@ -20,7 +20,7 @@ VEHICLES:
   CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR: unavailable
   TRIP_MODES_DRIVING_THE_CAR: [DRIVEALONEFREE, DRIVEALONEPAY]
   TRIP_MODES_DRIVING_TO_TRANSIT: [PNR_ALLTRN, PNR_PRMTRN]
-  TRIP_MODES_TOGETHER: False  # True: a tour's trip modes chosen as one set that works for its car
+  TRIP_MODES_TOGETHER: True  # a tour's trip modes chosen as one set that works for its car
   TRIP_CAR_NOT_THERE: unavailable
   TRIP_CAR_LEFT_BEHIND: unavailable
 SKIMS_WITHOUT_PERIODS: []

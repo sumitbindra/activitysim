@@ -10,9 +10,10 @@ DWELL_MINUTES: 0
 # With FEASIBLE_ONLY, stop frequency offers only the numbers of stops a tour has time
 # for, at these minutes of travel a stop adds, by tour mode (docs/day_state.md, "Numbers
 # of stops that fit"): the medians in a run of this example without the setting.
-# MINUTES_PER_STOP: {BIKE: 5, DRIVEALONEFREE: 6, DRIVEALONEPAY: 6, SHARED2FREE: 6, SHARED2PAY: 6, SHARED3FREE: 6,
-#                    TAXI: 12, TNC_SINGLE: 10, TNC_SHARED: 16, WALK: 14, WALK_LOC: 18, WALK_LRF: 16,
-#                    WALK_HVY: 16, WALK_EXP: 38}
+# Without it, every number of stops is offered, as in 1.x.
+MINUTES_PER_STOP: {BIKE: 5, DRIVEALONEFREE: 6, DRIVEALONEPAY: 6, SHARED2FREE: 6, SHARED2PAY: 6, SHARED3FREE: 6,
+                   TAXI: 12, TNC_SINGLE: 10, TNC_SHARED: 16, WALK: 14, WALK_LOC: 18, WALK_LRF: 16,
+                   WALK_HVY: 16, WALK_EXP: 38}
 # Before tour mode choice a tour's mode isn't known: the fastest of these stands in.
 FASTEST_MODES: [DRIVEALONEFREE, WALK]
 
@@ -125,13 +126,16 @@ VEHICLES:
   # given that the car is where each trip that drives it starts, is used, and comes
   # home (docs/day_state.md, "A tour's trip modes chosen together"). Each trip still
   # gets its own mode. More people drive: the car modes may need calibrating again.
-  TRIP_MODES_TOGETHER: False
+  # Needs both car steps in the models. False: each trip chooses on its own, as in 1.x,
+  # and the trip step has the trips that don't work for the car choose again (rules 1
+  # and 2 below).
+  TRIP_MODES_TOGETHER: True
 
   # With TRIP_MODES_TOGETHER: on a drive-to-transit tour that takes a child to or from
   # school, the trips with the child aboard are shared rides in the car the tour takes,
   # and the child's own tour is a shared ride (docs/day_state.md, "School drop-offs on
   # the way to park and ride"). The tour mode those trips are chosen as, by the people
-  # in the car (3: three or more).
+  # in the car (3: three or more). Off here: only the MTC example has been run with it.
   # SCHOOL_DROP_OFFS_BY_CAR: {2: SHARED2FREE, 3: SHARED3FREE}
 
   # (SHARED_RIDE_MODES above: a shared-ride trip takes the car if it is where the trip
