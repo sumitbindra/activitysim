@@ -21,3 +21,7 @@ Each step keeps its model's logic as it is, quirks included, so its results
 are 1.x's: SEMCOG's university zone override, for one, draws new zones but
 writes them to a column it then drops, so school zones and trip destinations
 stay as they were.
+
+`vehicle_tracking_1x` goes the other way: asim_core's household vehicle
+tracking ([docs/day_state.md](../docs/day_state.md)) as an extension for
+ActivitySim 1.x. See [its README](vehicle_tracking_1x/README.md).

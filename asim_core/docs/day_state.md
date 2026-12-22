@@ -116,6 +116,11 @@ Traced households' re-choices go in the trace files, and the rules go in the
 run's log. `harness/vehicle_days.py` shows a household's cars hour by hour
 from a run's outputs.
 
+The two car steps also run in ActivitySim 1.x, as an extension that leaves 1.x's
+code as it is and gives the same results:
+[example_extensions/vehicle_tracking_1x](../example_extensions/vehicle_tracking_1x/README.md).
+`FEASIBLE_ONLY` runs in asim_core only.
+
 ## Comparing with 1.x
 
 With `FEASIBLE_ONLY`, people choose among fewer options, so results can't
