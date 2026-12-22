@@ -35,6 +35,8 @@ leave in their hour. ``day_state.yaml`` turns on (docs/day_state.md):
   household's cars too: households with more cars out at once than they
   own (a car tour finding none free, as household_vehicle_tracking lays them
   out), trips that drive a car from where it isn't, cars left away from home.
+* ``LATE_TRIPS_LEAVE_LATER``: after the last trip step, a trip that can't
+  leave in its hour leaves in the first one it can (``leave_later``).
 * ``VEHICLES``: the household's cars, on the same day: the steps
   ``household_vehicle_tracking`` (after tour mode choice) and
   ``household_vehicle_tracking_trips`` (after trip mode choice) give each
@@ -146,6 +148,7 @@ class DayState:
     travel: TravelTimes
     vehicles: Vehicles | None = None  # VEHICLES: the household cars' settings (household_vehicle_tracking*)
     minutes_per_stop: float | dict | None = None  # MINUTES_PER_STOP: stop frequency offers what fits (stop_counts)
+    schedules: pd.DataFrame | None = None  # LATE_TRIPS_LEAVE_LATER: 1.x's scheduling options (leave_later)
     counts: dict = field(default_factory=dict)  # step -> what happened (options offered, fallbacks)
 
     def note(self, step: str, **counts):
@@ -161,9 +164,9 @@ class DayState:
 
 
 def load(configs_dirs) -> DayState | None:
-    """The day state, or None (no ``day_state.yaml``, or FEASIBLE_ONLY, CHECKS and VEHICLES all off)."""
+    """The day state, or None (no ``day_state.yaml``, or everything in it off)."""
     from .skims import time_periods_from_settings
-    from .spec.legacy import read_settings
+    from .spec.legacy import find_config_file, read_settings
 
     global PERIOD, HOURS
     s = day_state_settings.read(configs_dirs)
@@ -174,7 +177,10 @@ def load(configs_dirs) -> DayState | None:
     HOURS = int(tp.get("time_window", 1440)) // PERIOD + 1
     return DayState(feasible_only=s.FEASIBLE_ONLY, checks=s.CHECKS, dwell=s.DWELL_MINUTES,
                     travel=TravelTimes(s, time_periods_from_settings(configs_dirs)), vehicles=s.VEHICLES,
-                    minutes_per_stop=s.MINUTES_PER_STOP)
+                    minutes_per_stop=s.MINUTES_PER_STOP,
+                    schedules=pd.read_csv(find_config_file([Path(d) for d in configs_dirs],
+                                                           "tour_departure_and_duration_alternatives.csv"))
+                    if s.LATE_TRIPS_LEAVE_LATER else None)
 
 
 def vehicle_settings(configs_dirs) -> tuple[DayState, Vehicles]:

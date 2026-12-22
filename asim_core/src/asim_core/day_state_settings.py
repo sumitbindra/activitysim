@@ -90,6 +90,7 @@ class DaySettings(_Strict):
     CHECKS: bool = False
     DWELL_MINUTES: Minutes = 0.0
     MINUTES_PER_STOP: Minutes | dict[str, Minutes] | None = None
+    LATE_TRIPS_LEAVE_LATER: bool = False
     FASTEST_MODES: list[str] | None = Field(None, min_length=1)  # DEFAULT_MODE unless given
     VEHICLES: Vehicles | None = None
     SKIMS_WITHOUT_PERIODS: list[str] = []
@@ -98,7 +99,7 @@ class DaySettings(_Strict):
 
     @property
     def on(self) -> bool:
-        return self.FEASIBLE_ONLY or self.CHECKS or self.VEHICLES is not None
+        return self.FEASIBLE_ONLY or self.CHECKS or self.LATE_TRIPS_LEAVE_LATER or self.VEHICLES is not None
 
     @model_validator(mode="after")
     def _rules(self):

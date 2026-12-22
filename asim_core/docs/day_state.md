@@ -666,6 +666,52 @@ later, and 1,469 start and end in the same hour. Tour scheduling gives them
 less than an hour before stop frequency adds their stops. Stop frequency reads
 the tour's duration, so it can't simply come first.
 
+## Late trips leave later
+
+`LATE_TRIPS_LEAVE_LATER: True` (off unless set) moves the trips that still can't
+leave in their hour (`src/asim_core/leave_later.py`). It runs once, after the
+run's last trip step, and follows each person through their day:
+
+- A trip whose person is still travelling leaves in the first hour it can. The
+  trips after it follow only if they have to.
+- A tour starts and ends when its first and last trips now do.
+- People who travel together leave together, when the last of them can: a joint
+  tour's people, and escorted children with their parent.
+- Nothing is chosen again. Only `depart` in the trips and `start`, `end`,
+  `duration` and `tdd` in the tours change.
+
+For example, someone gets home from work at 17:40, and their shopping trip was to
+leave between 17:00 and 17:29: it leaves between 17:30 and 17:59 instead.
+
+It works alone or with the other settings, for any order of the trip steps, ARC's
+own trip scheduling steps, school escorting and several processes. It takes 0.2 s
+on MWCOG and 1.5 s on MTC.
+
+Late trips, the examples' settings without it and with it:
+
+| | tours | late trips without | with | trips moved | tours with other hours |
+|---|---|---|---|---|---|
+| MWCOG | 51,736 | 833 | 9 | 819 | 559 (1.1%) |
+| MWCOG, 1.x's steps and nothing else | 51,736 | 3,425 | 37 | 3,356 | 2,231 (4.3%) |
+| PSRC | 42,630 | 81 | 0 | 81 | 47 (0.1%) |
+| SANDAG | 167,828 | 150 | 0 | 150 | 86 (0.1%) |
+| ARC | 76,007 | 3,510 | 5 | 3,199 | 968 (1.3%) |
+| MTC, 50,000 households | 189,631 | 3,243 | 61 | 3,612 | 1,936 (1.0%) |
+
+- No tours overlap any more in any of them, and trips leave in order (but for one
+  person in ARC, whose two lunch trips now start in the same half hour: the check
+  can't tell which is first).
+- **Most moves are one period** (96% of MWCOG's, 84% of ARC's, 92% of MTC's). A few are
+  hours: schedules that were out of order to begin with, such as a lunch at 7:30
+  by someone who gets to work at 10:30 (33 people in ARC moved 3 hours or more).
+- **Work and school starts move too:** 111 of MWCOG's tours, 226 of MTC's.
+- **What is left** can't leave by the last hour of 1.x's scheduling options (and
+  two trips of the person in ARC above, whose order the check can't tell).
+- **Modes were chosen for the hour before.** None of the 42 transit trips moved in
+  MWCOG, SANDAG and PSRC is without service in its new hour.
+- **Cars:** where two tours share a car, a few can't both have it in time, no more
+  than before (ARC 124 against 132, MTC 201 against 210, SANDAG 7 and 7).
+
 ## What a full redesign would add
 
 - **Derive a tour's end from its trips:** let trip scheduling move a tour's

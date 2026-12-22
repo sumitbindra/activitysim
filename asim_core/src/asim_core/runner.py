@@ -33,6 +33,7 @@ from .asim1 import Asim1State
 from .compare import ColumnComparison, compare_column
 from . import log
 from .component import SKIMS, Component, ContractError, MissingInputError, StepContext, StepRecord, Tracer
+from .leave_later import last_step, leave_later
 from .profiler import Profiler
 from .seams import Engine
 from .store import Store, Table, write_frame
@@ -246,6 +247,7 @@ class Runner:
         self.history = list(history)
         logger.info("run: %d step%s%s", len(plan), "" if len(plan) == 1 else "s", f" ({start_note})" if start_note else "")
         run_t0 = time.perf_counter()
+        moves_late_trips = last_step([step for step, _ in plan]) if self.day and self.day.schedules is not None else None
 
         for i, (step, mode) in enumerate(plan):
             logger.info("%s: started (step %d of %d)%s", step, i + 1, len(plan),
@@ -260,6 +262,8 @@ class Runner:
 
                             written = list(dict.fromkeys(written + drop_skipped(store, self.skipped)))
                             logger.warning("%s: %s so far in this process", step, self.skipped.summary())
+                        if i == moves_late_trips:
+                            written = list(dict.fromkeys(written + self._leave_later(step, store)))
                     else:
                         report.carried_over += self._replay_step(step, store, computed_cols)
                         written = [t for t in self.replay.written_at(step) if t in store]
@@ -309,6 +313,26 @@ class Runner:
                     f"{time.perf_counter() - run_t0:,.1f}")
         return report
 
+    def _day_context(self, name, store: Store) -> StepContext:
+        """What reads the day state's travel times."""
+        names = self.day.travel.skim_names()
+        return StepContext(Component(name, lambda c: None), store, {SKIMS: names}, self.engine,
+                           self.tracer, self.base_seed, skims=self.engine.skim_access(self.skims, names),
+                           skim_names=_skim_file_names(self.skims), processes=self.processes)
+
+    def _leave_later(self, step, store: Store) -> list[str]:
+        """LATE_TRIPS_LEAVE_LATER, after the last trip step (``leave_later``): the tables it changed."""
+        if self.skims is None or "trip_mode" not in store["trips"].column_names:
+            return []
+        t0 = time.perf_counter()
+        changed, counts = leave_later(self._day_context(f"{step} (late trips)", store), self.day, store)
+        for table, columns in changed.items():
+            for column, values in columns.items():
+                store[table].set_column(column, values)
+        log.setup().info("%s: late trips leave later (%.1f s): %s", step, time.perf_counter() - t0,
+                         ", ".join(f"{k} {v:,}" for k, v in counts.items()))
+        return list(changed)
+
     def _check_day(self, step, store: Store) -> None:
         """Every person's day after ``step`` (day_state.py): each check's count, logged and kept."""
         from .day_state import check_day
@@ -316,11 +340,7 @@ class Runner:
         if self.skims is None:
             return
         t0 = time.perf_counter()
-        names = self.day.travel.skim_names()
-        ctx = StepContext(Component(f"{step} (day checks)", lambda c: None), store, {SKIMS: names}, self.engine,
-                          self.tracer, self.base_seed, skims=self.engine.skim_access(self.skims, names),
-                          skim_names=_skim_file_names(self.skims), processes=self.processes)
-        counts = check_day(ctx, self.day, store)
+        counts = check_day(self._day_context(f"{step} (day checks)", store), self.day, store)
         for check, n in counts.items():
             self.day_checks.append({"step": step, "check": check, "count": n})
         if counts:
