@@ -93,7 +93,12 @@ class Rounds:
         names = self.day.travel.skim_names()
         self.ctx = StepContext(travel, store, {SKIMS: names}, runner.engine, runner.tracer, runner.base_seed,
                                skims=runner.engine.skim_access(runner.skims, names), processes=runner.processes)
-        self.options = pd.Series(dtype=np.int64)  # (start, end) -> tdd, from the tours' own
+        from .timetable import read_tdd_alternatives
+
+        alts = read_tdd_alternatives(self.day.tdd_alternatives)  # 1.x's scheduling options: (start, end) -> tdd
+        starts, ends = alts["start"].astype(np.int64), alts["end"].astype(np.int64)
+        self.options = pd.Series(np.arange(len(starts)), index=pd.MultiIndex.from_arrays([starts, ends]))
+        self.first_hour, self.last_hour = int(starts.min()), int(ends.max())  # the region's day
         self.done_tours: list[pd.DataFrame] = []
         self.done_trips: list[pd.DataFrame] = []
         self.made: dict[str, dict] = {}  # a subtour step's columns, for the rounds without work tours
@@ -282,12 +287,11 @@ class Rounds:
         """The round's tours, moved to the nearest hours that fit where their planned ones don't any more, with
         the time their people have for them (``FREE_FROM``, ``HOME_BY``)."""
         tours, ctx, tt, P = tours.copy(), self.ctx, self.day.travel, self.period
-        self._known_options(tours)
         self.near = self._near(tours)
         o = ctx.skim_positions(tours.origin.to_numpy().astype(np.int64))
         d = ctx.skim_positions(tours.destination.to_numpy().astype(np.int64))
         start, end = (tours[c].to_numpy(dtype=np.float64) for c in ("start", "end"))
-        n, last_hour = len(tours), len(tt.hour_label) - 1
+        n, last_hour = len(tours), self.last_hour
         free_from, home_by = np.full(n, -BIG), np.full(n, BIG)
 
         def fits(rows, s, e):
@@ -307,7 +311,7 @@ class Rounds:
             if not len(todo):
                 break
             s, e = start[todo] + ds, end[todo] + de
-            can = (s >= 1) & (e <= last_hour) & (e >= s)
+            can = (s >= self.first_hour) & (e <= last_hour) & (e >= s)
             rows, s, e = todo[can], s[can], e[can]
             if not len(rows):
                 continue
@@ -352,15 +356,6 @@ class Rounds:
         np.minimum.at(until, i[~earlier], latest[~earlier] - self.dwell)
         return ok, since, until
 
-    def _known_options(self, tours):
-        """1.x's scheduling options by their hours."""
-        if not len(self.options):
-            from .timetable import read_tdd_alternatives
-
-            alts = read_tdd_alternatives(self.day.tdd_alternatives)
-            self.options = pd.Series(np.arange(len(alts["start"])), index=pd.MultiIndex.from_arrays(
-                [alts["start"].astype(np.int64), alts["end"].astype(np.int64)]))
-
     def _set_hours(self, tours, start, end):
         """Tours' hours, and 1.x's duration and option for them (those with none keep theirs)."""
         for c, v in (("start", start), ("end", end), ("duration", end - start)):
@@ -388,7 +383,7 @@ class Rounds:
         modes, out = seq.trip_mode.astype(object).to_numpy(), seq.outbound.to_numpy(dtype=bool)
         o = ctx.skim_positions(seq.origin.to_numpy().astype(np.int64))
         d = ctx.skim_positions(seq.destination.to_numpy().astype(np.int64))
-        last_hour = len(tt.hour_label) - 1
+        last_hour = self.last_hour
 
         def minutes(rows, depart):
             return tt.minutes(ctx, modes[rows], o[rows], d[rows], tt.hour_label[depart.astype(int)], out[rows])
@@ -424,7 +419,7 @@ class Rounds:
                 t = tour_of[r]
                 for _ in range(2):  # (its minutes depend on its hour)
                     leave = np.minimum((depart[r] + 1) * P - 1, by[t] - took[r])
-                    hour = np.maximum(np.minimum(depart[r], np.floor(leave / P)), 1)
+                    hour = np.maximum(np.minimum(depart[r], np.floor(leave / P)), self.first_hour)
                     changed = hour != depart[r]
                     depart[r] = hour
                     if not changed.any():
@@ -453,7 +448,7 @@ class Rounds:
         for by in (b for shift in range(1, last_hour) for b in (shift, -shift)):  # the whole tour, to the nearest hours
             if not misfit.any():
                 break
-            c = np.flatnonzero(misfit & (s0 + by >= 1) & (e0 + by <= last_hour))
+            c = np.flatnonzero(misfit & (s0 + by >= self.first_hour) & (e0 + by <= last_hour))
             if not len(c):
                 continue
             free, since2, until2 = self.time_there(rows[c], s0[c] + by, e0[c] + by)

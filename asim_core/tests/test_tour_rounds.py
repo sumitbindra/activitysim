@@ -55,6 +55,18 @@ def test_the_nearest_hours_come_first_the_whole_tour_before_a_shorter_one():
     assert len(set(m)) == len(m)
 
 
+def test_a_tour_stays_in_the_hours_of_1x_scheduling_options():
+    from types import SimpleNamespace as Any
+
+    rounds = Any(first_hour=5, last_hour=23, period=60.0, dwell=0.0, ctx=Any(skim_positions=np.asarray),
+                 day=Any(travel=Any(hour_label=np.zeros(25, dtype=int), fastest=lambda ctx, o, *_: np.zeros(len(o)))),
+                 _near=lambda tours: None, _set_hours=lambda tours, s, e: tours.update({"start": s, "end": e}))
+    rounds.time_there = lambda rows, s, e: ((s >= 24) | (e <= 4), np.zeros(len(rows)), np.full(len(rows), 1e9))
+    tours = pd.DataFrame({"origin": [1], "destination": [1], "start": [22.0], "end": [22.0]})
+    now, count = tour_rounds.Rounds.place(rounds, tours)
+    assert count["no room"] == 1 and now.start[0] == now.end[0] == 22  # only hours 4 and 24 are free: it stays
+
+
 def test_the_earliest_and_latest_each_trip_can_leave():
     # person 1: 8:00, half an hour; 8:00, an hour; 9:00, 10 minutes. Person 2 starts afresh
     leave, latest = tour_rounds.both_ways(np.array([1, 1, 1, 2]), np.array([8.0, 8, 9, 8]),
