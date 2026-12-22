@@ -57,6 +57,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from ..component import SKIMS, Component, MissingInputError, Needs, StepContext
+from ..day_state import TourModeFit, load as load_day_state, only_fitting
 from ..logit import FormulaValues
 from ..skims import time_periods_from_settings
 from ..spec.definition import (
@@ -665,6 +666,8 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         read_settings(configs_dirs, settings_file).get("FORCE_ESCORTEE_CHAUFFEUR_MODE_MATCH", True))
     periods = model.periods
     added = set(ADDED) if purpose is None else {"out_period", "in_period"}
+    day = load_day_state(configs_dirs)
+    day = day if day is not None and day.feasible_only else None  # day_state.yaml: only the modes that fit
     resolved: dict = {}
 
     def resolve_needs(available: Mapping[str, set[str]]) -> Needs:
@@ -741,6 +744,13 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
             resolved["annotations"] = bound_ann
             for t, c in ann_needs.items():
                 needs.setdefault(t, set()).update(c)
+        resolved["gather"] = {t: sorted(c) for t, c in needs.items() if t != SKIMS}
+        if day is not None:  # the tours' places and times, and every person's joint tours (TourModeFit)
+            needs["tours"] |= ({*TourModeFit.COLUMNS} | ({"tour_mode"} if category is not None else set())
+                               ) & set(available.get("tours", ()))
+            if {"tour_id", "person_id"} <= set(available.get("joint_tour_participants", ())):
+                needs.setdefault("joint_tour_participants", set()).update({"tour_id", "person_id"})
+            needs[SKIMS] |= set(day.travel.skim_names())
         resolved["needs"] = {t: sorted(c) for t, c in needs.items()}
         resolved["bound"] = bound
         resolved["view_needs"] = VIEW.resolve(columns, available)
@@ -750,8 +760,7 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         needs, bound = resolved["needs"], resolved["bound"]
         all_ids = ctx.ids("tours")
         if category is None:
-            view_needs = {t: c for t, c in needs.items() if t != SKIMS}
-            cols = {c: plain(v) for c, v in VIEW.gather(ctx, view_needs).items()}
+            cols = {c: plain(v) for c, v in VIEW.gather(ctx, resolved["gather"]).items()}
             cols.update(model.chooser_columns(cols))
             table_rows = np.arange(len(all_ids))
         else:
@@ -770,6 +779,7 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         logsums = np.empty(len(ids), dtype=np.float64)
         purposes = cols["tour_purpose"]
         traced = ctx.tracer.targets("tours", ids)
+        mode_fit = TourModeFit(ctx, day, category is not None) if day is not None else None
 
         def choose_modes(active, label):
             """Modes for the tours at rows ``active``, purpose by purpose (1.x's groupby order)."""
@@ -779,6 +789,9 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
                 c = {k: v[rows] for k, v in cols.items() if not (purpose is not None and k == "tour_purpose")}
                 utils, probs, bad, seg_logsums, pre_values = model.evaluate(
                     ctx, bound, c, len(rows), seg_purpose, seg_ids)
+                if mode_fit is not None:
+                    utils, probs, bad, seg_logsums = _in_time(ctx, mode_fit, table_rows[rows], seg_purpose, utils,
+                                                              probs, bad, seg_logsums)
                 if bad.any():  # 1.x: skipped with their households, or the step stops
                     ctx.failed_choices(f"{step}: {int(bad.sum())} '{seg_purpose}' tours have no usable "
                                        f"probabilities, e.g. tour IDs {seg_ids[bad][:5].tolist()}",
@@ -798,6 +811,8 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         else:
             _with_capacity(ctx, model.lot_choice(), lot_bound, ids, cols, choices, choose_modes, alternatives)
 
+        if mode_fit is not None:
+            day.log(step)
         chosen = np.asarray(alternatives, dtype=object)[choices]
         if category is None:
             if resolved.get("escort"):
@@ -831,6 +846,14 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
             out[model.logsum_column] = lv
         return _annotated(ctx, out)
 
+    def _in_time(ctx, mode_fit, rows, seg_purpose, utils, probs, bad, logsums):
+        """day_state (FEASIBLE_ONLY): the modes too slow for the tours' hours taken away, where one is left."""
+        fits = mode_fit.fits(rows, alternatives)
+        probs, bad, logsums, narrowed = only_fitting(ctx.engine, utils, probs, bad, logsums, fits, alternatives,
+                                                     model.segments[seg_purpose]["nests"])
+        day.note(ctx.step, tours=len(rows), offered_fewer_modes=narrowed.sum())
+        return np.where(fits | ~narrowed[:, None], utils, -999.0), probs, bad, logsums
+
     def _annotated(ctx, out):
         """The step's columns, and the annotations' (1.x's annotate_tables, on the whole tours table)."""
         if not annotations:
@@ -856,7 +879,7 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         ``label`` (the tours the run traces, and those in ``trace``). Returns the modes (None for a tour with no usable mode left)
         and the logsums, in ``tour_ids``' order.
         """
-        needs, bound = resolved["needs"], resolved["bound"]
+        bound = resolved["bound"]
         all_ids = ctx.ids("tours")
         rows = pd.Index(all_ids).get_indexer(np.asarray(tour_ids))
         if (rows < 0).any():
@@ -869,8 +892,7 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         gone = np.isin(names, list(unavailable))
         added = np.array([float((penalties or {}).get(a, 0.0)) for a in alternatives])
         if category is None:
-            view_needs = {t: c for t, c in needs.items() if t != SKIMS}
-            cols = {c: plain(v) for c, v in VIEW.gather(ctx, view_needs).items()}
+            cols = {c: plain(v) for c, v in VIEW.gather(ctx, resolved["gather"]).items()}
             cols.update(model.chooser_columns(cols))
         else:
             cols = {c: np.asarray(plain(v)) for c, v in VIEW.gather(ctx, resolved["view_needs"]).items()}
@@ -885,6 +907,7 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         logsums = np.full(len(ids), np.nan)
         purposes = cols["tour_purpose"]
         traced = np.union1d(ctx.tracer.targets("tours", ids), np.flatnonzero(np.isin(ids, np.asarray(trace))))
+        mode_fit = TourModeFit(ctx, day, category is not None) if day is not None else None
         for seg_purpose in sorted(set(purposes)):
             r = np.flatnonzero(purposes == seg_purpose)
             c = {k: v[r] for k, v in cols.items() if not (purpose is not None and k == "tour_purpose")}
@@ -894,6 +917,9 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
                 utils[:, gone] = -999.0
                 probs, bad, seg_logsums = ctx.engine.nested_probabilities(
                     utils, alternatives, model.segments[seg_purpose]["nests"])
+            if mode_fit is not None:
+                utils, probs, bad, seg_logsums = _in_time(ctx, mode_fit, rows[r], seg_purpose, utils, probs, bad,
+                                                          seg_logsums)
             rands = ctx.random.uniform(CHANNEL, ids[r])
             chosen = np.where(bad, 0, ctx.engine.choose(probs, rands))
             modes[r] = np.where(bad, None, names[chosen])

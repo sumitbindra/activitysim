@@ -19,6 +19,11 @@ As 1.x:
 
 The steps follow 1.x's pandas code (merges, grouped sums), so that sums
 come out in the same order.
+
+With ``day_state.yaml``'s ``FEASIBLE_ONLY``, a leg is offered only the patterns
+its trips' travel fits in, each trip after the one before it
+(``patterns_fit``); 1.x's patterns where none does. The outbound legs choose
+first, as the inbound ones leave after them.
 """
 
 from __future__ import annotations
@@ -29,13 +34,15 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .. import day_state as day_state_module
 from ..component import SKIMS, Component, MissingInputError, StepContext
+from ..day_state import leg_minutes, load as load_day_state
 from ..logit import FormulaValues
 from ..spec.legacy import load_global_constants, load_interaction_model, load_top_settings, read_settings
 from ..spec.translate import INDEX
 from . import annotate
 from .runtime import TableLookup, WrappedSkims, plain
-from .trip_scheduling_choice import get_time_windows
+from .trip_scheduling_choice import get_time_windows, only_what_fits
 
 STEP = "trip_departure_choice"
 CHANNEL = "tour_legs"
@@ -68,6 +75,8 @@ def trip_departure_choice(configs_dirs: Sequence[str | Path],
     pre_spec, pre_tables = annotate.load_preprocessor(configs_dirs, pre, constants, top, STEP, "preprocessor",
                                                       skim_accessors=["od_skims", "do_skims"])
     shift = not top.get("skip_failed_choices", True)
+    day = load_day_state(configs_dirs)
+    day = day if day is not None and day.feasible_only else None  # day_state.yaml: only the patterns that fit
     resolved: dict = {}
 
     def resolve_needs(available):
@@ -103,9 +112,13 @@ def trip_departure_choice(configs_dirs: Sequence[str | Path],
                 else:
                     raise MissingInputError(f"{STEP}: the spec reads '{c}', which trips_merged lacks")
             skims |= {name for _, name, _ in spec.skim_uses()}
+        resolved.update(bound=bound, tour_columns=sorted(needs["tours"]))
+        if day is not None:  # each trip's travel (day_state.leg_minutes)
+            skims |= set(day.travel.skim_names())
+            needs["trips"] |= {"trip_mode"} & trip_cols
+            needs["tours"] |= {"tour_mode"} & tour_cols
         if skims:
             needs[SKIMS] = skims
-        resolved.update(bound=bound, needs=needs)
         return {t: sorted(c) for t, c in needs.items()}
 
     def run(ctx: StepContext):
@@ -113,7 +126,7 @@ def trip_departure_choice(configs_dirs: Sequence[str | Path],
         order = trips.index
         merged = trips.copy()
         pos = pd.Index(ctx.ids("tours")).get_indexer(merged.tour_id.to_numpy())
-        for c in resolved["needs"]["tours"]:
+        for c in resolved["tour_columns"]:
             if c not in merged.columns:  # 1.x's trips_merged: the trip's own column wins
                 merged[c] = np.asarray(ctx.column("tours", c))[pos]
         bound = resolved["bound"]
@@ -127,7 +140,10 @@ def trip_departure_choice(configs_dirs: Sequence[str | Path],
             for target in bound.targets:
                 merged[target] = annotate._update(merged[target].to_numpy() if target in merged else None,
                                                   np.asarray(v[target]))
-        depart = stage_two(ctx, merged, terms, shift)
+        minutes = leg_minutes(ctx, day, trips, ctx.table_frame("tours")) + day.dwell if day is not None else None
+        depart = stage_two(ctx, merged, terms, shift, day, pd.Series(minutes, index=order, dtype=np.float64))
+        if day is not None:
+            day.log(STEP)
         return {"trips": {"depart": depart.reindex(order).to_numpy()}}
 
     return Component(STEP, run, provides={"trips": ["depart"]}, resolve_needs=resolve_needs,
@@ -135,8 +151,8 @@ def trip_departure_choice(configs_dirs: Sequence[str | Path],
                      info={"specs": specs, "trace_table": "trips"})
 
 
-def stage_two(ctx, trips: pd.DataFrame, terms, shift) -> pd.Series:
-    """1.x's apply_stage_two_model."""
+def stage_two(ctx, trips: pd.DataFrame, terms, shift, day=None, minutes=None) -> pd.Series:
+    """1.x's apply_stage_two_model (``day``, the day state, and each trip's ``minutes``: only what fits)."""
     if not trips.index.is_monotonic_increasing:
         trips = trips.sort_index()
     trips["trip_duration"] = np.where(trips.outbound, trips.outbound_duration, trips.inbound_duration)
@@ -151,10 +167,11 @@ def stage_two(ctx, trips: pd.DataFrame, terms, shift) -> pd.Series:
         return trips["depart"].astype(int)
     windows = get_time_windows(side.trip_duration.max(), side.trip_count.max() - 1)
     chosen = []
-    for is_outbound, segment in side.groupby("outbound"):  # inbound (False) first
+    for is_outbound, segment in sorted(side.groupby("outbound"), key=lambda g: g[0], reverse=day is not None):
         direction = "outbound" if is_outbound else "inbound"
         patterns = build_patterns(segment, windows)
-        choices = choose_patterns(ctx, segment, patterns, terms[direction], shift)
+        fits = patterns_fit(patterns, trips, minutes, is_outbound, chosen) if day is not None else None
+        choices = choose_patterns(ctx, segment, patterns, terms[direction], shift, day, fits)
         choices = pd.merge(choices.reset_index(), patterns.reset_index(), on=["tour_leg_id", "pattern_id"],
                            how="left")
         chosen.append(choices[["trip_id", "stop_time_duration"]].copy())
@@ -200,8 +217,66 @@ def build_patterns(trips: pd.DataFrame, windows) -> pd.DataFrame:
     return patterns
 
 
-def choose_patterns(ctx, segment: pd.DataFrame, patterns: pd.DataFrame, terms, shift) -> pd.Series:
-    """1.x's choose_tour_leg_pattern: a pattern per leg."""
+def patterns_fit(patterns: pd.DataFrame, trips: pd.DataFrame, minutes: pd.Series, outbound: bool,
+                 chosen: list) -> pd.Series:
+    """Whether each of the legs' patterns (by leg and pattern ID) gets every trip away in its period, each after
+    the one before it arrives, and an outbound leg to the destination before the tour's trip home leaves.
+    ``trips``: every trip, the legs' first and last ones with their departures; ``chosen``: the stop times
+    already chosen (the outbound legs', for the inbound ones)."""
+    P = day_state_module.PERIOD
+    first, last = trips.trip_num == 1, trips.trip_num == trips.trip_count
+    out = trips.outbound.astype(bool)
+
+    def of_tour(rows, values):  # one value per tour
+        return pd.Series(np.asarray(values)[rows.to_numpy()], index=trips.tour_id.to_numpy()[rows.to_numpy()])
+
+    def follow(g, k, depart, ready, travel):
+        """Trips in turn (chain ``g``, position ``k``): when each chain is done, and whether all left in time."""
+        ok = np.ones(len(ready), dtype=bool)
+        ready = ready.copy()
+        for i in np.unique(k):
+            r = np.flatnonzero(k == i)
+            leave = np.maximum(depart[r] * P, ready[g[r]])
+            ok[g[r]] &= leave <= (depart[r] + 1) * P - 1
+            ready[g[r]] = leave + travel[r]
+        return ready, ok
+
+    # when each leg's first trip can leave: the tour's start, or once its outbound trips have arrived
+    tours = pd.Index(np.unique(trips.tour_id.to_numpy()))
+    ready = of_tour(out & first, trips.start * P).reindex(tours).to_numpy(dtype=np.float64)
+    if not outbound:
+        depart = trips.depart.astype(np.float64).copy()
+        if chosen:
+            stops = pd.concat(chosen).set_index("trip_id")["stop_time_duration"]
+            middle = trips.loc[stops.index].assign(t=stops).sort_values(["tour_id", "trip_num"])
+            depart.loc[middle.index] = middle.start + middle.groupby("tour_id")["t"].cumsum()
+        o = out.to_numpy()
+        ready, _ = follow(tours.get_indexer(trips.tour_id.to_numpy()[o]), trips.trip_num.to_numpy()[o],
+                          depart.to_numpy()[o], ready, minutes.loc[trips.index].to_numpy()[o])
+    travel = minutes.loc[trips.index].to_numpy()
+    leg = out == outbound
+    legs = pd.DataFrame({"first": of_tour(leg & first, trips.depart), "first_travel": of_tour(leg & first, travel),
+                         "last": of_tour(leg & last, trips.depart), "last_travel": of_tour(leg & last, travel)})
+    legs["ready"] = pd.Series(ready, index=tours).reindex(legs.index)
+    legs["by"] = ((of_tour(~out & first, trips.depart) + 1) * P - 1).reindex(legs.index) if outbound else np.inf
+
+    p = patterns.reset_index().sort_values(["tour_leg_id", "pattern_id", "trip_num"], kind="stable")
+    g = p.groupby(["tour_leg_id", "pattern_id"]).ngroup().to_numpy()
+    _, starts = np.unique(g, return_index=True)
+    each = legs.loc[p.tour_id.to_numpy()[starts]]
+    away = np.maximum(each["first"] * P, each["ready"]).to_numpy() + each["first_travel"].to_numpy()
+    depart = each["first"].to_numpy()[g] + p.groupby(g)["stop_time_duration"].cumsum().to_numpy()
+    done, ok = follow(g, p.trip_num.to_numpy(), depart.astype(np.float64), away, minutes.loc[p.trip_id].to_numpy())
+    leave = np.maximum(each["last"].to_numpy() * P, done)
+    ok &= (leave <= (each["last"].to_numpy() + 1) * P - 1) & (leave + each["last_travel"].to_numpy()
+                                                              <= each["by"].to_numpy())
+    return pd.Series(ok, index=pd.MultiIndex.from_arrays([p.tour_leg_id.to_numpy()[starts],
+                                                          p.pattern_id.to_numpy()[starts]]))
+
+
+def choose_patterns(ctx, segment: pd.DataFrame, patterns: pd.DataFrame, terms, shift, day=None,
+                    fits=None) -> pd.Series:
+    """1.x's choose_tour_leg_pattern: a pattern per leg (``fits``: of those that fit, by leg and pattern)."""
     terms_fn, coefs, _ = terms
     # each trip's stop time options: 0 .. its leg duration (1.x's generate_alternatives)
     durations = np.where(segment.outbound, segment.outbound_duration, segment.inbound_duration).astype(int)
@@ -229,6 +304,10 @@ def choose_patterns(ctx, segment: pd.DataFrame, patterns: pd.DataFrame, terms, s
     first_offsets = np.insert(last_offsets[:-1], 0, 0)
     padded = np.insert(choosers.utility.values, np.repeat(last_offsets, width - counts), PAD_UTILITY)
     padded = padded.reshape(-1, width)
+    if fits is not None:
+        rows = np.repeat(np.arange(len(counts)), counts)
+        only_what_fits(day, STEP, padded, rows, np.arange(len(rows)) - first_offsets[rows],
+                       fits.reindex([choosers.index, choosers.pattern_id]).to_numpy(dtype=bool))
     legs = choosers.index.unique()
     probs, bad = ctx.engine.probabilities(padded, shift=shift)
     if bad.any():  # 1.x: skipped with their households, or the step stops

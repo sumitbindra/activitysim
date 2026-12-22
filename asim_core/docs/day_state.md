@@ -92,12 +92,19 @@ person's day has time for:
 |---|---|---|
 | stop frequency (with `MINUTES_PER_STOP`, below) | numbers of stops the tour's hours have time for | the tour's mode |
 | tour scheduling (all four) | start and end hours whose round trip fits between the person's other tours (joint tours: every participant's; subtours: inside the work tour) | the fastest of `FASTEST_MODES` (the mode isn't chosen yet) |
+| tour mode choice (all tours, and those that choose again for want of a car) | modes that do the round trip in the tour's hours, between the person's other tours (joint tours: every participant's; subtours: inside the work tour) | the mode offered; the person's other tours by the fastest |
 | trip destination | stops whose detour fits in the tour's hours, with the stops already chosen | the tour's mode |
 | trip scheduling | departure hours the trip can leave in after the trips before it, leaving time for those after it | the tour's mode |
+| trip scheduling choice (ARC) | splits of the tour's time that leave time for the trips of each leg, and keep the person at work during an at-work subtour | the tour's mode |
+| trip departure choice (ARC) | departures at which each trip of the leg leaves after the one before it arrives | the tour's mode |
 | trip mode choice (after trip scheduling) | modes that get the person to their next trip's departure hour in time, leaving when the trip before arrives; trips choose in the order of each person's day | the mode offered |
 
 If nothing fits, or nothing that fits has a usable probability, the step
 offers 1.x's options and counts the case in the log.
+
+Two steps don't do it in every model, and say so in the log: trip destination
+with two zone systems and presampling (PSRC's example), and trip scheduling with
+`scheduling_mode: relative` (SANDAG's).
 
 Trip mode choice keeps 1.x's utilities and random draws; choosing in day order
 only changes which modes are offered, so a trip with every mode fitting gets
@@ -117,7 +124,10 @@ for the tours and trips that find no household car where they need one:
   needs a household car (drive alone, drive to transit) and finds none chooses
   its mode again, with tour mode choice's own model and the car modes taken away
   (or penalised, as set).
-  - Shared rides of the household leaving in the same hour can share a car.
+  - Shared rides of the household leaving in the same hour can share a car. With
+    `SHARED_CAR_DETOUR_MINUTES`, only if going by way of one's destination makes
+    the drive to the other's at most that much longer. Without it one car can be
+    driven to two places at once.
   - A shared ride no one on it is old enough to drive (`MINIMUM_DRIVING_AGE`, 16)
     is a passenger's, and holds no household car: a child's ride to school
     doesn't keep the car away all school day. A joint tour goes by everyone on
@@ -331,13 +341,13 @@ and its own trip scheduling (`trip_scheduling_choice` and
 - **Patterns otherwise barely move.** Start and duration shares change at most
   0.51 points (joint tours' durations), departure-period shares 0.06. Trip
   mode choice changes 0.11% of trips' modes to fit.
-- **Fewer late trips are fixed than in MTC or MWCOG,** because `FEASIBLE_ONLY`
-  covers 1.x's `trip_scheduling`, not ARC's two trip scheduling steps. The gain
-  here is from tour scheduling, trip destination and trip mode choice.
+- **Fewer late trips are fixed here than in MTC or MWCOG,** because these runs are
+  from before `FEASIBLE_ONLY` covered ARC's two trip scheduling steps ("Fewer
+  late trips to begin with", below).
 - **ARC's 485 trips out of order** are all between a work tour and its at-work
   subtour: the trip home leaving before the subtour's trips (306), or a subtour
   trip leaving before the trip to work (169). It is the first of the two
-  things below, in ARC's steps, and `FEASIBLE_ONLY` doesn't fix it there.
+  things below, in ARC's steps. `FEASIBLE_ONLY` has since taken them to 28.
 - **One thing it found in the trip step,** now fixed: a car driven back to the
   home zone by an at-work subtour, whose trip back to work walks, counted as
   home, so the drive home from work found no car (3 trips). The walk back now
@@ -614,8 +624,8 @@ What is still late, mostly:
   times come from the school escorting model;
 - a tour's first trip, late from the tour before. Tour times are chosen before
   the mode is known, by the fastest mode, and a slower one doesn't get back;
-- trips between two stops whose own hour is too early (1,628 of ARC's 3,510: ARC's
-  trip scheduling is its own, and `FEASIBLE_ONLY` doesn't cover it).
+- trips between two stops whose own hour is too early (1,628 of ARC's 3,510:
+  `FEASIBLE_ONLY` didn't cover its trip scheduling steps then).
 
 Car shares move by less than 0.2 points: the option takes stops away, not modes.
 
@@ -718,6 +728,49 @@ Late trips, the example files without it and as they are:
   than before (ARC 124 against 132, MTC 201 against 210, SANDAG 7 and 7). The run's
   own check, which gives cars to tours in the order they leave, finds six households
   short of a car that weren't (two in ARC, four in MTC).
+
+## Fewer late trips to begin with
+
+`LATE_TRIPS_LEAVE_LATER` moves the trips that can't leave in time. Most of ARC's
+came from three places that didn't check:
+
+- **How a tour's time is split** (`trip_scheduling_choice`, `trip_departure_choice`):
+  a stop 20 minutes away could be left in the half hour it was driven to, and a
+  person could go home before their lunch trip was over. `FEASIBLE_ONLY` now
+  covers both steps.
+- **Tour mode choice** could give a tour a mode that can't do it in its hours: a
+  walk of 50 minutes each way for a one-hour tour, or a school bus that gets a
+  child home after their swimming starts. `FEASIBLE_ONLY` now covers it too, for
+  every region.
+- **A formula in ARC's example** (`trip_departure_choice.csv`, the first row): a
+  stop can't last longer than its leg, but the row compares it with
+  `outbound_duration` on the way home as well. On a tour with no stops on the way
+  out, every stop on the way home but the last is left in the half hour it is
+  reached. 1.x does the same with the file. It isn't changed here: the last
+  column shows the run with `inbound_duration` for the inbound trips.
+
+ARC, the example file:
+
+| | before | splits that fit | and modes that fit | and the formula |
+|---|---|---|---|---|
+| late trips, without `LATE_TRIPS_LEAVE_LATER` | 3,510 | 2,325 | 2,013 | 804 |
+| trips that leave before the trip before them | 403 | 28 | 28 | 28 |
+| trips `LATE_TRIPS_LEAVE_LATER` moves | 3,199 | | 1,787 | 761 |
+
+- **MWCOG,** with modes that fit: 833 late trips become 488.
+- **Modes move a little.** ARC: school bus -0.19 points of tours and walking
+  -0.13, shared rides +0.29. MWCOG: walking -0.54, driving alone +0.22. The bus
+  loses 148 children, about 110 of whom have something else starting within half an hour
+  of school. A region would check its mode shares before using this.
+- **Departures otherwise barely move:** no half hour's share by more than 0.02
+  points in ARC (0.09 with the formula).
+- **What is left** mostly begins in the person's tour before: its stops take
+  longer than planned, and the next tour starts late.
+
+**One car in two places.** In ARC, 502 shared-ride tours took a car another tour
+was leaving in, but only one in five of the pairs went to the same place. With
+`SHARED_CAR_DETOUR_MINUTES: 5` 151 do; the others mostly take the household's
+other car. Mode shares move by 0.05 points at most.
 
 ## What a full redesign would add
 

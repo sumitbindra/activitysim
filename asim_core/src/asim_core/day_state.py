@@ -205,18 +205,19 @@ def free_time(n_rows, rows, start, end, out, inn, dwell, floor=None, ceiling=Non
     ``end`` (hours), ``out``, ``inn`` (minutes there and back): the tours. ``floor``, ``ceiling``: each
     row's own bounds (a work tour's subtours: arriving at work, the last minute to leave it).
     ``leaves``: also, for each tour (in the tours' order), the earliest minute it can leave home
-    (``leave``), the earliest it can be back (``back``) and the latest it can leave (``latest``).
+    (``leave``), the earliest it can be back (``back``), the latest it can leave (``latest``) and the
+    latest its person can be back for the tours after it (``by``).
     """
     free_from = np.full((n_rows, HOURS), -BIG) if floor is None else np.repeat(floor[:, None], HOURS, axis=1)
     leave_by = np.full((n_rows, HOURS), BIG) if ceiling is None else np.repeat(ceiling[:, None], HOURS, axis=1)
     if not len(rows):
-        empty = {"leave": np.empty(0), "back": np.empty(0), "latest": np.empty(0)}
+        empty = {k: np.empty(0) for k in ("leave", "back", "latest", "by")}
         return (free_from, leave_by, empty) if leaves else (free_from, leave_by)
     order = np.lexsort((end, start, rows))
     r, s, e, o, i = rows[order], start[order] * float(PERIOD), end[order] * float(PERIOD), out[order], inn[order]
     first = np.r_[True, r[1:] != r[:-1]]
     pos = np.arange(len(r)) - np.maximum.accumulate(np.where(first, np.arange(len(r)), 0))
-    arrive, latest, gone_at = np.empty(len(r)), np.empty(len(r)), np.empty(len(r))
+    arrive, latest, gone_at, by = (np.empty(len(r)) for _ in range(4))
     back = free_from[:, 0].copy()
     for k in range(int(pos.max()) + 1):  # forward: the earliest each tour can be done
         m = pos == k
@@ -226,7 +227,8 @@ def free_time(n_rows, rows, start, end, out, inn, dwell, floor=None, ceiling=Non
     gone = leave_by[:, 0].copy()
     for k in range(int(pos.max()), -1, -1):  # backward: the latest each tour can leave
         m = pos == k
-        last_return = np.minimum(e[m] + PERIOD - 1, gone[r[m]] - dwell - i[m])
+        by[m] = gone[r[m]] - dwell
+        last_return = np.minimum(e[m] + PERIOD - 1, by[m] - i[m])
         latest[m] = np.minimum(s[m] + PERIOD - 1, last_return - dwell - o[m])
         gone[r[m]] = latest[m]
     np.maximum.at(free_from, (r, end[order]), arrive)
@@ -234,8 +236,8 @@ def free_time(n_rows, rows, start, end, out, inn, dwell, floor=None, ceiling=Non
     np.minimum.at(leave_by, (r, start[order]), latest)
     leave_by = np.minimum.accumulate(leave_by[:, ::-1], axis=1)[:, ::-1]
     if leaves:
-        each = {k: np.empty(len(r)) for k in ("leave", "back", "latest")}
-        each["leave"][order], each["back"][order], each["latest"][order] = gone_at, arrive, latest
+        each = {k: np.empty(len(r)) for k in ("leave", "back", "latest", "by")}
+        each["leave"][order], each["back"][order], each["latest"][order], each["by"][order] = gone_at, arrive, latest, by
         return free_from, leave_by, each
     return free_from, leave_by
 
@@ -356,6 +358,70 @@ class TourFit:
 
     def note(self, **counts):
         self.day.note(self.ctx.step, **counts)
+
+
+class TourModeFit:
+    """
+    Tour mode choice with FEASIBLE_ONLY: a tour is offered the modes that do its round trip in its hours,
+    leaving when the person is back from their tours before it and back in time for those after it (those
+    by the fastest mode, as tour scheduling planned them; a joint tour: every participant). At-work
+    subtours: from the work tour's arrival at work, by its mode, to its last minute there. Modes without
+    a ``TRAVEL_TIME`` are never taken away.
+    """
+
+    COLUMNS = ["person_id", "tour_category", "origin", "destination", "start", "end", "parent_tour_id"]
+
+    def __init__(self, ctx, day: DayState, atwork: bool):
+        self.ctx, self.day = ctx, day
+        have = set(ctx.declared("tours"))
+        tours = ctx.table_frame("tours", [c for c in [*self.COLUMNS, "tour_mode"] if c in have])
+        tt = day.travel
+        sub = (tours.tour_category.astype(str) == "atwork").to_numpy()
+        self.start, self.end = (tours[c].fillna(0).to_numpy().astype(int) for c in ("start", "end"))
+        self._o = ctx.skim_positions(tours.origin.fillna(-1).to_numpy().astype(np.int64))
+        self._d = ctx.skim_positions(tours.destination.fillna(-1).to_numpy().astype(np.int64))
+        idx = np.flatnonzero(sub if atwork else ~sub)
+        s, e = self.start[idx], self.end[idx]
+        out = tt.fastest(ctx, self._o[idx], self._d[idx], tt.hour_label[s], np.ones(len(idx), dtype=bool))
+        inn = tt.fastest(ctx, self._d[idx], self._o[idx], tt.hour_label[e], np.zeros(len(idx), dtype=bool))
+        k = np.arange(len(idx))
+        floor = ceiling = None
+        if atwork:
+            who = tours.parent_tour_id.to_numpy()[idx].astype(np.int64)
+            people = pd.Index(pd.unique(who))
+            work = tours.index.get_indexer(people)
+            mode = (tours.tour_mode.astype(object).to_numpy()[work] if "tour_mode" in tours
+                    else np.full(len(work), None, dtype=object))
+            floor = self.start[work] * float(PERIOD) + tt.minutes(
+                ctx, mode, self._o[work], self._d[work], tt.hour_label[self.start[work]], np.ones(len(work), dtype=bool))
+            ceiling = (self.end[work] + 1) * float(PERIOD) - 1
+        else:
+            who = tours.person_id.to_numpy()[idx]
+            if ctx.has("joint_tour_participants"):  # a joint tour in every participant's day
+                joint = (tours.tour_category.astype(str) == "joint").to_numpy()[idx]
+                members = pd.DataFrame({c: ctx.column("joint_tour_participants", c) for c in ("tour_id", "person_id")})
+                m = members.merge(pd.DataFrame({"tour_id": tours.index[idx[joint]], "k": k[joint]}), on="tour_id")
+                k = np.r_[k[~joint], m.k.to_numpy()]
+                who = np.r_[who[~joint], m.person_id.to_numpy()]
+            people = pd.Index(pd.unique(who))
+        _, _, each = free_time(len(people), people.get_indexer(who), s[k], e[k], out[k], inn[k], day.dwell, floor,
+                               ceiling, leaves=True)
+        self.leave, self.by = np.full(len(tours), -BIG), np.full(len(tours), BIG)
+        np.maximum.at(self.leave, idx[k], each["leave"])
+        np.minimum.at(self.by, idx[k], each["by"])
+
+    def fits(self, rows, alternatives) -> np.ndarray:
+        """Whether each mode does the tours at ``rows`` (of the tours table) in time."""
+        tt = self.day.travel
+        out = np.ones((len(rows), len(alternatives)), dtype=bool)
+        o, d, s, e = self._o[rows], self._d[rows], self.start[rows], self.end[rows]
+        for j, mode in enumerate(alternatives):
+            if mode in tt.spec:
+                there = tt.by_mode(self.ctx, mode, o, d, tt.hour_label[s], np.ones(len(rows), dtype=bool))
+                back = tt.by_mode(self.ctx, mode, d, o, tt.hour_label[e], np.zeros(len(rows), dtype=bool))
+                last = np.maximum(e * float(PERIOD), self.leave[rows] + there + self.day.dwell)
+                out[:, j] = (last <= (e + 1) * PERIOD - 1) & (last + back + self.day.dwell <= self.by[rows])
+        return out
 
 
 # --------------------------------------------------------------------------- trip legs
@@ -720,6 +786,33 @@ def passenger_tours(tours: pd.DataFrame, ages: pd.Series, settings: Vehicles, me
     return young & tours.tour_mode.astype(object).isin(settings.SHARED_RIDE_MODES).to_numpy()
 
 
+def shared_car_pairs(ctx, day: DayState, tours: pd.DataFrame) -> set | None:
+    """SHARED_CAR_DETOUR_MINUTES: the pairs of a household's shared-ride tours leaving in the same period (their
+    IDs, both ways round) that one car can take: going by way of one's destination makes the drive to the
+    other's at most that much longer. None without the setting: any two can."""
+    most = day.vehicles.SHARED_CAR_DETOUR_MINUTES
+    if most is None:
+        return None
+    shared = tours.tour_mode.astype(object).isin(day.vehicles.SHARED_RIDE_MODES).to_numpy()
+    t = tours[shared & (tours.tour_category.astype(str) != "atwork").to_numpy() & tours.start.notna().to_numpy()]
+    t = pd.DataFrame({"hh": t.household_id.to_numpy(), "start": t.start.to_numpy().astype(int), "id": t.index.to_numpy(),
+                      "mode": t.tour_mode.astype(object).to_numpy(), "home": t.origin.to_numpy(),
+                      "to": t.destination.to_numpy()})
+    p = t.merge(t, on=["hh", "start"], suffixes=("", "_2"))
+    p = p[p.id != p.id_2]
+    if not len(p):
+        return set()
+    label = day.travel.hour_label[p.start.to_numpy()]
+
+    def drive(a, b):
+        return day.travel.minutes(ctx, p["mode"].to_numpy(), ctx.skim_positions(a.to_numpy().astype(np.int64)),
+                                  ctx.skim_positions(b.to_numpy().astype(np.int64)), label, np.ones(len(p), dtype=bool))
+
+    by_way = (drive(p.home, p.to) + drive(p.to, p.to_2) - drive(p.home, p.to_2) <= most) | (p.to == p.to_2).to_numpy()
+    one_way = set(zip(p.id[by_way], p.id_2[by_way]))
+    return one_way | {(b, a) for a, b in one_way}
+
+
 def car_checks(ctx, day: DayState, tours: pd.DataFrame, vehicles: pd.DataFrame, members=None,
                trips: pd.DataFrame | None = None, escorted: dict | None = None,
                households: pd.DataFrame | None = None, ages: pd.Series | None = None) -> dict:
@@ -752,7 +845,8 @@ def car_checks(ctx, day: DayState, tours: pd.DataFrame, vehicles: pd.DataFrame, 
     minutes = tour_times(ctx, day, tours, members) if v.TIMES == "minutes" else None
     laid = track_vehicles(tours, vehicles, shared_ride_modes=v.SHARED_RIDE_MODES, non_household=non_hh,
                           carpool_together=v.SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR,
-                          escorted=escorted, minutes=minutes, passengers=riders)
+                          escorted=escorted, minutes=minutes, passengers=riders,
+                          pairs=shared_car_pairs(ctx, day, tours))
     short = laid.vehicle_tracking.to_numpy() == NO_CAR
     counts["households_short_of_cars"] = int(tours.household_id[short].nunique())
     if trips is not None and "trip_mode" in trips:

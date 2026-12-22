@@ -20,6 +20,10 @@ As 1.x:
 3. ``tours`` gains ``main_leg_duration``, ``outbound_duration``,
    ``inbound_duration``, ``has_outbound_stops``, ``has_inbound_stops`` and
    the preprocessor's columns; ``duration`` becomes 8-bit, as 1.x leaves it.
+
+With ``day_state.yaml``'s ``FEASIBLE_ONLY``, a tour is offered only the splits
+its trips' travel fits in, and that leave it at work while it has at-work
+subtours (``split_fits``); 1.x's splits where none does.
 """
 
 from __future__ import annotations
@@ -30,8 +34,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .. import day_state as day_state_module
 from ..component import SKIMS, Component, MissingInputError, StepContext
-from ..logit import FormulaValues
+from ..day_state import leg_minutes, load as load_day_state
+from ..logit import EXP_UTIL_MIN, FormulaValues
 from ..spec.legacy import load_global_constants, load_interaction_model, load_top_settings, read_settings
 from ..spec.translate import INDEX
 from ..store import Table
@@ -73,6 +79,8 @@ def trip_scheduling_choice(configs_dirs: Sequence[str | Path],
     pre_spec, pre_tables = annotate.load_preprocessor(configs_dirs, settings.get("preprocessor"), constants, top,
                                                       STEP, "preprocessor", skim_accessors=list(SKIM_ROLES))
     shift = not top.get("skip_failed_choices", True)  # as 1.x's utils_to_probs
+    day = load_day_state(configs_dirs)
+    day = day if day is not None and day.feasible_only else None  # day_state.yaml: only the splits that fit
     resolved: dict = {}
 
     def resolve_needs(available):
@@ -101,6 +109,9 @@ def trip_scheduling_choice(configs_dirs: Sequence[str | Path],
         if unknown:
             raise MissingInputError(f"{STEP}: the spec reads {sorted(unknown)}, which the tours lack")
         skims |= {name for _, name, _ in definition.skim_uses()}
+        if day is not None:
+            skims |= set(day.travel.skim_names())
+            needs["trips"] |= {"trip_mode"} & set(available["trips"])
         if skims:
             needs[SKIMS] = skims
         resolved.update(bound=bound)
@@ -134,7 +145,9 @@ def trip_scheduling_choice(configs_dirs: Sequence[str | Path],
                 tours[target] = annotate._update(tours[target].to_numpy() if target in tours else None,
                                                  np.asarray(v[target]))
 
-        tours = schedule_legs(ctx, tours, terms, shift)
+        tours = schedule_legs(ctx, tours, terms, shift, day, trips)
+        if day is not None:
+            day.log(STEP)
         table = Table.from_pandas("tours", tours.drop(columns=TEMP_COLS))
         ctx.create_table(table)
         return {"tours": table}
@@ -145,8 +158,56 @@ def trip_scheduling_choice(configs_dirs: Sequence[str | Path],
                      info={"definition": definition, "generated_source": terms[2], "trace_table": "tours"})
 
 
-def schedule_legs(ctx, tours: pd.DataFrame, terms, shift) -> pd.DataFrame:
-    """1.x's run_trip_scheduling_choice."""
+def leg_travel(ctx, day, tours: pd.DataFrame, trips: pd.DataFrame) -> pd.DataFrame:
+    """For ``split_fits``: each tour's minutes of travel (and dwell) from its start to its last outbound trip,
+    by that trip, and from its first inbound trip to its last one; and the hours its at-work subtours need it
+    at work, in minutes from the tour's start: there by, and until."""
+    P = day_state_module.PERIOD
+    minutes = leg_minutes(ctx, day, trips, tours) + day.dwell
+    out = trips.outbound.to_numpy(dtype=bool)
+    num = trips.trip_num.to_numpy()
+    last = num == trips.groupby(["tour_id", "outbound"])["trip_num"].transform("max").to_numpy()
+    tour = pd.Index(tours.index).get_indexer(trips.tour_id.to_numpy())
+
+    def total(rows):
+        return np.bincount(tour[rows], weights=minutes[rows], minlength=len(tours))
+
+    travel = pd.DataFrame({"out_before": total(out & ~last), "out_last": total(out & last),
+                           "in_before": total(~out & ~last), "there_by": np.inf, "until": -np.inf,
+                           "from": 0, "to": 0}, index=tours.index)
+    travel["to"] = tours.duration.astype(np.int64)
+    if "parent_tour_id" in tours:
+        sub = tours[tours.parent_tour_id.notna().to_numpy() & (tours.tour_category.astype(str) == "atwork").to_numpy()]
+        if len(sub):
+            back = pd.Series(minutes[~out & last], index=trips.tour_id.to_numpy()[~out & last]).reindex(sub.index)
+            work = sub.parent_tour_id.to_numpy().astype(np.int64)
+            starts = tours.start.astype(np.int64)
+            first = (sub.start.astype(np.int64).groupby(work).min() - starts).reindex(tours.index)
+            until = sub.end.astype(np.int64)
+            travel["there_by"] = ((first + 1) * P - 1).fillna(np.inf)
+            travel["until"] = ((until * P + back.fillna(0)).groupby(work).max() - starts * P
+                               ).reindex(tours.index).fillna(-np.inf)
+            travel["from"] = (until.groupby(work).max() - starts).reindex(tours.index).fillna(0).astype(np.int64)
+            travel["to"] = first.fillna(travel["to"]).astype(np.int64)
+    return travel
+
+
+def split_fits(schedules: pd.DataFrame, duration: np.ndarray, travel: pd.DataFrame) -> np.ndarray:
+    """Whether each split of a tour's time leaves time for its trips: the last outbound trip can leave in its
+    period after the stops before it, the first inbound one once the destination is reached (and the at-work
+    subtours are back), and the last inbound one after the stops before it. ``travel``: a row per split."""
+    P = day_state_module.PERIOD
+    out, back = schedules[OB].to_numpy() * 1.0, duration - schedules[IB].to_numpy() * 1.0  # periods, from the start
+    before, last_out, last_in = (travel[c].to_numpy() for c in ("out_before", "out_last", "in_before"))
+    there = np.maximum(out * P, before) + last_out
+    leave = np.maximum(np.maximum(back * P, there), travel["until"].to_numpy())
+    return ((before <= (out + 1) * P - 1) & (leave <= (back + 1) * P - 1) & (there <= travel["there_by"].to_numpy())
+            & (leave + last_in <= (duration + 1) * P - 1)
+            & (out <= travel["to"].to_numpy()) & (back >= travel["from"].to_numpy()))
+
+
+def schedule_legs(ctx, tours: pd.DataFrame, terms, shift, day=None, trips=None) -> pd.DataFrame:
+    """1.x's run_trip_scheduling_choice (``day``, the day state: only the splits that fit)."""
     tours["duration"] = tours["duration"].astype(np.int8)
     tours[HAS_OB] = tours[NUM_OB] >= 1
     tours[HAS_IB] = tours[NUM_IB] >= 1
@@ -170,6 +231,10 @@ def schedule_legs(ctx, tours: pd.DataFrame, terms, shift) -> pd.DataFrame:
         offsets = np.concatenate([[0], np.cumsum(counts)[:-1]])
         padded = np.full((len(indirect), int(counts.max())), PAD_UTILITY)
         padded[rows, np.arange(n) - offsets[rows]] = utils
+        if day is not None:
+            travel = leg_travel(ctx, day, tours, trips).loc[indirect.index].iloc[rows]
+            fits = split_fits(schedules, indirect.duration.to_numpy(dtype=np.float64)[rows], travel)
+            only_what_fits(day, ctx.step, padded, rows, np.arange(n) - offsets[rows], fits)
         probs, bad = ctx.engine.probabilities(padded, shift=shift)
         if bad.any():  # 1.x: skipped with their households, or the step stops
             ctx.failed_choices(f"{STEP}: tours with no usable probabilities, e.g. {indirect.index[bad][:5].tolist()}",
@@ -180,6 +245,16 @@ def schedule_legs(ctx, tours: pd.DataFrame, terms, shift) -> pd.DataFrame:
         tours.update(chosen[[MAIN, OB, IB]])
     tours[[MAIN, OB, IB]] = tours[[MAIN, OB, IB]].astype(np.int8)
     return tours
+
+
+def only_what_fits(day, step, padded, rows, cols, fits):
+    """Rule out the options that don't fit (in ``padded``, utilities by chooser and option), where a chooser has
+    one that does. Option k is ``padded[rows[k], cols[k]]``."""
+    usable = np.exp(padded[rows, cols]) > EXP_UTIL_MIN
+    some = np.bincount(rows[fits & usable], minlength=len(padded)) > 0
+    out = ~fits & some[rows]
+    padded[rows[out], cols[out]] = PAD_UTILITY
+    day.note(step, choosers=len(padded), options=len(rows), ruled_out=out.sum(), nothing_fits=(~some).sum())
 
 
 def get_time_windows(residual, level):

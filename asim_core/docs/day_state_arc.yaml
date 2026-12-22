@@ -14,6 +14,7 @@ VEHICLES:
   TIMES: minutes
   SHARED_RIDE_MODES: [SHARED2FREE, SHARED2PAY, SHARED3FREE, SHARED3PAY]
   SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: True
+  SHARED_CAR_DETOUR_MINUTES: 5  # ... only to places on the way: one car can't go to two places at once
   MINIMUM_DRIVING_AGE: 16  # younger people's own shared rides hold no household car
   NON_HOUSEHOLD_VEHICLE: non_hh_veh
   MODES_NEEDING_A_HOUSEHOLD_CAR: [DRIVEALONEFREE, DRIVEALONEPAY, PNR_ALLTRN, PNR_PRMTRN]

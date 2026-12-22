@@ -62,6 +62,7 @@ class Vehicles(_Strict):
         min_length=1, description="the trip modes in which the person drives the household car: drive alone")
     TRIP_MODES_DRIVING_TO_TRANSIT: list[str] = Field(description="the drive-to-transit trip modes ([]: none)")
     SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: bool = True
+    SHARED_CAR_DETOUR_MINUTES: Minutes | None = None  # the most a shared car goes out of its way (None: any distance)
     MINIMUM_DRIVING_AGE: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 16  # years; 0: the rule is off
     CHOOSE_MODE_AGAIN: bool = True
     CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR: Treatment = "unavailable"
@@ -69,6 +70,14 @@ class Vehicles(_Strict):
     SCHOOL_DROP_OFFS_BY_CAR: dict[Annotated[int, Field(ge=2)], str] | None = Field(None, min_length=1)
     TRIP_CAR_NOT_THERE: Treatment = "unavailable"
     TRIP_CAR_LEFT_BEHIND: Treatment = "unavailable"
+
+    @model_validator(mode="after")
+    def _shared_car(self):
+        if self.SHARED_CAR_DETOUR_MINUTES is not None and not (
+                self.SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR and self.TIMES == "minutes"):
+            raise ValueError("SHARED_CAR_DETOUR_MINUTES needs SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: True and "
+                             "TIMES: minutes")
+        return self
 
     @model_validator(mode="after")
     def _school_drop_offs(self):

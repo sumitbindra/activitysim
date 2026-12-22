@@ -61,6 +61,7 @@ Two seams, both with the same results as 1.x:
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -75,6 +76,8 @@ from ..spec.legacy import find_config_file, load_global_constants, load_top_sett
 from ..spec.translate import INDEX
 from . import annotate
 from .runtime import TableLookup, plain
+
+logger = logging.getLogger("asim_core.trip_scheduling")
 
 STEP = "trip_scheduling"
 CHANNEL = "trips"
@@ -126,6 +129,9 @@ def trip_scheduling(configs_dirs: Sequence[str | Path], settings_file: str = "tr
     info: dict = {}
     day = load_day_state(configs_dirs)  # day_state.yaml: only the hours each trip has time to leave in
     fit_day = day is not None and day.feasible_only and not relative
+    if day is not None and day.feasible_only and relative:
+        logger.warning("%s: FEASIBLE_ONLY does nothing in this step with scheduling_mode: relative: it offers 1.x's "
+                       "options", STEP)
 
     resolved: dict = {}
 

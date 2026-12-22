@@ -55,6 +55,7 @@ stop -> destination), the choice's.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -81,6 +82,8 @@ from .location_choice import wants_presampling
 from .tour_destination import DEST_TAZ, LOGSUM_ROWS, PAD_UTILITY, _dedupe, _size_terms, _size_weights, maz_for_taz
 from .tour_mode_choice import SkimLookup
 from .trip_mode_choice import TOURS_VIEW, merged_tour_columns, tours_merged_columns, trip_mode_choice_model
+
+logger = logging.getLogger("asim_core.trip_destination")
 
 STEP = "trip_destination"
 CHANNEL = "trips"
@@ -177,6 +180,9 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
     cleanup = bool(settings["CLEANUP"])
     day = load_day_state(configs_dirs)  # day_state.yaml: only stops whose detour fits the tour's hours
     fit_day = day is not None and day.feasible_only and not presample
+    if day is not None and day.feasible_only and presample:
+        logger.warning("%s: FEASIBLE_ONLY does nothing in this step with two zones and presampling "
+                       "(want_dest_choice_presampling): it offers 1.x's options", STEP)
     orig_col, alt_col = settings["TRIP_ORIGIN"], settings["ALT_DEST_COL_NAME"]
     primary_orig, primary_dest = settings["PRIMARY_ORIGIN"], settings["PRIMARY_DEST"]
     sample_size = int(settings["SAMPLE_SIZE"])
