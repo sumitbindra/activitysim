@@ -31,7 +31,7 @@ import keyword
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from .translate import ASTYPE_NAMES, ASTYPE_STRINGS, NP_FUNCTIONS, FormulaError
+from .translate import ASTYPE_NAMES, ASTYPE_STRINGS, NP_FUNCTIONS, FormulaError, parse_pandas_query
 
 NP_RENAMES = {"minimum": "min", "maximum": "max", "abs": "abs"}
 ZONE_CONSTANTS = {"orig_col_name": "o", "dest_col_name": "d"}
@@ -420,7 +420,8 @@ def convert_formula(formula: str, legacy: LegacyScope, names: NewNames) -> Conve
     if text.startswith("@"):
         text = text[1:]
     try:
-        tree = ast.parse(text.strip(), mode="eval")
+        # a formula without '@' is a pandas query, whose & and | bind as and and or
+        tree = ast.parse(text.strip(), mode="eval").body if python_mode else parse_pandas_query(text)
     except SyntaxError as err:
         raise FormulaError(f"formula {formula!r} is not valid syntax: {err.msg}") from None
     c = _Converter(formula, legacy, names, python_mode)

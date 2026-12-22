@@ -101,6 +101,8 @@ ROLES = {"age": "person", "income": "household", "ptype": "person", "tour_type":
     ("@df.income.clip(0, 30)", {}, "clip(household.income, 0, 30)"),
     ("(ptype == 1) & (age > 18)", {}, "ptype == 1 and age > 18".replace("ptype", "person.ptype")
      .replace("age", "person.age")),
+    ("ptype == 1 & age > 18 | income < 5", {}, "ptype == 1 and age > 18 or household.income < 5".replace(
+        "ptype", "person.ptype").replace("age", "person.age")),  # pandas' & and | bind as and and or
     ("@~df.ptype.isin([1, 2])", {}, "not person.ptype in [1, 2]"),
     ("@np.where(df.age.between(5, 10), 1, 0)", {}, "where(between(person.age, 5, 10), 1, 0)"),
     ("@df.age.between(5, 10, inclusive='left')", {}, "5 <= person.age < 10"),
