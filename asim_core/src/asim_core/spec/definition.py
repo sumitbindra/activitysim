@@ -13,6 +13,7 @@ Loading runs the checks below, so mistakes surface when the model loads:
 from __future__ import annotations
 
 import ast
+import functools
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Union
@@ -964,6 +965,7 @@ _CELL_NODES = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant, ast.Name, a
                ast.Add, ast.Sub, ast.Mult, ast.Div, ast.USub, ast.UAdd)
 
 
+@functools.lru_cache(maxsize=None)  # specs repeat the same names many times over
 def _parse_cell(cell: str) -> ast.Expression:
     try:
         tree = ast.parse(str(cell).strip(), mode="eval")
@@ -979,10 +981,13 @@ def _names_in_cell(cell: str) -> set[str]:
     return {n.id for n in ast.walk(_parse_cell(cell)) if isinstance(n, ast.Name)}
 
 
+@functools.lru_cache(maxsize=None)
+def _cell_code(cell: str):
+    return compile(_parse_cell(cell), "<coefficient>", "eval")
+
+
 def _eval_cell(cell: str, values: dict[str, float]) -> float:
-    tree = _parse_cell(cell)
-    code = compile(tree, "<coefficient>", "eval")
-    return float(eval(code, {"__builtins__": {}}, values))
+    return float(eval(_cell_code(cell), {"__builtins__": {}}, values))
 
 
 def _identifier(name: str) -> str:

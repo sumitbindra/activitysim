@@ -42,6 +42,8 @@ SEAMS = {
                  "utilities(terms, coefficients, n) -> (n x alternatives) array",
     "interaction_utilities": "one utility per chooser-alternative row (e.g. a tour's departure "
                              "options): interaction_utilities(terms, coefficients, n) -> (n,) array",
+    "option_utilities": "tour scheduling's utility for each departure-return option that fits a tour: "
+                        "option_utilities(terms, tour, option, rows, fits, tour_ix, option_ix, tt, engine) -> (n,) array",
     "probabilities": "utilities -> probabilities: "
                      "probabilities(utils, shift) -> (probs, unusable_rows)",
     "nested_probabilities": "utilities and a nest tree -> probabilities (nested logit): "
@@ -111,7 +113,7 @@ def register(seam: str, name: str, agreement: str = "exact", description: str = 
 
 def _load_builtin() -> None:
     # importing these modules registers the built-in implementations
-    from . import alternatives, logit, logsums, lookups, random, skim_access, skim_reuse  # noqa: F401
+    from . import alternatives, logit, logsums, lookups, option_terms, random, skim_access, skim_reuse  # noqa: F401
     from .components import trip_scheduling  # noqa: F401  (its trip_attempts and trip_retries seams)
     # optional (registers its alternatives only if JAX is installed)
     from . import jax_backend  # noqa: F401

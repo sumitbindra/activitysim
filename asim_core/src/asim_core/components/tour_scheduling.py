@@ -31,10 +31,16 @@ doesn't change any result.
 **Logsums: computed once per distinct input.** Many options of a tour share
 the same logsum: it depends on the option only through the columns the
 mode choice model reads. Which rows get their own logsum is a swappable
-piece (``logsum_keys``): the reference does what 1.x does (one per
-departure period, return period and, without a segments file, duration);
-``distinct_inputs`` uses only the option columns the mode choice formulas
-actually read, which the formula translator knows exactly.
+piece (``logsum_keys``): the reference, ``distinct_inputs``, uses only the
+option columns the mode choice formulas actually read, which the formula
+translator knows exactly; ``asim1`` does what 1.x does (one per departure
+period, return period and, without a segments file, duration). Both give the
+same logsums.
+
+**Formulas: computed once per distinct input** (option_terms.py). Most of a
+spec's formulas read a few of the tour's columns and a few of the option's, so
+each is worked out once per distinct pair of values and added to the rows that
+share them.
 
 Not supported yet (the loader says so):
 annotation after the model, a LOGSUM_PREPROCESSOR other than
@@ -55,7 +61,6 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from ..component import SKIMS, Component, MissingInputError, Needs, StepContext
-from ..logit import FormulaValues
 from ..spec.definition import AssignmentSpec, InteractionModelDefinition, InteractionTerm, LanguageScope
 from ..spec.language import compile_formula
 from ..spec.model_file import (
@@ -78,6 +83,7 @@ from ..spec.legacy import (
     read_settings,
 )
 from ..day_state import TourFit, load as load_day_state
+from ..option_terms import OptionTerms, every_row_utilities, own_row_only
 from ..timetable import FORMULA_FUNCTIONS, I_MIDDLE, TimeTable, read_tdd_alternatives
 from .annotate import assign_rows, load_preprocessor
 from .runtime import TableLookup, WrappedSkims, ZoneSkims, plain
@@ -377,7 +383,7 @@ def tour_scheduling_component(
                 round_idx = np.flatnonzero(in_round)
                 tt = joint_round_timetable(person_tt, tour_ids[round_idx], participants, alts)
                 person_rows[round_idx] = tt.rows(tour_ids[round_idx])
-            for seg, (terms_fn, coefs, _) in compiled.items():
+            for seg, terms in compiled.items():
                 sel = np.flatnonzero(in_round if seg is None else in_round & (seg_values == seg))
                 if len(sel) and seg in resolved["bound_alts"]:
                     own = resolved["bound_alts"][seg]
@@ -402,7 +408,7 @@ def tour_scheduling_component(
                     batch = sel[b:b + per_batch]
                     chosen[batch] = _schedule_batch(
                         ctx, batch, tour_ids, cols, person_rows, previous, tt, alts,
-                        terms_fn, coefs, shift, traced, logsum_plan, list(applied),
+                        terms, shift, traced, logsum_plan, list(applied),
                         kept.setdefault(int(tour_num), []) if keep_utilities else None, width,
                         prev_rows=prev_rows, fit=fit,
                     )
@@ -442,7 +448,7 @@ def tour_scheduling_component(
     )
     info.update(
         segments=segments, preprocessor=pre_spec, alts_preprocessors=alts_specs, logsum_model=model,
-        generated_source="\n\n".join(src for _, _, src in compiled.values()),
+        generated_source="\n\n".join(terms.source for terms in compiled.values()),
         trace_table="tours", resolved=resolved, alts=alts,
     )
     component.info = info
@@ -568,7 +574,7 @@ def _load_model_file(path, configs_dirs, step, category) -> _Config:
             source_files=[Path(spec.terms).name, Path(spec.coefficients).name])
     if (f.segment is None) != (list(segments) == [None]):
         raise ValueError(f"{path}: with a segment formula, name the specs by segment; without, use 'all'")
-    compiled = {seg: d.utility_terms() for seg, d in segments.items()}
+    compiled = {seg: OptionTerms(d) for seg, d in segments.items()}
 
     alts = read_tdd_alternatives(locate(f.alternatives, configs_dirs))
     n_alts = len(alts["start"])
@@ -645,7 +651,7 @@ def _load_legacy(configs_dirs, settings_file, step, category) -> _Config:
         segments = {None: load_interaction_model(configs_dirs, settings["SPEC"], settings["COEFFICIENTS"],
                                                  constants, objects, name=step)}
         segment_column = None
-    compiled = {seg: d.utility_terms() for seg, d in segments.items()}
+    compiled = {seg: OptionTerms(d) for seg, d in segments.items()}
 
     alts = read_tdd_alternatives(find_config_file(configs_dirs, "tour_departure_and_duration_alternatives.csv"))
     n_alts = len(alts["start"])
@@ -754,8 +760,8 @@ def _segment_times(tdd_segments: pd.DataFrame, purpose) -> dict[str, tuple]:
             "end": dict(zip(df.time_period.astype(str), df.end))}
 
 
-def _schedule_batch(ctx, batch, tour_ids, cols, person_rows, previous, tt, alts, terms_fn, coefs,
-                    shift, traced, logsum_plan, bound_alts, keep, width=None, prev_rows=None, fit=None):
+def _schedule_batch(ctx, batch, tour_ids, cols, person_rows, previous, tt, alts, terms, shift, traced,
+                    logsum_plan, bound_alts, keep, width=None, prev_rows=None, fit=None):
     """Choose an option for each tour in ``batch`` (positions among the tours being scheduled).
     ``bound_alts``: the options' derived values, applied in order. ``fit``: only the options that fit
     the person's day (day_state.TourFit)."""
@@ -767,32 +773,38 @@ def _schedule_batch(ctx, batch, tour_ids, cols, person_rows, previous, tt, alts,
                          f"{tour_ids[batch][counts == 0][:5].tolist()}")
     tour_ix, alt_ix = np.nonzero(fits)                 # per tour, options in order (as 1.x)
     n = len(tour_ix)
-    rows = batch[tour_ix]
 
-    # one row per (tour, option): option columns, then logsums
-    c = {"start": alts["start"][alt_ix], "end": alts["end"][alt_ix],
-         "duration": alts["duration"][alt_ix], "tdd": alt_ix.astype(np.int64)}
+    # the columns the formulas read: a value per option, per (tour, option) row or per tour; a name found
+    # in more than one is taken in that order
+    option = {"start": alts["start"], "end": alts["end"], "duration": alts["duration"],
+              "tdd": np.arange(len(alts["start"]), dtype=np.int64)}
+    each = {}
     if logsum_plan is None:
-        c["mode_choice_logsum"] = np.zeros(n, dtype=np.int64)  # 1.x: 0 without LOGSUM_SETTINGS
+        option["mode_choice_logsum"] = np.zeros(len(option["tdd"]), dtype=np.int64)  # 1.x: 0 without LOGSUM_SETTINGS
     else:
-        c.update(_option_logsums(ctx, batch, tour_ids, cols, tour_ix, alt_ix, alts, logsum_plan))
-    for bound in bound_alts or ():
+        more, each["mode_choice_logsum"] = _option_logsums(ctx, batch, tour_ids, cols, fits, tour_ix, alt_ix, alts,
+                                                           logsum_plan)
+        option.update(more)
+    for bound in bound_alts or ():  # the options' derived values: per option, unless they read the logsum
+        by_option = not (bound.columns_used() & each.keys()) and all(own_row_only(t.source) for t in bound.translated)
+        c = dict(option) if by_option else {k: v[alt_ix] for k, v in option.items()} | each
         with np.errstate(all="ignore"):
-            v = bound.function(dict(c), None, n, None, None, {})
+            v = bound.function(c, None, len(c["tdd"]), None, None, {})
         for name in bound.targets:
-            c[name] = np.asarray(v[name])
-    prev = previous[(person_rows if prev_rows is None else prev_rows)[batch]][tour_ix]
-    c["start_previous"] = alts["start"][prev]
-    c["end_previous"] = alts["end"][prev]
-    for name, values in cols.items():
-        if name not in c:
-            c[name] = values[rows]
+            each.pop(name, None)  # a later value takes the place of an earlier one
+            (option if by_option else each)[name] = np.asarray(v[name])
+    prev = previous[(person_rows if prev_rows is None else prev_rows)[batch]]
+    tour = {name: values[batch] for name, values in cols.items()}
+    tour.update(start_previous=alts["start"][prev], end_previous=alts["end"][prev])
 
+    # another way to add up rows' utilities (the interaction_utilities piece) needs every row's values
+    utilities = every_row_utilities if "interaction_utilities" in ctx.engine.changed else ctx.engine.option_utilities
     with np.errstate(all="ignore"):
-        utils = ctx.engine.interaction_utilities(FormulaValues(terms_fn, c, n, tt), coefs, n)
+        utils = utilities(terms, tour, option, each, fits, tour_ix, alt_ix, tt, ctx.engine)
+    logsums = each["mode_choice_logsum"] if "mode_choice_logsum" in each else np.zeros(n)
     if keep is not None:
-        keep.append((tour_ids[rows], alt_ix.copy(), utils.copy(),
-                     np.asarray(c["mode_choice_logsum"], dtype=np.float64).copy()))
+        keep.append((tour_ids[batch[tour_ix]], alt_ix.copy(), utils.copy(),
+                     np.asarray(logsums, dtype=np.float64).copy()))
 
     # one row per tour, options left-aligned, padded with -999 (as 1.x)
     offsets = np.concatenate([[0], np.cumsum(counts)[:-1]])
@@ -816,7 +828,7 @@ def _schedule_batch(ctx, batch, tour_ids, cols, person_rows, previous, tt, alts,
     positions = np.where(bad, 0, ctx.engine.choose(probs, rands))  # 1.x clips failed choices to the first
     chosen = alt_ix[offsets + positions]
     if traced:
-        _trace(ctx, batch, tour_ids, tour_ix, alt_ix, utils, c["mode_choice_logsum"], probs,
+        _trace(ctx, batch, tour_ids, tour_ix, alt_ix, utils, logsums, probs,
                offsets, rands, chosen, traced)
     return chosen
 
@@ -841,36 +853,41 @@ def _most_logsum_rows(model, alts, tt, person_rows, sel, per_batch, has_segments
     return most
 
 
-def _option_logsums(ctx, batch, tour_ids, cols, tour_ix, alt_ix, alts, logsum_plan):
+def _option_logsums(ctx, batch, tour_ids, cols, fits, tour_ix, alt_ix, alts, logsum_plan):
     """
     Mode choice logsums for each (tour, option) row, computed once per tour
     and distinct value of the keys the ``logsum_keys`` piece picks, then
     copied to every row that shares them. Returns the option columns 1.x adds
-    (out_period, in_period, duration) and mode_choice_logsum.
+    (out_period, in_period, duration), a value per option, and each row's logsum.
     """
     model, bound, segment, seg_times, stats, most = logsum_plan
     periods = model.periods
     labels = np.asarray(periods.unique_labels, dtype=object)
-    out_ix = periods.label_index(alts["start"])[alt_ix]
-    in_ix = periods.label_index(alts["end"])[alt_ix]
-    duration = (alts["end"] - alts["start"]).astype(np.int8)[alt_ix]  # 1.x recomputes it
+    out_ix, in_ix = periods.label_index(alts["start"]), periods.label_index(alts["end"])
+    duration = (alts["end"] - alts["start"]).astype(np.int8)  # 1.x recomputes it
+    option = {"out_period": labels[out_ix], "in_period": labels[in_ix], "duration": duration}
 
     read = bound.columns | bound.period_columns
     if bound.lots == "choose":  # park-and-ride lots are chosen for 1.x's rows: its keys
         keys = _ASIM1_KEYS[seg_times is not None]
     else:
         keys = ctx.engine.logsum_keys(read, seg_times is not None)
-    code = tour_ix.astype(np.int64)
-    for k in keys:
+    code = np.zeros(len(duration), dtype=np.int64)
+    for k in keys:  # the options' keys, in the order of their values
         values = {"out_period": out_ix, "in_period": in_ix, "duration": duration}[k].astype(np.int64)
         code = code * (int(values.max()) + 1) + values
-    _, first, inverse = np.unique(code, return_index=True, return_inverse=True)  # sorted by tour
-    stats["option_rows"] += len(code)
-    stats["logsum_rows"] += len(first)
+    _, example, key = np.unique(code, return_index=True, return_inverse=True)
+    key = key.reshape(-1)
+    # the (tour, key) pairs among the options that fit: a logsum each, by tour, then key
+    pairs = np.zeros((len(batch), len(example)), dtype=bool)
+    pairs[tour_ix, key[alt_ix]] = True
+    u_tour, u_key = np.nonzero(pairs)
+    stats["option_rows"] += len(tour_ix)
+    stats["logsum_rows"] += len(u_tour)
 
-    u_tour = tour_ix[first]
     u_rows = batch[u_tour]
-    c = {"out_period": labels[out_ix[first]], "in_period": labels[in_ix[first]]}
+    u_option = example[u_key]
+    c = {"out_period": option["out_period"][u_option], "in_period": option["in_period"][u_option]}
     if seg_times is not None:  # representative times for the periods (1.x: dedupe_alt_tdd)
         try:
             c["start"] = np.array([seg_times["start"][p] for p in c["out_period"]], dtype=np.int8)
@@ -879,7 +896,7 @@ def _option_logsums(ctx, batch, tour_ids, cols, tour_ix, alt_ix, alts, logsum_pl
             raise ValueError(f"time period {err} missing from tour_departure_and_duration_segments") from None
         c["duration"] = (c["end"] - c["start"]).astype(np.int8)
     else:
-        c["duration"] = duration[first]
+        c["duration"] = duration[u_option]
     for name in bound.columns:
         if name not in c and name in cols:
             c[name] = np.asarray(plain(cols[name]))[u_rows]
@@ -887,25 +904,26 @@ def _option_logsums(ctx, batch, tour_ids, cols, tour_ix, alt_ix, alts, logsum_pl
         # park-and-ride lots (1.x's include_pnr_for_logsums), for the rows in 1.x's order: each tour's
         # keys in the order its options first have them (their number among the tour's rows sets
         # their random draws)
-        order = np.argsort(first, kind="stable")
+        first = np.array([np.flatnonzero(fits[t] & (key == k))[0] for t, k in zip(u_tour, u_key)], dtype=np.int64)
+        order = np.lexsort((first, u_tour))
         lots = np.empty(len(first), dtype=np.int64)
         lots[order] = model.choose_lots(ctx, bound, {k: v[order] for k, v in c.items()},
                                         tour_ids[u_rows][order], CHANNEL, most=most)
         c[LOT] = lots
     # evaluate in pieces of about LOGSUM_ROWS rows (the model holds one value
     # per term and row), never splitting a tour: its random draws happen once
-    logsums = np.empty(len(first), dtype=np.float64)
+    n = len(u_tour)
+    logsums = np.full(pairs.shape, np.nan)
     start = 0
-    while start < len(first):
-        end = min(start + LOGSUM_ROWS, len(first))
-        while end < len(first) and u_tour[end] == u_tour[end - 1]:
+    while start < n:
+        end = min(start + LOGSUM_ROWS, n)
+        while end < n and u_tour[end] == u_tour[end - 1]:
             end += 1
         part = {k: v[start:end] for k, v in c.items()}
-        logsums[start:end] = model.evaluate(ctx, bound, part, end - start, segment,
-                                            tour_ids[u_rows[start:end]], logsums_only=True)
+        logsums[u_tour[start:end], u_key[start:end]] = model.evaluate(
+            ctx, bound, part, end - start, segment, tour_ids[u_rows[start:end]], logsums_only=True)
         start = end
-    return {"out_period": labels[out_ix], "in_period": labels[in_ix], "duration": duration,
-            "mode_choice_logsum": np.asarray(logsums, dtype=np.float64)[inverse]}
+    return option, logsums[tour_ix, key[alt_ix]]
 
 
 def _trace(ctx, batch, tour_ids, tour_ix, alt_ix, utils, logsums, probs, offsets, rands, chosen, traced):

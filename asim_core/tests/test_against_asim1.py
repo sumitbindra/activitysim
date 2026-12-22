@@ -82,7 +82,7 @@ def test_non_mandatory_tour_scheduling_matches_1x_exactly(tmp_path):
 
 
 @pytest.mark.skipif(not BASELINE.exists(), reason="no ActivitySim 1.x baseline run")
-@pytest.mark.parametrize("seams", [{}, {"logsum_keys": "distinct_inputs"}])
+@pytest.mark.parametrize("seams", [{}, {"logsum_keys": "asim1", "option_utilities": "every_row"}])
 def test_mandatory_tour_scheduling_matches_1x_exactly(tmp_path, seams):
     pytest.importorskip("tables")
     from asim_core.components import mandatory_tour_scheduling

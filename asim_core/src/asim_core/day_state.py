@@ -100,14 +100,17 @@ class TravelTimes:
     def minutes(self, ctx, modes, orig, dest, label, outbound=None) -> np.ndarray:
         """Minutes for each row by its mode (None or an unknown mode: ``DEFAULT_MODE``), from ``orig`` to
         ``dest`` (skim positions), in its time period (``label``: positions in the periods' labels)."""
-        modes = np.asarray(modes, dtype=object)
-        out = np.zeros(len(modes))
-        for mode in pd.unique(modes):
-            rows = np.flatnonzero(modes == mode)
-            cfg = self.spec.get(mode) or self.spec[self.default]
-            out[rows] = self._mode(ctx, cfg, orig[rows], dest[rows], label[rows],
-                                   None if outbound is None else outbound[rows])
+        code, names = pd.factorize(np.asarray(modes, dtype=object), use_na_sentinel=False)
+        out = np.zeros(len(code))
+        for j, mode in enumerate(names):
+            rows = np.flatnonzero(code == j)
+            out[rows] = self.by_mode(ctx, mode, orig[rows], dest[rows], label[rows],
+                                     None if outbound is None else outbound[rows])
         return out
+
+    def by_mode(self, ctx, mode, orig, dest, label, outbound=None) -> np.ndarray:
+        """``minutes`` for rows that all travel by ``mode``."""
+        return self._mode(ctx, self.spec.get(mode) or self.spec[self.default], orig, dest, label, outbound)
 
     def fastest(self, ctx, orig, dest, label, outbound=None) -> np.ndarray:
         """The least minutes of ``FASTEST_MODES`` for each row (a lower bound where the mode isn't known)."""
@@ -239,10 +242,14 @@ def free_time(n_rows, rows, start, end, out, inn, dwell, floor=None, ceiling=Non
 
 def tour_fits(free_from, leave_by, rows, start, end, out, inn, dwell) -> np.ndarray:
     """Whether a tour from hour ``start`` to ``end`` (``out``, ``inn``: minutes there and back) fits row's day."""
-    leave = np.maximum(start * float(PERIOD), free_from[rows, start] + dwell)
+    return _fits(free_from[rows, start], leave_by[rows, end], start, end, out, inn, dwell)
+
+
+def _fits(free, by, start, end, out, inn, dwell) -> np.ndarray:
+    """``tour_fits``, given when the person is back before the tour (``free``) and has to leave after it (``by``)."""
+    leave = np.maximum(start * float(PERIOD), free + dwell)
     last = np.maximum(end * float(PERIOD), leave + out + dwell)
-    return ((leave <= (start + 1) * PERIOD - 1) & (last <= (end + 1) * PERIOD - 1)
-            & (last + inn + dwell <= leave_by[rows, end]))
+    return (leave <= (start + 1) * PERIOD - 1) & (last <= (end + 1) * PERIOD - 1) & (last + inn + dwell <= by)
 
 
 class TourFit:
@@ -327,23 +334,23 @@ class TourFit:
 
     def allowed(self, batch, tour_ix, alt_ix) -> np.ndarray:
         """For each (tour, option) pair of 1.x's (``tour_ix``: positions in ``batch``), whether it fits the day."""
-        tables = self.mine[batch[tour_ix]]
-        s, e = self.alts["start"][alt_ix].astype(int), self.alts["end"][alt_ix].astype(int)
+        tables = self.mine[batch]
+        s, e = self.alts["start"].astype(int), self.alts["end"].astype(int)
         h = self.day.travel.hour_label
-        out, inn = self.out[tables, h[s]], self.inn[tables, h[e]]
-        if self.atwork:
-            ok = tour_fits(self.free_from, self.leave_by, self.prow_of_tour[tables], s, e, out, inn,
-                           self.day.dwell)
-        elif self.category == "joint":
+        if self.category == "joint":
+            tables, s, e = tables[tour_ix], s[alt_ix], e[alt_ix]
+            out, inn = self.out[tables, h[s]], self.inn[tables, h[e]]
             m = self.members.assign(r=self.persons.get_indexer(self.members.person_id.to_numpy()))
             ok = np.ones(len(tour_ix), dtype=bool)
             pairs = pd.DataFrame({"tour_id": self.ids[tables], "pair": np.arange(len(tour_ix))}).merge(m, on="tour_id")
             each = tour_fits(self.free_from, self.leave_by, pairs.r.to_numpy(), s[pairs.pair], e[pairs.pair],
                              out[pairs.pair], inn[pairs.pair], self.day.dwell)
             np.logical_and.at(ok, pairs.pair.to_numpy(), each)
-        else:
-            rows = self.persons.get_indexer(self.tours.person_id.to_numpy()[tables])
-            ok = tour_fits(self.free_from, self.leave_by, rows, s, e, out, inn, self.day.dwell)
+        else:  # every option of each tour, then the pairs asked for
+            rows = (self.prow_of_tour[tables] if self.atwork
+                    else self.persons.get_indexer(self.tours.person_id.to_numpy()[tables]))
+            ok = _fits(self.free_from[rows][:, s], self.leave_by[rows][:, e], s, e, self.out[tables][:, h[s]],
+                       self.inn[tables][:, h[e]], self.day.dwell)[tour_ix, alt_ix]
         self.note(tours=len(batch), options=len(tour_ix), options_fitting=int(ok.sum()))
         return ok
 
@@ -572,17 +579,22 @@ class StopFit:
     def allowed(self, rows, room, orig, zone, leg_dest, utils) -> np.ndarray:
         """(trips, zones): whether each zone fits each trip (``rows``: the trips; ``orig``, ``zone``,
         ``leg_dest``: skim positions, one per (trip, zone)); a trip with no zone fitting keeps 1.x's."""
-        ctx, tt = self.ctx, self.day.travel
         n = len(rows)
         z = len(zone) // n
-        mode, lab, out = (np.repeat(a[rows], z) for a in (self.mode, self.label, self.outbound))
-        need = tt.minutes(ctx, mode, orig, zone, lab, out) + self.day.dwell
-        ob = np.flatnonzero(out)
-        need[ob] += tt.minutes(ctx, mode[ob], zone[ob], leg_dest[ob], lab[ob], out[ob]) + self.day.dwell
-        ok = (need <= np.repeat(room, z)).reshape(n, z)
+        orig, zone, leg_dest = (a.reshape(n, z) for a in (orig, zone, leg_dest))
+        need = np.zeros((n, z))
+        # the trips that share a mode, a time period and a direction together, all their zones at once
+        code, modes = pd.factorize(np.asarray(self.mode[rows], dtype=object), use_na_sentinel=False)
+        for j, label, out in sorted(set(zip(code, self.label[rows], self.outbound[rows]))):
+            k = np.flatnonzero((code == j) & (self.label[rows] == label) & (self.outbound[rows] == out))
+            for a, b in [(orig, zone)] + ([(zone, leg_dest)] if out else []):  # inbound: the way there only
+                a, b = a[k].ravel(), b[k].ravel()
+                need[k] += self.day.travel.by_mode(self.ctx, modes[j], a, b, np.full(len(a), label),
+                                                   np.full(len(a), out)).reshape(len(k), z) + self.day.dwell
+        ok = need <= room[:, None]
         none = ~(ok & (utils.reshape(n, z) > -500)).any(axis=1)  # nothing fits that 1.x would sample
         ok[none] = True
-        self.day.note(ctx.step, trip_samples=n, zones=n * z, zones_offered=int(ok.sum()),
+        self.day.note(self.ctx.step, trip_samples=n, zones=n * z, zones_offered=int(ok.sum()),
                       trips_with_none_fitting=int(none.sum()))
         return ok
 

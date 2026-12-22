@@ -55,7 +55,8 @@ python asim_core/harness/run_experiments.py --config asim_core/harness/experimen
 | `skim_reuse` | `once` | exact | each skim a model's formulas name more than once is looked up once per batch and shared |
 | `utilities` | `accumulate` | approximate | adds each term into a running total, never holding every term's values at once |
 | `utilities`, `interaction_utilities` | `jax` | approximate | formulas and the utility sum compiled together with JAX (JAX: `uv pip install "jax[cpu]"`, or the `jax` extra) |
-| `logsum_keys` | `distinct_inputs` | exact | one tour scheduling logsum per distinct value of the option columns the mode choice formulas actually read |
+| `logsum_keys` | `asim1` | exact | one tour scheduling logsum per departure period, return period and duration, as 1.x, even where the mode choice formulas read only some of them |
+| `option_utilities` | `every_row` | exact | tour scheduling's formulas worked out for every (tour, option) row, as 1.x, not once per distinct input |
 | `sample` | `inverse_cdf` | exact | 1.x's sampling of alternatives as 1.x does it, each draw compared with every running sum |
 | `sample_columns` | `all_columns` | exact | trip destination's sample copies every chooser column, not only those its spec reads |
 | `size_lookup` | `match` | exact | trip destination's size terms matched row by row, as 1.x's `DataFrameMatrix.get` |

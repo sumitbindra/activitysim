@@ -243,6 +243,8 @@ class Profiler:
     def step(self, name: str, mode: str = "computed"):
         if self.collect_garbage:
             gc.collect()  # outside the timed region, so steps start from a clean slate
+            if not self.records:
+                gc.freeze()  # what the run set up (its models) lasts as long as the run: not looked through again
         before = memory_now()
         rss_before = before.get("process")
         anon_before = before.get("own") if self.split_memory else None

@@ -204,10 +204,12 @@ class TimeTable:
         minus the tour's inner periods).
         """
         rows = self.rows(person_ids)
-        uniq, inv = np.unique(rows, return_inverse=True)
-        free = (self.windows[uniq] != I_MIDDLE).sum(axis=1).astype(np.int64)
+        if len(rows) > len(self.windows):  # a day read many times over: every person's, once
+            free = (self.windows != I_MIDDLE).sum(axis=1).astype(np.int64)[rows]
+        else:
+            free = (self.windows[rows] != I_MIDDLE).sum(axis=1).astype(np.int64)
         block = np.asarray(ends).astype(np.int64) - np.asarray(starts).astype(np.int64) - 1
-        return free[inv] - 2 - np.maximum(block, 0)
+        return free - 2 - np.maximum(block, 0)
 
     def max_time_block_available(self, person_ids) -> np.ndarray:
         """Longest run of free periods in each person's day (1.x: 8-bit unsigned)."""

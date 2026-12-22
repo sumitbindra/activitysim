@@ -20,7 +20,7 @@ from __future__ import annotations
 from .seams import register
 
 
-@register("logsum_keys", "asim1", reference=True,
+@register("logsum_keys", "asim1", agreement="exact",
           description="as 1.x's dedupe_alt_tdd: one logsum per tour and (departure period, "
                       "return period), plus duration when there is no segments file")
 def logsum_keys(read: set[str], has_segments: bool) -> list[str]:
@@ -29,7 +29,7 @@ def logsum_keys(read: set[str], has_segments: bool) -> list[str]:
     return ["out_period", "in_period", "duration"]
 
 
-@register("logsum_keys", "distinct_inputs", agreement="exact",
+@register("logsum_keys", "distinct_inputs", reference=True,
           description="one logsum per tour and distinct value of the option columns the mode "
                       "choice formulas actually read")
 def logsum_keys_distinct(read: set[str], has_segments: bool) -> list[str]:

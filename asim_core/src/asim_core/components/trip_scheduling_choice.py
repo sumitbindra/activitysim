@@ -200,11 +200,13 @@ def _patterns(tour_index, durations, one_way: bool):
     max_columns = 2 if one_way else 3
     windows = get_time_windows(np.max(durations), max_columns)
     patterns, sizes = [], []
+    ways: dict = {}  # each duration's patterns, worked out once
     for duration in durations:
-        possible = windows[:max_columns, np.where(windows.sum(axis=0) == duration)[0]]
-        possible = np.unique(possible, axis=1).transpose()
-        patterns.append(possible)
-        sizes.append(possible.shape[0])
+        if duration not in ways:
+            possible = windows[:max_columns, np.where(windows.sum(axis=0) == duration)[0]]
+            ways[duration] = np.unique(possible, axis=1).transpose()
+        patterns.append(ways[duration])
+        sizes.append(ways[duration].shape[0])
     return np.repeat(tour_index, sizes), np.concatenate(patterns), sizes
 
 

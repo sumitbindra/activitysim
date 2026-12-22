@@ -171,16 +171,20 @@ def build_patterns(trips: pd.DataFrame, windows) -> pd.DataFrame:
     """1.x's build_patterns: every split of each leg's duration over its stops, a row per (pattern, trip)."""
     tours = trips.groupby(["tour_id"])[["trip_duration", "trip_count"]].first()
     max_trip_count = trips.trip_count.max() - 1
-    patterns, sizes = [], []
+    patterns, sizes, names = [], [], []
+    ways: dict = {}  # each duration and trip count's patterns and their names, worked out once
     for duration, count in tours[["trip_duration", "trip_count"]].values:
-        possible = windows[: count - 1, np.where(windows[: count - 1].sum(axis=0) == duration)[0]]
-        possible = np.unique(possible, axis=1).transpose()
-        filler = np.full((possible.shape[0], max_trip_count), np.nan)
-        filler[: possible.shape[0], : possible.shape[1]] = possible
+        if (duration, count) not in ways:
+            possible = windows[: count - 1, np.where(windows[: count - 1].sum(axis=0) == duration)[0]]
+            possible = np.unique(possible, axis=1).transpose()
+            filler = np.full((possible.shape[0], max_trip_count), np.nan)
+            filler[: possible.shape[0], : possible.shape[1]] = possible
+            ways[duration, count] = filler, ["_".join("%0.0f" % x for x in y[~np.isnan(y)]) for y in filler]
+        filler, called = ways[duration, count]
         patterns.append(filler)
         sizes.append(filler.shape[0])
+        names.extend(called)
     patterns = np.concatenate(patterns)
-    names = ["_".join("%0.0f" % x for x in y[~np.isnan(y)]) for y in patterns]
     patterns = pd.DataFrame(index=np.repeat(tours.index, sizes), data=patterns)
     patterns.index.name = tours.index.name
     patterns["pattern_id"] = names
