@@ -17,20 +17,6 @@ MINUTES_PER_STOP: {BIKE: 5, DRIVEALONEFREE: 6, DRIVEALONEPAY: 6, SHARED2FREE: 6,
 # Before tour mode choice a tour's mode isn't known: the fastest of these stands in.
 FASTEST_MODES: [DRIVEALONEFREE, WALK]
 
-# The flexible tour gives way (needs FEASIBLE_ONLY): a fixed tour (a joint tour, or a type
-# or category in FIXED) that doesn't fit after the person's earlier flexible tour (a type
-# in FLEXIBLE) is offered anyway if that tour can end up to MAX_HOURS_EARLIER hours earlier,
-# still lasting MIN_HOURS, at UTILITY_PER_HOUR for each hour in the fixed tour's utility.
-# Chosen, the earlier tour ends earlier: leaving work early to make a child's lesson.
-# UTILITY_PER_HOUR is a placeholder until it's estimated from survey data.
-GIVE_WAY:
-  FIXED: [escort]
-  FLEXIBLE: [work, shopping, othmaint, othdiscr, eatout, social]
-  MIN_HOURS: {work: 4}
-  MAX_HOURS_EARLIER: 2
-  UTILITY_PER_HOUR: -1.0
-
-
 # The household's cars (needs the steps household_vehicle_tracking, right after
 # tour_mode_choice_simulate, and household_vehicle_tracking_trips, right after
 # trip_mode_choice, in settings.yaml's models). They follow each household car

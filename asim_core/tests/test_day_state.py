@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 import yaml
 
-from asim_core.day_state import end_earlier, fallback_cars, free_time, late_trips, load, tour_fits
+from asim_core.day_state import fallback_cars, free_time, late_trips, load, tour_fits
 
 
 def test_free_time_between_tours():
@@ -55,18 +55,6 @@ def test_the_example_files_choose_trip_modes_together_and_stops_that_fit(name):
     assert s["DEFAULT_MODE"] in s["MINUTES_PER_STOP"] and set(s["MINUTES_PER_STOP"]) <= set(s["TRAVEL_TIME"])
     # run on one region only
     assert "SCHOOL_DROP_OFFS_BY_CAR" not in s["VEHICLES"]
-
-
-def test_an_earlier_tour_gives_way():
-    # work 8-16 (leaves home at 8:00, 40 minutes there, 45 back); a child's lesson tour in hour 16, 20 minutes
-    # each way: home from work at 16:45 at the earliest, lesson at 17:05, back out of hour 16: doesn't fit.
-    # Leaving work in hour 15 instead (home 15:45), it does: one hour earlier, the work tour ends at 15.
-    back = np.full((2, 25), 45.0)
-    hours, new_end = end_earlier(np.array([8, 8]), np.array([16, 16]), np.array([480.0, 480]), np.array([40.0, 40]),
-                                 back, np.array([4.0, 8.0]), 2, np.array([16, 16]), np.array([16, 16]),
-                                 np.array([20.0, 20]), np.array([20.0, 20]), np.array([1e9, 1e9]), 0)
-    # the second work tour must last 8 hours: it can't end earlier
-    assert hours.tolist() == [1, 0] and new_end[0] == 15
 
 
 def test_free_time_gives_each_tour_its_times():

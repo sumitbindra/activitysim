@@ -268,7 +268,7 @@ def _run_mtc_extended(tmp_path, car_modes_setting: str, trips: bool = False, tra
         text, n = liked.subn(lambda m: f"{m[1]},{float(m[2]) + 5},", (MTC / "configs" / name).read_text(encoding="utf-8"))
         assert n == 2
         (overlay / name).write_text(text, encoding="utf-8")
-    day = {k: v for k, v in settings.items() if k not in ("GIVE_WAY", "MINUTES_PER_STOP")}
+    day = {k: v for k, v in settings.items() if k != "MINUTES_PER_STOP"}
     if minutes_per_stop is not None:
         day["MINUTES_PER_STOP"] = minutes_per_stop
     day.update(FEASIBLE_ONLY=feasible, CHECKS=False, VEHICLES=vehicles)

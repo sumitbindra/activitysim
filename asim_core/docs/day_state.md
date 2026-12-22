@@ -191,8 +191,8 @@ once the car steps have run, so it shows 0 there.
 
 ### MTC, full region
 
-50,000 households, two processes, 1.x's step order (no mode before time, no
-giving way). Each run's own checks after its last step:
+50,000 households, two processes, 1.x's step order (no mode before time). Each
+run's own checks after its last step:
 
 | | 1.x | people (`FEASIBLE_ONLY`) | both, MTC's vehicle models | both, car counts (the default) |
 |---|---|---|---|---|
@@ -327,8 +327,8 @@ and its own trip scheduling (`trip_scheduling_choice` and
 The SANDAG examples here run other regions' specs on San Diego's data: the
 one-zone example MTC's model, the two-zone one PSRC's. This is the one-zone
 example, so it's MTC's model and settings (`docs/day_state.yaml`, with
-`USE_VEHICLE_MODELS: False`, since `prototype_mtc` has no vehicle models, and
-no giving way, as the MTC runs) on a different place. SANDAG's own model is too large for this machine.
+`USE_VEHICLE_MODELS: False`, since `prototype_mtc` has no vehicle models) on a
+different place. SANDAG's own model is too large for this machine.
 
 - **The example:** 48,769 households on 90 zones, 1.7 cars a household, two
   tours in three with a household car. Half its drive-alone tours have a leg
@@ -369,7 +369,7 @@ no giving way, as the MTC runs) on a different place. SANDAG's own model is too 
 
 `placeholder_psrc`: 14,871 households on 487 small zones (MAZs) over PSRC's
 larger skim zones, 1.8 cars a household, with the MTC settings
-(`USE_VEHICLE_MODELS: False`, no giving way). It runs as it is on two zone
+(`USE_VEHICLE_MODELS: False`). It runs as it is on two zone
 systems, in about 50 s.
 
 | | 1.x | people | cars | both |
@@ -398,6 +398,10 @@ tours chose again.
 
 With `FEASIBLE_ONLY`, trip scheduling keeps both bounds, which takes MWCOG's 44
 trips out of order to 13 and MTC's 359 to 200.
+
+Separately, on the MTC full region 1.x has 4,098 mandatory tours whose duration
+isn't their end minus their start, possibly after school escorting rewrites the
+children's school tour times.
 
 ## A tour's trip modes chosen together
 
@@ -639,63 +643,6 @@ later, and 1,469 start and end in the same hour. Tour scheduling gives them
 less than an hour before stop frequency adds their stops. Stop frequency reads
 the tour's duration, so it can't simply come first.
 
-## The flexible tour gives way
-
-People plan around fixed commitments. Someone whose child's lesson starts at
-4:30 leaves work early to make it; they don't skip the lesson or arrive late.
-1.x can't do this: each tour is scheduled around the ones already booked, so
-a work tour booked first always wins.
-
-`GIVE_WAY` in `day_state.yaml` turns it on (with `FEASIBLE_ONLY`):
-
-- **Fixed and flexible.** Fixed tours are joint tours, plus the tour types
-  and categories in `FIXED`; the MTC file sets escort tours. Flexible tours
-  are the types in `FLEXIBLE`: work and most non-mandatory types. School
-  tours aren't in it, and they don't change.
-- **The option is offered anyway.** Some tour times don't fit only because
-  of the person's earlier flexible tour. When scheduling a fixed tour, such a
-  time is still offered if that earlier tour could end 1 to
-  `MAX_HOURS_EARLIER` hours earlier, and still last `MIN_HOURS`.
-- **It has a cost.** Each hour earlier adds `UTILITY_PER_HOUR` to the fixed
-  tour's utility.
-- **If chosen, the earlier tour ends earlier.** Its end, duration and
-  departure-return option change, and the freed hours are free again in the
-  person's timetable.
-
-The time a person needs between tours is worked out backward from what
-follows, as `free_time` already does: lesson at 4:30, 45 minutes from work,
-so leave work by 3:45. In 1.x's hours, the work tour then ends in hour 15.
-
-On the MTC full region, with mode before time and `FEASIBLE_ONLY`, and a
-placeholder cost of −1 per hour:
-
-- 1,774 times became possible by an earlier tour giving way.
-- In 48 cases the person took one: 21 to keep a joint tour's time, 27 to
-  keep an escort tour's. The earlier tours ended 50 hours earlier in total.
-- Late trips don't change (11,067 against 11,042): without giving way, those
-  times weren't offered at all.
-
-An example: someone commutes by BART and works 8:00 to 18:00, and their
-household has a joint outing at 18:00. Without giving way, the outing can't
-start at 18:00, because the commute home takes too long, so it moves to
-19:00–21:00. With it, the outing keeps 18:00 and the work tour ends in hour 17.
-
-What it doesn't settle:
-
-- **The cost per hour is a placeholder.** It should be estimated from survey
-  data, for example how much earlier people leave work on days they escort a
-  child.
-- **The choice of what's fixed is an assumption.** Each region would set or
-  estimate it.
-- **Only "end earlier" is built.** The mirror case isn't: a later flexible
-  tour starting later.
-- **1.x's hours make it coarse.** "Leave at 3:45" becomes "work ends in hour
-  15".
-
-Separately, in 1.x itself, 4,098 mandatory tours have a duration that isn't
-their end minus their start, possibly after school escorting rewrites the
-children's school tour times.
-
 ## What a full redesign would add
 
 - **Derive a tour's end from its trips:** let trip scheduling move a tour's
@@ -706,8 +653,6 @@ children's school tour times.
 - **Stops that fit:** stop frequency offers only the number of stops the
   tour's hours can hold, given a least time at each stop (`DWELL_MINUTES`).
 - **Choose a tour's stops and times together.**
-- **Give way in both directions:** a later flexible tour starting later, as
-  well as an earlier one ending earlier.
 - **Make household-level checks part of each choice:** children not left
   alone, and a car for each car tour.
 
