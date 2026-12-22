@@ -7,6 +7,12 @@ FEASIBLE_ONLY: True
 CHECKS: True
 # Minutes a person spends at a stop at least, on top of the travel.
 DWELL_MINUTES: 0
+# With FEASIBLE_ONLY, stop frequency offers only the numbers of stops a tour has time
+# for, at these minutes of travel a stop adds, by tour mode (docs/day_state.md, "Numbers
+# of stops that fit"): the medians in a run of this example without the setting.
+# MINUTES_PER_STOP: {BIKE: 5, DRIVEALONEFREE: 6, DRIVEALONEPAY: 6, SHARED2FREE: 6, SHARED2PAY: 6, SHARED3FREE: 6,
+#                    TAXI: 12, TNC_SINGLE: 10, TNC_SHARED: 16, WALK: 14, WALK_LOC: 18, WALK_LRF: 16,
+#                    WALK_HVY: 16, WALK_EXP: 38}
 # Before tour mode choice a tour's mode isn't known: the fastest of these stands in.
 FASTEST_MODES: [DRIVEALONEFREE, WALK]
 

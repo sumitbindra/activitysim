@@ -21,6 +21,9 @@ leave in their hour. ``day_state.yaml`` turns on (docs/day_state.md):
   - trip scheduling: departure hours the trip can leave in, after the trips
     before it, leaving time for the trips after it (by the tour's mode).
 
+  - stop frequency, with ``MINUTES_PER_STOP`` (off without it): numbers of
+    stops the tour's hours have time for (``stop_counts``).
+
   Where no option fits, the step offers 1.x's options, as without the
   setting, and logs how often.
 * ``GIVE_WAY`` (with FEASIBLE_ONLY): a fixed tour (a joint tour, or a type
@@ -156,6 +159,7 @@ class DayState:
     travel: TravelTimes
     give_way: dict | None = None  # GIVE_WAY: FIXED, FLEXIBLE, MIN_HOURS, MAX_HOURS_EARLIER, UTILITY_PER_HOUR
     vehicles: dict | None = None  # VEHICLES: the household cars' settings (household_vehicle_tracking*)
+    minutes_per_stop: float | dict | None = None  # MINUTES_PER_STOP: stop frequency offers what fits (stop_counts)
     counts: dict = field(default_factory=dict)  # step -> what happened (options offered, fallbacks)
 
     def note(self, step: str, **counts):
@@ -190,7 +194,8 @@ def load(configs_dirs) -> DayState | None:
     return DayState(feasible_only=bool(s.get("FEASIBLE_ONLY")), checks=bool(s.get("CHECKS")),
                     dwell=float(s.get("DWELL_MINUTES", 0)),
                     travel=TravelTimes(s, time_periods_from_settings(configs_dirs)), give_way=give_way,
-                    vehicles=dict(s["VEHICLES"]) if s.get("VEHICLES") else None)
+                    vehicles=dict(s["VEHICLES"]) if s.get("VEHICLES") else None,
+                    minutes_per_stop=s.get("MINUTES_PER_STOP"))
 
 
 def vehicle_settings(configs_dirs) -> tuple[DayState, dict]:

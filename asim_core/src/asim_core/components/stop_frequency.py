@@ -29,10 +29,15 @@ As 1.x:
    take their place; the trips are numbered again, get new trip IDs, and
    ``tours.stop_frequency`` is worked out again from them. The escort trips
    table gets the new trip IDs.
+
+With day_state.yaml's ``FEASIBLE_ONLY`` and ``MINUTES_PER_STOP``, a tour is
+offered only the numbers of stops its time allows (``stop_counts``), the tours
+choosing in the order of each person's day; otherwise as 1.x.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -40,6 +45,7 @@ import numpy as np
 import pandas as pd
 
 from ..component import SKIMS, Component, MissingInputError, StepContext
+from ..day_state import load as load_day_state
 from ..logit import FormulaValues
 from ..skims import time_periods_from_settings
 from ..spec.legacy import find_config_file, load_choice_model, load_global_constants, load_top_settings, read_settings
@@ -49,6 +55,7 @@ from . import annotate
 from .runtime import TableLookup, WrappedSkims, plain
 from .simple_choice import ChooserView
 
+logger = logging.getLogger("asim_core.stop_frequency")
 STEP = "stop_frequency"
 CHANNEL = "tours"
 VIEW = ChooserView("tours", [  # 1.x's tours_merged: tours joined with persons_merged
@@ -63,6 +70,8 @@ TRIP_COLUMNS = ["person_id", "household_id", "primary_purpose", "trip_num", "out
 DEFAULT_MAX_TRIPS_PER_LEG = 4  # 1.x's default
 ESCORT_TRIP_COLUMNS = ["escort_participants", "school_escort_direction"]  # added to trips by school escorting
 ESCORT_TOUR_COLUMNS = ["school_esc_outbound", "school_esc_inbound"]
+ESCORTING = ["pure_escort", "ride_share"]  # their half-tours' stops are the escort trips'
+FIT_TOUR_COLUMNS = ["person_id", "tour_category", "origin", "destination", "start", "end"]
 
 
 def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "stop_frequency.yaml") -> Component:
@@ -104,6 +113,8 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
     pre_spec, pre_tables = annotate.load_preprocessor(configs_dirs, settings.get("preprocessor"), constants, top,
                                                       STEP, "preprocessor", skim_accessors=["od_skims"])
     annotations = annotate.legacy_annotations(configs_dirs, settings, top, STEP)
+    day = load_day_state(configs_dirs)  # day_state.yaml: only the numbers of stops the tour has time for
+    fit_day = day is not None and day.feasible_only and day.minutes_per_stop is not None
     resolved: dict = {}
 
     def resolve_needs(available):
@@ -151,6 +162,13 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
         for t, c in ann_needs.items():
             if t != "trips":
                 needs[t] = needs.get(t, set()) | set(c)
+        if fit_day:  # day_state.yaml MINUTES_PER_STOP
+            lacking = [c for c in FIT_TOUR_COLUMNS if c not in tour_cols]
+            if lacking:
+                raise MissingInputError(f"MINUTES_PER_STOP: tours lack {lacking}")
+            skims |= day.travel.skim_names()
+            if "joint_tour_participants" in available:
+                needs.setdefault("joint_tour_participants", set()).update({"tour_id", "person_id"})
         if skims:
             needs[SKIMS] = skims
         resolved.update(view_needs=view_needs, bound=bound, annotations=bound_ann)
@@ -170,6 +188,57 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
                     provides[a.table].append(target)
         return provides
 
+    def stops_in_time(ctx: StepContext, tours: pd.DataFrame, first, segments_):
+        """The tours' choices among the numbers of stops they have time for (``stop_counts``), in the order of each
+        person's day, with 1.x's probabilities and draws. ``first``: what they chose among all of them."""
+        from ..stop_counts import StopCountFit
+
+        members = (pd.DataFrame({c: ctx.column("joint_tour_participants", c) for c in ("tour_id", "person_id")})
+                   if ctx.has("joint_tour_participants") else None)
+        escorted = None
+        if resolved["escort"] and len(ctx.ids("school_escort_trips")):  # their ways have the escort trips' stops
+            se = pd.DataFrame({c: np.asarray(plain(ctx.column("school_escort_trips", c)))
+                               for c in ("tour_id", "outbound")})
+            stops = se.groupby([se["tour_id"], se["outbound"].astype(bool)]).size() - 1
+            escorted = pd.DataFrame(index=tours.index)
+            for col, way, by in (("out", True, "school_esc_outbound"), ("in", False, "school_esc_inbound")):
+                on_way = pd.Series([stops.get((t, way), 0) for t in tours.index], index=tours.index, dtype=np.float64)
+                escorted[col] = on_way.where(tours[by].isin(ESCORTING).to_numpy())
+        names = np.asarray(alternatives, dtype=object)
+        fit = StopCountFit(ctx, day, tours, members, alts.loc[alternatives, "out"], alts.loc[alternatives, "in"],
+                           escorted)
+        seg_of, row_of = np.full(len(tours), -1), np.zeros(len(tours), dtype=np.int64)
+        for k, (rows, *_) in enumerate(segments_):
+            seg_of[rows], row_of[rows] = k, np.arange(len(rows))
+        now = pd.Index(names).get_indexer(first)
+        fewer = unusable = 0
+
+        def pick(rows, offered):
+            nonlocal fewer, unusable
+            out = now[rows]
+            for k in np.unique(seg_of[rows]):
+                _, seg_alts, probs, bad, rands = segments_[k]
+                at = np.flatnonzero(seg_of[rows] == k)
+                r, cols = row_of[rows[at]], pd.Index(names).get_indexer(seg_alts)
+                ok = offered[at][:, cols]
+                p = np.where(ok, probs[r], 0.0)
+                total = p.sum(axis=1)
+                narrowed = ~ok.all(axis=1) & ~bad[r]
+                unusable += int((narrowed & (total <= 0)).sum())  # none it has time for: 1.x's
+                again = np.flatnonzero(narrowed & (total > 0))
+                if len(again):
+                    out[at[again]] = cols[ctx.engine.choose(p[again] / total[again, None], rands[r[again]])]
+                    fewer += len(again)
+            return out
+
+        chosen = fit.choose(pick)
+        logger.info("%s: MINUTES_PER_STOP: of %d tours, %d offered only the numbers of stops they have time for; %d "
+                    "changed theirs, %d stops in all where 1.x's choice is %d; %d have time for none they can choose",
+                    STEP, len(tours), fewer, int((chosen != now).sum()),
+                    int(alts.loc[names[chosen], ["out", "in"]].to_numpy().sum()),
+                    int(alts.loc[names[now], ["out", "in"]].to_numpy().sum()), unusable)
+        return names[chosen]
+
     def run(ctx: StepContext):
         ids = ctx.ids("tours")
         n = len(ids)
@@ -187,6 +256,7 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
         purpose = np.asarray(plain(cols[segment_col]), dtype=object)
 
         chosen = np.full(n, None, dtype=object)
+        waiting = []  # MINUTES_PER_STOP: each segment's rows, alternatives, probabilities and draws
         chosen_from = []  # the alternatives of the segments that chose (1.x: each a categorical of its own)
         for value, d, coef, terms_fn, _, columns in segments:
             rows = np.flatnonzero(purpose == value)
@@ -202,8 +272,11 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
                                    f"e.g. {ids[rows][bad][:5].tolist()}", table="tours", ids=ids[rows][bad])
             rands = ctx.random.uniform(CHANNEL, ids[rows])
             chosen[rows] = np.asarray(d.alternatives, dtype=object)[np.where(bad, 0, ctx.engine.choose(probs, rands))]
+            waiting.append((rows, list(d.alternatives), probs, bad, rands))
 
         tours = ctx.table_frame("tours")
+        if fit_day and n and not pd.isna(chosen).any():
+            chosen = stops_in_time(ctx, tours, chosen, waiting)
         if all(a == chosen_from[0] for a in chosen_from):  # 1.x's concat keeps the shared categories
             tours["stop_frequency"] = pd.Categorical(chosen, categories=chosen_from[0] if chosen_from else alternatives)
         else:  # segments with other alternatives: 1.x's concat gives text, assign_in_place its categories

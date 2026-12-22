@@ -226,11 +226,12 @@ TRACED_HH = 703041  # in the 500-household sample, a household with a tour that 
 
 
 def _run_mtc_extended(tmp_path, car_modes_setting: str, trips: bool = False, traced_hh: int = TRACED_HH,
-                      times: str = "hours", together: bool = False, feasible: bool = False):
+                      times: str = "hours", together: bool = False, feasible: bool = False,
+                      minutes_per_stop=None):
     """MTC extended, 500 households, the step after tour mode choice, household ``traced_hh`` traced. With
     ``trips``: also the trip step after trip mode choice, and the example's escortee count corrected (finding
     37: as shipped, MTC extended's trip mode choice never offers drive alone). ``together``:
-    TRIP_MODES_TOGETHER; ``feasible``: FEASIBLE_ONLY."""
+    TRIP_MODES_TOGETHER; ``feasible``: FEASIBLE_ONLY; ``minutes_per_stop``: MINUTES_PER_STOP."""
     import subprocess
     import sys
 
@@ -259,6 +260,8 @@ def _run_mtc_extended(tmp_path, car_modes_setting: str, trips: bool = False, tra
     vehicles = dict(settings["VEHICLES"], TIMES=times, CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR=car_modes_setting,
                     TRIP_MODES_TOGETHER=together)
     day = {k: v for k, v in settings.items() if k not in ("GIVE_WAY",)}
+    if minutes_per_stop is not None:
+        day["MINUTES_PER_STOP"] = minutes_per_stop
     day.update(FEASIBLE_ONLY=feasible, CHECKS=False, VEHICLES=vehicles)
     (overlay / "day_state.yaml").write_text(yaml.safe_dump(day, sort_keys=False), encoding="utf-8")
     out = tmp_path / "output"
@@ -636,3 +639,31 @@ def test_mtc_extended_trip_modes_chosen_together(tmp_path, feasible):
     assert set(trips.loc[traced.index, "household_id"]) == {TRACED_TRIPS_HH}
     assert (traced["trip_mode"] == trips.loc[traced.index, "trip_mode"]).all()
     assert (traced["trip_mode"] != traced["first_choice"]).any()
+
+
+@pytest.mark.skipif(not (MTC_EXT / "configs" / "settings.yaml").exists(), reason="no MTC extended example")
+def test_mtc_extended_stops_in_time(tmp_path):
+    """MINUTES_PER_STOP: tours change only to numbers of stops that take less time, school escorting's stay."""
+    per_stop = {"DRIVEALONEFREE": 6, "WALK": 14, "WALK_LOC": 18}
+    (tmp_path / "with").mkdir()
+    (tmp_path / "without").mkdir()
+    out, log = _run_mtc_extended(tmp_path / "with", "unavailable", feasible=True, minutes_per_stop=per_stop)
+    before, plain_log = _run_mtc_extended(tmp_path / "without", "unavailable", feasible=True)
+    assert "MINUTES_PER_STOP: of " in log and "MINUTES_PER_STOP" not in plain_log
+    a, b = (pd.read_csv(o / "final_tours.csv").set_index("tour_id") for o in (out, before))
+    assert (a.index == b.index).all() and (a["tour_mode"].fillna("") == b["tour_mode"].fillna("")).all()
+    assert (a["stop_frequency"] != b["stop_frequency"]).any()
+    stops = [t["stop_frequency"].str.extract(r"(\d+)out_(\d+)in").astype(int) for t in (a, b)]
+    assert stops[0].to_numpy().sum() < stops[1].to_numpy().sum()
+    # a tour of one hour, 6 minutes a stop: no time for as many stops as in a day
+    short = (a["start"] == a["end"]) & (a["tour_category"] != "atwork") & a["school_esc_outbound"].isna() & (
+        a["school_esc_inbound"].isna()) & a["tour_mode"].isin(["DRIVEALONEFREE", "WALK"])
+    minutes = stops[0].sum(axis=1) * a["tour_mode"].map(per_stop)
+    assert short.any() and (minutes[short & (stops[0].sum(axis=1) > 0)] <= 59).all()
+    # the escorted ways' stops are the escort trips', as without the setting
+    for way, col in (("school_esc_outbound", 0), ("school_esc_inbound", 1)):
+        escorted = a[way].isin(["pure_escort", "ride_share"])
+        assert escorted.any() and (stops[0][col][escorted] == stops[1][col][escorted]).all()
+    trips = pd.read_csv(out / "final_trips.csv")
+    count = trips.groupby("tour_id").size().reindex(a.index)
+    assert (count == stops[0].sum(axis=1) + 2).all()

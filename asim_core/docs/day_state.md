@@ -57,11 +57,12 @@ are unchanged. The checks:
   - trips that drive a household car from where it isn't;
   - cars left away from home at the end of their tour.
 
-`FEASIBLE_ONLY: True` changes results. Four steps offer only the options the
+`FEASIBLE_ONLY: True` changes results. These steps offer only the options the
 person's day has time for:
 
 | Step | Only offers | Travel time by |
 |---|---|---|
+| stop frequency (with `MINUTES_PER_STOP`, below) | numbers of stops the tour's hours have time for | the tour's mode |
 | tour scheduling (all four) | start and end hours whose round trip fits between the person's other tours (joint tours: every participant's; subtours: inside the work tour) | the fastest of `FASTEST_MODES` (the mode isn't chosen yet) |
 | trip destination | stops whose detour fits in the tour's hours, with the stops already chosen | the tour's mode |
 | trip scheduling | departure hours the trip can leave in after the trips before it, leaving time for those after it | the tour's mode |
@@ -98,6 +99,9 @@ for the tours and trips that find no household car where they need one:
   - At-work subtours use their work tour's car.
   - `TIMES: hours` keeps 1.x's hours instead of the timeline: a car back in the
     hour a tour leaves is free for it.
+- **`TRIP_MODES_TOGETHER: True`**: trip mode choice chooses each car tour's trip
+  modes as one set that works for the car ("A tour's trip modes chosen together",
+  below).
 - **`household_vehicle_tracking_trips`**, right after `trip_mode_choice`,
   follows each tour's car trip by trip. A trip whose mode needs the car where
   it isn't chooses its mode again; so does a trip that would leave the car
@@ -448,6 +452,66 @@ that said they drove and then didn't are now driven. The size depends on how far
 a region's trip modes were from its tour modes: in ARC and MWCOG nearly every
 tour already worked, and the shares hardly move. SANDAG's and PSRC's examples
 are placeholder models, not calibrated ones, and theirs move most.
+
+## Numbers of stops that fit
+
+`MINUTES_PER_STOP` (off unless set; needs `FEASIBLE_ONLY`) stops the late trips
+that begin at stop frequency.
+
+1.x chooses how many stops a tour makes before any stop has a place, and hardly
+looks at the tour's hours. In the MTC example, tours that start and end in the
+same hour make 2.74 trips on average, against 2.89 for the others. Every step
+after it has to fit those stops in: `FEASIBLE_ONLY` can choose nearer stops and
+better hours, but not fewer stops.
+
+With the setting, stop frequency offers each tour only the numbers of stops it
+has time for, with 1.x's own odds among them. A number of stops takes the direct
+way there and back by the tour's mode, plus `MINUTES_PER_STOP` for each stop. It
+must not make any of these later than making no stops would:
+
+- the tour's last trip, which leaves in its end hour;
+- getting home for the person's next tour, and the rest of their day after it
+  (for a joint tour, every participant's);
+- reaching work in time for a lunch trip.
+
+For example, a shopping trip 10 minutes away that leaves and comes home in the
+8 o'clock hour, at 10 minutes a stop, can make up to four stops, not six.
+
+Tours choose in the order of the person's day, so a tour leaves when the one
+before it is back, with the stops that one chose. No stops is always offered. A
+way escorted to or from school keeps its escort trips' stops.
+`src/asim_core/stop_counts.py` has the method.
+
+The minutes are one number, or one by tour mode (a mode not listed takes
+`DEFAULT_MODE`'s). They are the travel a stop adds; `DWELL_MINUTES` comes on
+top. The values in the example files are the medians in each region's run
+without the setting: the travel of a tour's trips by the tour's mode, less the
+direct way, for each stop. By car that is 3 minutes in SANDAG's example, 6 in
+MTC's and 11 in ARC's; on foot or by bus, two to three times as long in MTC's.
+
+Each region, on top of `TRIP_MODES_TOGETHER`:
+
+| | MTC | SANDAG | ARC | MWCOG | PSRC |
+|---|---|---|---|---|---|
+| tours that change their number of stops | 1,955 | 181 | 3,453 | 906 | 95 |
+| stops in all | 145,024 → 138,695 | 80,686 → 80,518 | 60,648 → 56,899 | 25,680 → 24,745 | 20,786 → 20,701 |
+| ... fewer, % | 4.4 | 0.2 | 6.2 | 3.6 | 0.4 |
+| trips that can't leave in their period | 6,113 → 3,234 | 191 → 150 | 6,534 → 3,510 | 1,064 → 833 | 124 → 81 |
+| ... with neither setting | 7,430 | 432 | 6,541 | 1,065 | 238 |
+| ... in 1.x | 16,936 | 979 | 7,860 | 3,425 | 358 |
+
+What is still late, mostly:
+
+- work tours with a lunch trip, whose own hours leave no time to get there and
+  back;
+- in MTC, tours that take children to school (704 of the 3,234), whose stops and
+  times come from the school escorting model;
+- a tour's first trip, late from the tour before. Tour times are chosen before
+  the mode is known, by the fastest mode, and a slower one doesn't get back;
+- trips between two stops whose own hour is too early (1,628 of ARC's 3,510: ARC's
+  trip scheduling is its own, and `FEASIBLE_ONLY` doesn't cover it).
+
+Car shares move by less than 0.2 points: the option takes stops away, not modes.
 
 ## Mode before time
 
