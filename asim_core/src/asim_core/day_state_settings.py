@@ -17,6 +17,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 SETTINGS_FILE = "day_state.yaml"
+CAR_STEPS = {"household_vehicle_tracking": "tour_mode_choice_simulate",  # each: the step it follows
+             "household_vehicle_tracking_trips": "trip_mode_choice"}
 
 Minutes = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 Number = Annotated[float, Field(allow_inf_nan=False)]
@@ -139,6 +141,18 @@ def read(configs_dirs: Sequence[str | Path]) -> DaySettings | None:
     return parse(s) if s else None
 
 
+def missing(configs_dirs: Sequence[str | Path]) -> str | None:
+    """What to tell someone whose configs folders have no ``day_state.yaml`` (None: one of them has it)."""
+    if any((Path(d) / SETTINGS_FILE).exists() for d in configs_dirs):
+        return None
+    return (f"there is none in the configs folders ({', '.join(map(str, configs_dirs))}).\n"
+            "    It turns on what this version adds: each household's people and cars kept on one timeline.\n"
+            "    Start from an example in asim_core/docs (day_state.yaml, day_state_*.yaml), with your own modes and "
+            "skims; asim_core/docs/day_state.md explains it.\n"
+            f"    To run without it on purpose, as ActivitySim 1.x, put in a {SETTINGS_FILE} that says "
+            "FEASIBLE_ONLY: False")
+
+
 def parse(settings: dict) -> DaySettings:
     try:
         return DaySettings(**settings)
@@ -176,6 +190,15 @@ def _said(err: dict) -> list[str]:
     if loc[-1] == "float" or "literal[" in loc[-1]:  # Treatment
         return [f"{where}: is 'unavailable' or a number (a utility penalty), not {given!r}"]
     return [f"{where}: {err['msg']}, not {given!r}"]
+
+
+def step_problems(s: DaySettings, models: Sequence[str]) -> list[str]:
+    """The car steps ``VEHICLES`` needs that the settings' ``models`` list doesn't have: without them no car is
+    followed."""
+    if s.VEHICLES is None:
+        return []
+    return [f"VEHICLES: the settings' models list needs {step}, after {after}" for step, after in CAR_STEPS.items()
+            if step not in models]
 
 
 def mode_problems(s: DaySettings, tour_modes: Sequence[str] | None, trip_modes: Sequence[str] | None

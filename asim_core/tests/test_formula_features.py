@@ -220,7 +220,7 @@ def test_a_model_using_them_gives_1x_files(tmp_path):
         "Description,Target,Expression\n,time_period,network_los.skim_time_period_label(df.depart)\n",
         encoding="utf-8")
 
-    common = ["-c", str(overlay), "-c", "configs", "-d", "data"]
+    common = ["-c", str(overlay), "-c", "configs", "-c", str(Path(__file__).parent / "as_1x"), "-d", "data"]
     check = subprocess.run([sys.executable, "-m", "asim_core", "check", "-w", str(mtc), *common],
                            capture_output=True, text=True)
     assert check.returncode == 0 and ", 0 with 1.x's code" in check.stdout, check.stdout[-3000:]

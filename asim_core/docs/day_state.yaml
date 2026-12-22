@@ -1,5 +1,5 @@
 # Each person's day (asim_core/src/asim_core/day_state.py, docs/day_state.md), a
-# prototype: this file in a configs folder turns it on. For the MTC examples.
+# prototype: a run needs this file in a configs folder. For the MTC examples.
 # FEASIBLE_ONLY: tour scheduling, trip destination and trip scheduling offer only
 # the options the person's day has time for (results differ from 1.x's).
 # CHECKS: every person's day checked after each step that changes tours or trips.

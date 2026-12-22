@@ -1,0 +1,3 @@
+# Runs that are compared with ActivitySim 1.x's own: none of what day_state.yaml can turn on
+# (docs/day_state.md, "The file is required").
+FEASIBLE_ONLY: False

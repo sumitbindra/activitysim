@@ -129,7 +129,7 @@ def test_a_model_with_formulas_only_1x_evaluates_gives_1x_files(tmp_path):
     add_rows("trip_mode_choice_annotate_trips_preprocessor.csv", [
         ',is_joint,"df[[\'number_of_participants\']].max(axis=1).gt(1)"'])
 
-    common = ["-c", str(overlay), "-c", "configs", "-d", "data"]
+    common = ["-c", str(overlay), "-c", "configs", "-c", str(Path(__file__).parent / "as_1x"), "-d", "data"]
     check = subprocess.run([sys.executable, "-m", "asim_core", "check", "-w", str(mtc), *common],
                            capture_output=True, text=True)
     assert check.returncode == 0 and ", 0 with 1.x's code" in check.stdout, check.stdout[-3000:]

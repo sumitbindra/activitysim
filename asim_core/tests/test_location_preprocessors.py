@@ -18,6 +18,7 @@ import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[2]
+AS_1X = Path(__file__).parent / "as_1x"  # a day_state.yaml that turns nothing on
 MTC = REPO / "activitysim" / "examples" / "prototype_mtc"
 SIMULATION = REPO / "asim_core" / "configs" / "shadow_pricing" / "mtc_simulation"
 HARNESS = REPO / "asim_core" / "harness"
@@ -76,7 +77,8 @@ def _overlay(folder: Path, mp: bool) -> Path:
 def test_location_preprocessors_give_1x_files(mp, tmp_path):
     pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
     overlay = _overlay(tmp_path / "overlay", mp)
-    configs = ["-c", overlay, "-c", SIMULATION, *(["-c", "configs_mp"] if mp else []), "-c", "configs"]
+    configs = ["-c", overlay, "-c", SIMULATION, *(["-c", "configs_mp"] if mp else []), "-c", "configs",
+               "-c", AS_1X]
     common = [*configs, "-d", "data"]
     check = subprocess.run([sys.executable, "-m", "asim_core", "check", "-w", MTC, *map(str, common)],
                            capture_output=True, text=True)

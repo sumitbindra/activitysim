@@ -20,6 +20,13 @@ imports numexpr (pandas uses numexpr inside `pandas.eval` when it is
 installed; asim_core calls `pandas.eval` for 1.x-style arithmetic formulas,
 as 1.x does, so the arithmetic matches).
 
+**This branch, `household-day`, adds one thing:** each household's people and
+cars are kept on one timeline, so its results differ from 1.x's. It needs a
+settings file from you, `day_state.yaml`, and two more steps in `models`; a run
+without them stops and says what to add. [docs/day_state.md](docs/day_state.md)
+explains both, with example files to start from, and how to run without them on
+purpose (the results are then 1.x's).
+
 The rest of this page is for an agency that runs an ActivitySim 1.x model
 and wants to run it with asim_core.
 
@@ -37,7 +44,7 @@ changes nothing else in your environment.
 activitysim`), add it as you added ActivitySim:
 
 ```bash
-uv add "asim-core @ git+https://github.com/sumitbindra/activitysim.git@asim_core#subdirectory=asim_core"
+uv add "asim-core @ git+https://github.com/sumitbindra/activitysim.git@household-day#subdirectory=asim_core"
 ```
 
 **In any other environment your model runs ActivitySim in** (a virtual
@@ -45,7 +52,7 @@ environment or a conda environment, including one with your own build of
 ActivitySim), activate it, then:
 
 ```bash
-uv pip install --no-deps "asim-core @ git+https://github.com/sumitbindra/activitysim.git@asim_core#subdirectory=asim_core"
+uv pip install --no-deps "asim-core @ git+https://github.com/sumitbindra/activitysim.git@household-day#subdirectory=asim_core"
 ```
 
 (`--python <that environment's python>` instead of activating it does the
@@ -60,7 +67,7 @@ after it.
 uv init --python 3.11 asim_project
 cd asim_project
 uv add activitysim
-uv add "asim-core @ git+https://github.com/sumitbindra/activitysim.git@asim_core#subdirectory=asim_core"
+uv add "asim-core @ git+https://github.com/sumitbindra/activitysim.git@household-day#subdirectory=asim_core"
 ```
 
 Name the Python version, as here: uv fetches that Python if the machine

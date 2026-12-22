@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from asim_core.day_state_settings import SettingsError, mode_problems, parse
+from asim_core.day_state_settings import CAR_STEPS, SettingsError, mode_problems, parse
 
 HERE = Path(__file__).resolve().parent
 FILE = HERE.parent / "docs" / "day_state_mwcog.yaml"
@@ -94,18 +94,30 @@ def test_modes_are_the_regions_own():
 
 
 @pytest.mark.skipif(not (MWCOG / "configs" / "settings.yaml").exists(), reason="no MWCOG example")
-@pytest.mark.parametrize("change, status, said", [
-    (lambda s: None, 0, "Each household's day (day_state.yaml):\n  no problems\n"),
-    (lambda s: s["VEHICLES"].pop(CAR), 1, f"VEHICLES.{CAR}: missing"),
-    (_vehicles(**{CAR: ["DRIVEALONEFREE"]}), 1, "did you mean DRIVEALONE?"),
-    (lambda s: s.pop("VEHICLES"), 1, "the household vehicle steps (household_vehicle_tracking) need its VEHICLES"),
-])
-def test_check_says_it_and_a_run_stops_before_its_first_step(tmp_path, change, status, said):
+@pytest.mark.parametrize("change, car_steps, status, said", [
+    (lambda s: None, CAR_STEPS, 0, "Each household's day (day_state.yaml):\n  no problems\n"),
+    (lambda s: s["VEHICLES"].pop(CAR), CAR_STEPS, 1, f"VEHICLES.{CAR}: missing"),
+    (_vehicles(**{CAR: ["DRIVEALONEFREE"]}), CAR_STEPS, 1, "did you mean DRIVEALONE?"),
+    (lambda s: s.pop("VEHICLES"), CAR_STEPS, 1,
+     "the household vehicle steps (household_vehicle_tracking) need its VEHICLES"),
+    (lambda s: None, [], 1, "VEHICLES: the settings' models list needs household_vehicle_tracking, after "
+                            "tour_mode_choice_simulate\n  VEHICLES: the settings' models list needs "
+                            "household_vehicle_tracking_trips, after trip_mode_choice\n"),
+    (None, CAR_STEPS, 1, "there is none in the configs folders ("),
+    (None, [], 1, "To run without it on purpose, as ActivitySim 1.x, put in a day_state.yaml that says "
+                  "FEASIBLE_ONLY: False"),
+    (lambda s: (s.clear(), s.update(FEASIBLE_ONLY=False)), [], 0,
+     "note: turns nothing on: the results are ActivitySim 1.x's"),
+], ids=["a good file", "a list missing", "a wrong mode", "car steps without VEHICLES", "VEHICLES without car steps",
+        "no file, with the car steps", "no file", "a file that turns nothing on"])
+def test_check_says_it_and_a_run_stops_before_its_first_step(tmp_path, change, car_steps, status, said):
+    """``change`` to the file (None: there is no file); ``car_steps``: those the models list has."""
     models = yaml.safe_load((MWCOG / "configs" / "settings.yaml").read_text(encoding="utf-8"))["models"]
-    i = models.index("tour_mode_choice_simulate") + 1
-    (tmp_path / "settings.yaml").write_text(yaml.safe_dump(
-        {"inherit_settings": True, "models": models[:i] + ["household_vehicle_tracking"] + models[i:]}))
-    (tmp_path / "day_state.yaml").write_text(yaml.safe_dump(_changed(change), sort_keys=False))
+    for step in car_steps:
+        models.insert(models.index(CAR_STEPS[step]) + 1, step)
+    (tmp_path / "settings.yaml").write_text(yaml.safe_dump({"inherit_settings": True, "models": models}))
+    if change is not None:
+        (tmp_path / "day_state.yaml").write_text(yaml.safe_dump(_changed(change), sort_keys=False))
     for command in ["check", "run"] if status else ["check"]:
         extra = ["--no-input-checks"] if command == "check" else ["-o", tmp_path / "output"]
         done = subprocess.run([sys.executable, "-m", "asim_core", command, "-w", *map(str, [

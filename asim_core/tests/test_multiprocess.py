@@ -273,7 +273,7 @@ def test_two_processes_data_dictionary_and_skim_usage_as_1x(tmp_path):
          "multiprocess_steps": groups}, sort_keys=False), encoding="utf-8")
     (overlay / "write_data_dictionary.yaml").write_text("txt_format: data_dict.txt\ncsv_format: data_dict.csv\n",
                                                          encoding="utf-8")
-    common = ["-c", str(overlay), "-c", "configs_mp", "-c", "configs", "-d", "data"]
+    common = ["-c", str(overlay), "-c", "configs_mp", "-c", "configs", "-c", str(Path(__file__).parent / "as_1x"), "-d", "data"]
     ours = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(mtc), *common, "-o",
                            str(tmp_path / "asim_core")], capture_output=True, text=True)
     assert ours.returncode == 0, ours.stderr[-3000:]

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
+AS_1X = Path(__file__).parent / "as_1x"  # a day_state.yaml that turns nothing on
 MTC = REPO / "activitysim" / "examples" / "prototype_mtc"
 
 CHECKS = '''
@@ -115,7 +116,8 @@ def test_input_checker_as_1x(max_age, tmp_path):
     raw = pd.read_csv(MTC / "data" / "households.csv", nrows=50)
     raw.rename(columns={"HHID": "household_id", "VEHICL": "auto_ownership"})[
         ["household_id", "auto_ownership"]].to_csv(data / "made_up_tables" / "households_again.csv", index=False)
-    common = ["-c", str(overlay), "-c", "configs", "-d", str(data), "--data_model", str(data_model)]
+    common = ["-c", str(overlay), "-c", "configs", "-c", str(AS_1X), "-d", str(data), "--data_model",
+              str(data_model)]
     ours = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(MTC), *common, "-o",
                            str(tmp_path / "asim_core")], capture_output=True, text=True)
     theirs = subprocess.run([sys.executable, "-m", "activitysim", "run", *common, "-o", str(tmp_path / "asim1")],

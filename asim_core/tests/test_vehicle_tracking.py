@@ -234,12 +234,11 @@ CAR_MODES = ["DRIVEALONEFREE", "DRIVEALONEPAY", "DRIVE_LOC", "DRIVE_LRF", "DRIVE
 TRACED_HH = 703041  # in the 500-household sample, a household with a tour that chooses again
 
 
-def _run_mtc_extended(tmp_path, car_modes_setting: str | float, trips: bool = False, traced_hh: int = TRACED_HH,
+def _run_mtc_extended(tmp_path, car_modes_setting: str | float, traced_hh: int = TRACED_HH,
                       times: str = "hours", together: bool = False, feasible: bool = False,
                       minutes_per_stop=None, drop_offs=None):
-    """MTC extended, 500 households, the step after tour mode choice, household ``traced_hh`` traced. With
-    ``trips``: also the trip step after trip mode choice, and the example's escortee count corrected (finding
-    37: as shipped, MTC extended's trip mode choice never offers drive alone). ``together``:
+    """MTC extended, 500 households, with the two car steps, household ``traced_hh`` traced, and the example's
+    escortee count corrected (finding 37: as shipped, its trip mode choice never offers drive alone). ``together``:
     TRIP_MODES_TOGETHER; ``feasible``: FEASIBLE_ONLY; ``minutes_per_stop``: MINUTES_PER_STOP;
     ``drop_offs``: SCHOOL_DROP_OFFS_BY_CAR."""
     import subprocess
@@ -250,21 +249,19 @@ def _run_mtc_extended(tmp_path, car_modes_setting: str | float, trips: bool = Fa
     models = yaml.safe_load((MTC_EXT / "configs" / "settings.yaml").read_text(encoding="utf-8"))["models"]
     i = models.index("tour_mode_choice_simulate") + 1
     models = models[:i] + ["household_vehicle_tracking"] + models[i:]
-    if trips:
-        j = models.index("trip_mode_choice") + 1
-        models = models[:j] + ["household_vehicle_tracking_trips"] + models[j:]
+    j = models.index("trip_mode_choice") + 1
+    models = models[:j] + ["household_vehicle_tracking_trips"] + models[j:]
     overlay = tmp_path / "overlay"
     overlay.mkdir()
     (overlay / "settings.yaml").write_text(
         f"inherit_settings: True\nhouseholds_sample_size: 500\ntrace_hh_id: {traced_hh}\n"
         + yaml.safe_dump({"models": models}, sort_keys=False), encoding="utf-8")
-    if trips:
-        name = "trip_mode_choice_annotate_trips_preprocessor.csv"
-        text = (MTC_EXT / "configs" / name).read_text(encoding="utf-8")
-        wrong = "apply(lambda x: len(x.split('_')))"
-        if wrong in text:
-            (overlay / name).write_text(text.replace(wrong, "apply(lambda x: len(x.split('_')) if x else 0)"),
-                                        encoding="utf-8")
+    name = "trip_mode_choice_annotate_trips_preprocessor.csv"
+    text = (MTC_EXT / "configs" / name).read_text(encoding="utf-8")
+    wrong = "apply(lambda x: len(x.split('_')))"
+    if wrong in text:
+        (overlay / name).write_text(text.replace(wrong, "apply(lambda x: len(x.split('_')) if x else 0)"),
+                                    encoding="utf-8")
     # the day state's settings: only VEHICLES (1.x's hours, as these tests were written for; nothing else on)
     settings = yaml.safe_load(DAY_STATE.read_text(encoding="utf-8"))
     vehicles = dict(settings["VEHICLES"], TIMES=times, CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR=car_modes_setting,
@@ -583,7 +580,7 @@ TRACED_TRIPS_HH = 824558  # in the 500-household sample, its drive-alone trips l
 
 @pytest.mark.skipif(not (MTC_EXT / "configs" / "settings.yaml").exists(), reason="no MTC extended example")
 def test_mtc_extended_trips_follow_the_car(tmp_path):
-    out, log = _run_mtc_extended(tmp_path, "unavailable", trips=True, traced_hh=TRACED_TRIPS_HH)
+    out, log = _run_mtc_extended(tmp_path, "unavailable", traced_hh=TRACED_TRIPS_HH)
     trips = pd.read_csv(out / "final_trips.csv").set_index("trip_id")
     tours = pd.read_csv(out / "final_tours.csv").set_index("tour_id")
     status = trips["vehicle_tracking"].fillna("")
@@ -630,7 +627,7 @@ def test_mtc_extended_trips_follow_the_car(tmp_path):
 @pytest.mark.parametrize("feasible", [False, True], ids=["cars only", "with FEASIBLE_ONLY"])
 def test_mtc_extended_trip_modes_chosen_together(tmp_path, feasible):
     """TRIP_MODES_TOGETHER: trip mode choice's own choices work for every car, so the trip step only records."""
-    out, log = _run_mtc_extended(tmp_path, "unavailable", trips=True, traced_hh=TRACED_TRIPS_HH, times="minutes",
+    out, log = _run_mtc_extended(tmp_path, "unavailable", traced_hh=TRACED_TRIPS_HH, times="minutes",
                                  together=True, feasible=feasible)
     trips = pd.read_csv(out / "final_trips.csv").set_index("trip_id")
     tours = pd.read_csv(out / "final_tours.csv").set_index("tour_id")
@@ -712,7 +709,7 @@ def test_school_drop_offs_go_by_the_people_in_the_car():
 @pytest.mark.skipif(not (MTC_EXT / "configs" / "settings.yaml").exists(), reason="no MTC extended example")
 def test_mtc_extended_school_drop_offs_by_car(tmp_path):
     """SCHOOL_DROP_OFFS_BY_CAR: with a child aboard, a park-and-ride tour's trips are shared rides in its car."""
-    out, log = _run_mtc_extended(tmp_path, "unavailable", trips=True, times="minutes", together=True, feasible=True,
+    out, log = _run_mtc_extended(tmp_path, "unavailable", times="minutes", together=True, feasible=True,
                                  drop_offs=DROP_OFFS)
     trips = pd.read_csv(out / "final_trips.csv").set_index("trip_id")
     tours = pd.read_csv(out / "final_tours.csv").set_index("tour_id")

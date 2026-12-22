@@ -695,7 +695,7 @@ def test_run_leaves_a_skim_cache_only_where_1x_would(asks, tmp_path):
         encoding="utf-8")
     out = tmp_path / "output"
     res = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(mtc), "-c", str(overlay), "-c",
-                          "configs", "-d", "data", "-o", str(out)], capture_output=True, text=True)
+                          "configs", "-c", str(Path(__file__).parent / "as_1x"), "-d", "data", "-o", str(out)], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr[-3000:]
     caches = sorted(p.name for p in (out / "cache").glob("asim_core_taz_*"))
     assert len(caches) == (1 if asks else 0), caches

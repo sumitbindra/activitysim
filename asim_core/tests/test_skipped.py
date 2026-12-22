@@ -144,7 +144,8 @@ def test_skipped_households_as_1x(folders, tmp_path):
 
     add("auto_ownership.csv", "util_made_up_fail,made-up failure,@(df.index % 250 == 3)," + ",".join(["-999"] * 5))
     add("workplace_location_sample.csv", "util_made_up_fail,made-up failure,@(df.household_id % 257 == 11),-999")
-    common = ["-c", str(overlay), *[a for f in folders for a in ("-c", f)], "-d", "data"]
+    common = ["-c", str(overlay), *[a for f in folders for a in ("-c", f)],
+              "-c", str(Path(__file__).parent / "as_1x"), "-d", "data"]
     ours = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(mtc), *common, "-o",
                            str(tmp_path / "asim_core")], capture_output=True, text=True)
     assert ours.returncode == 0, ours.stderr[-3000:]
@@ -179,7 +180,7 @@ def _mtc_failure_run(tmp_path, rows):
         text = (mtc / "configs" / name).read_text(encoding="utf-8").rstrip("\n") + "\n" + row + "\n"
         (overlay / name).write_text(text, encoding="utf-8")
     run = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(mtc), "-c", str(overlay), "-c",
-                          "configs", "-d", "data", "-o", str(tmp_path / "out")], capture_output=True, text=True)
+                          "configs", "-c", str(Path(__file__).parent / "as_1x"), "-d", "data", "-o", str(tmp_path / "out")], capture_output=True, text=True)
     assert run.returncode == 0, run.stderr[-3000:]
     initial = set(pd.read_csv(mtc / "data" / "households.csv", usecols=["HHID"]).HHID)
     final = set(pd.read_csv(tmp_path / "out" / "final_households.csv", usecols=["household_id"]).household_id)

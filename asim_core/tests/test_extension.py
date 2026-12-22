@@ -14,6 +14,7 @@ import pytest
 from asim_core.extension import load_steps
 
 REPO = Path(__file__).resolve().parents[2]
+AS_1X = Path(__file__).parent / "as_1x"  # a day_state.yaml that turns nothing on
 MTC = REPO / "activitysim" / "examples" / "prototype_mtc"
 
 # a region's step, written for 1.x: skims, a new land use column, a random draw per household
@@ -153,7 +154,7 @@ def test_a_regions_step_written_for_asim_core_gives_1x_files(processes, tmp_path
     (overlay / "settings.yaml").write_text(yaml.safe_dump(
         {"inherit_settings": True, "households_sample_size": 1000, "models": models}, sort_keys=False),
         encoding="utf-8")
-    common = ["-c", overlay, *[a for f in folders for a in ("-c", f)], "-d", "data", "-e", ext]
+    common = ["-c", overlay, *[a for f in folders for a in ("-c", f)], "-c", AS_1X, "-d", "data", "-e", ext]
     check = _run_cli("check", "-w", MTC, *common)
     assert check.returncode == 0, check.stdout[-3000:]
     assert "the region's own, from" in check.stdout and "0 with 1.x's code" in check.stdout, check.stdout
@@ -189,7 +190,7 @@ def test_verify_checks_a_rewritten_step_against_its_1x_version(correct, tmp_path
     (overlay / "settings.yaml").write_text(yaml.safe_dump(
         {"inherit_settings": True, "households_sample_size": 500, "models": models}, sort_keys=False),
         encoding="utf-8")
-    res = _run_cli("verify", "-w", MTC, "-c", overlay, "-c", "configs", "-d", "data", "-e", ext,
+    res = _run_cli("verify", "-w", MTC, "-c", overlay, "-c", "configs", "-c", AS_1X, "-d", "data", "-e", ext,
                    "-o", tmp_path / "verify")
     assert "Steps checked (asim_core_steps against 1.x's code): lot_connectivity_check" in res.stdout, res.stderr
     if correct:
@@ -289,7 +290,8 @@ def test_a_program_that_runs_1x_in_its_own_process_runs_asim_core(tmp_path):
         encoding="utf-8")
     out = tmp_path / "output"
     (out / "log").mkdir(parents=True)  # as 1.x's, the log files go there because the folder is there
-    args = ["-w", MTC, "-c", overlay, "-c", "configs_mp", "-c", "configs", "-d", "data", "-o", out]
+    args = ["-w", MTC, "-c", overlay, "-c", "configs_mp", "-c", "configs", "-c", AS_1X, "-d", "data",
+            "-o", out]
     for _ in range(2):
         res = subprocess.run([sys.executable, program / "launch.py", *map(str, args)], cwd=program,
                              capture_output=True, text=True)

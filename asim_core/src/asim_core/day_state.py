@@ -190,8 +190,9 @@ def vehicle_settings(configs_dirs) -> tuple[DayState, Vehicles]:
     """The day state and its ``VEHICLES`` settings, for the household vehicle steps (an error without them)."""
     day = load(configs_dirs)
     if day is None or day.vehicles is None:
-        raise day_state_settings.SettingsError(f"{day_state_settings.SETTINGS_FILE}: the household vehicle steps "
-                                               "(household_vehicle_tracking) need its VEHICLES settings")
+        none = day_state_settings.missing(configs_dirs)
+        raise day_state_settings.SettingsError(f"{day_state_settings.SETTINGS_FILE}:" + (f"\n  {none}" if none else (
+            " the household vehicle steps (household_vehicle_tracking) need its VEHICLES settings")))
     return day, day.vehicles
 
 

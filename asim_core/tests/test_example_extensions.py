@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
+AS_1X = Path(__file__).parent / "as_1x"  # a day_state.yaml that turns nothing on
 EXAMPLES = REPO / "activitysim" / "examples"
 PORTS = REPO / "asim_core" / "example_extensions"
 
@@ -39,7 +40,7 @@ def test_semcog_steps_written_for_asim_core(tmp_path):
     pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
     model = EXAMPLES / "production_semcog"
     ext = extensions_with_asim_core_steps(model, PORTS / "production_semcog", tmp_path / "extensions")
-    common = ["-c", str(_overlay(tmp_path, 1000)), "-c", "configs", "-d", "data", "-e", str(ext)]
+    common = ["-c", str(_overlay(tmp_path, 1000)), "-c", "configs", "-c", str(AS_1X), "-d", "data", "-e", str(ext)]
     res = subprocess.run([sys.executable, "-m", "asim_core", "verify", "-w", str(model), *common,
                           "-o", str(tmp_path / "verify")], capture_output=True, text=True)
     assert res.returncode == 0, res.stdout[-4000:] + res.stderr[-4000:]
@@ -72,7 +73,8 @@ def test_sandag_steps_written_for_asim_core(tmp_path):
     (overlay / "settings.yaml").write_text("inherit_settings: True\nhouseholds_sample_size: 500\n"
                                            "use_shadow_pricing: False\n", encoding="utf-8")
     res = subprocess.run([sys.executable, "-m", "asim_core", "verify", "-w", str(SANDAG), "-c", str(overlay),
-                          "-c", "configs/common", "-c", "configs/resident", "-d", "data", "-e", str(ext),
+                          "-c", "configs/common", "-c", "configs/resident", "-c", str(AS_1X), "-d", "data",
+                          "-e", str(ext),
                           "-o", str(tmp_path / "verify")], capture_output=True, text=True)
     assert res.returncode == 0, res.stdout[-4000:] + res.stderr[-4000:]
     assert all(s in res.stdout.splitlines()[0] for s in ("av_ownership", "external_workplace_location",

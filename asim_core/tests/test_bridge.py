@@ -19,6 +19,7 @@ from asim_core.runner import Runner, StartupCheckError
 from asim_core.store import Store, Table
 
 REPO = Path(__file__).resolve().parents[2]
+AS_1X = Path(__file__).parent / "as_1x"  # a day_state.yaml that turns nothing on
 MTC = REPO / "activitysim" / "examples" / "prototype_mtc"
 SAVED = REPO / "asim_core" / "work" / "asim1_legacy"
 HARNESS = REPO / "asim_core" / "harness"
@@ -168,7 +169,8 @@ def test_run_command_gives_1x_files(bridge, tmp_path):
     output file 1.x's, with or without steps run in 1.x through the bridge."""
     _saved_run()
     named = [a for s in bridge for a in ("--bridge", s)]
-    res = _run_cli("run", "-w", MTC, "-c", "configs", "-d", "data", "-o", tmp_path / "out", *named)
+    res = _run_cli("run", "-w", MTC, "-c", "configs", "-c", AS_1X, "-d", "data", "-o",
+                   tmp_path / "out", *named)
     assert res.returncode == 0, res.stderr[-3000:]
     different, n = _compare(tmp_path / "out", SAVED)
     assert n >= 39 and not different, different
@@ -215,7 +217,7 @@ def test_a_regions_own_step_runs_from_its_extensions(tmp_path):
     models.insert(models.index("initialize_households") + 1, "lot_connectivity_check")
     (overlay / "settings.yaml").write_text(yaml.safe_dump({"inherit_settings": True, "models": models},
                                                           sort_keys=False), encoding="utf-8")
-    common = ["-c", overlay, "-c", "configs", "-d", "data", "-e", ext]
+    common = ["-c", overlay, "-c", "configs", "-c", AS_1X, "-d", "data", "-e", ext]
     check = _run_cli("check", "-w", MTC, *common)
     assert check.returncode == 0 and "lot_connectivity_check" in check.stdout and "1 with 1.x's code" in check.stdout
     ours = _run_cli("run", "-w", MTC, *common, "-o", tmp_path / "asim_core")
@@ -237,7 +239,7 @@ def test_steps_1x_syncs_across_processes_are_not_bridged_in_worker_processes(tmp
     test_configs.mkdir()
     (test_configs / "settings.yaml").write_text("inherit_settings: True\nuse_shadow_pricing: True\n",
                                                 encoding="utf-8")
-    model = ["-w", MTC, "-c", test_configs, "-c", "configs_mp", "-c", "configs", "-d", "data",
+    model = ["-w", MTC, "-c", test_configs, "-c", "configs_mp", "-c", "configs", "-c", AS_1X, "-d", "data",
              "--bridge", "workplace_location"]
     res = _run_cli("check", *model, "--out", tmp_path / "check.txt")
     assert res.returncode == 1
@@ -276,7 +278,8 @@ def test_run_traces_the_origin_of_trace_od(tmp_path):
     overlay = tmp_path / "overlay"
     overlay.mkdir()
     (overlay / "settings.yaml").write_text("inherit_settings: True\ntrace_od: [5, 11]\n", encoding="utf-8")
-    res = _run_cli("run", "-w", MTC, "-c", overlay, "-c", "configs", "-d", "data", "-o", tmp_path / "out")
+    res = _run_cli("run", "-w", MTC, "-c", overlay, "-c", "configs", "-c", AS_1X, "-d", "data", "-o",
+                   tmp_path / "out")
     assert res.returncode == 0, res.stderr[-3000:]
     trace = pd.read_csv(tmp_path / "out" / "asim_core" / "trace" / "compute_accessibility.origin_5.csv")
     assert set(trace.origin) == {5} and 11 in set(trace.destination) and "_auPkTime" in trace.columns

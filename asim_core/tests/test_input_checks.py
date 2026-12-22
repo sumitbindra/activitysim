@@ -21,6 +21,7 @@ from asim_core.inputs.checks import Report
 from asim_core.inputs.reader import input_tables_from_settings, read_tables, recode_order, to_pandas
 
 REPO = Path(__file__).resolve().parents[2]
+AS_1X = Path(__file__).parent / "as_1x"  # a day_state.yaml that turns nothing on
 EXAMPLES = REPO / "activitysim/examples"
 OURS = REPO / "asim_core/configs"
 
@@ -477,7 +478,7 @@ def _check_command(*args):
 def test_check_command_runs_the_input_checks(tmp_path):
     pytest.importorskip("tables")
     mtc = EXAMPLES / "prototype_mtc"
-    ok = _check_command("-w", mtc, "-c", "configs", "-d", "data")
+    ok = _check_command("-w", mtc, "-c", "configs", "-c", AS_1X, "-d", "data")
     assert ok.returncode == 0, ok.stdout[-3000:] + ok.stderr[-3000:]
     assert "Input checks: 0 errors, 0 warnings" in ok.stdout, ok.stdout[-3000:]
 
@@ -488,15 +489,15 @@ def test_check_command_runs_the_input_checks(tmp_path):
         df.loc[df.index[3], raw("RETEMPN")] = -5
 
     _rewrite(data, [mtc / "configs"], "land_use", negative)
-    bad = _check_command("-w", mtc, "-c", "configs", "-d", data)
+    bad = _check_command("-w", mtc, "-c", "configs", "-c", AS_1X, "-d", data)
     assert bad.returncode == 1, bad.stdout[-3000:]
     assert "land_use.RETEMPN: negative values in a size term" in bad.stdout, bad.stdout[-3000:]
 
-    skipped = _check_command("-w", mtc, "-c", "configs", "-d", data, "--no-input-checks")
+    skipped = _check_command("-w", mtc, "-c", "configs", "-c", AS_1X, "-d", data, "--no-input-checks")
     assert skipped.returncode == 0, skipped.stdout[-3000:]
     assert "Input checks" not in skipped.stdout
 
-    tables_only = _check_command("-w", mtc, "-c", "configs", "-d", data, "--no-skim-checks")
+    tables_only = _check_command("-w", mtc, "-c", "configs", "-c", AS_1X, "-d", data, "--no-skim-checks")
     assert tables_only.returncode == 1 and "Skims not checked" in tables_only.stdout, tables_only.stdout[-3000:]
 
 

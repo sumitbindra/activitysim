@@ -257,7 +257,7 @@ def test_psrc_example_as_1x(tmp_path):
     from asim_core.output_compare import compare_output_files
 
     psrc = Path(__file__).resolve().parents[2] / "activitysim" / "examples" / "placeholder_psrc"
-    common = ["-c", "configs", "-d", "data"]
+    common = ["-c", "configs", "-c", str(Path(__file__).parent / "as_1x"), "-d", "data"]
     check = subprocess.run([sys.executable, "-m", "asim_core", "check", "-w", str(psrc), *common],
                            capture_output=True, text=True)
     assert check.returncode == 0 and ", 0 with 1.x's code" in check.stdout, check.stdout[-3000:]

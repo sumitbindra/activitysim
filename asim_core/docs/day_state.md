@@ -36,8 +36,30 @@ in minutes:
 Times are in the region's own periods (`network_los.yaml`'s
 `skim_time_periods`): hours for MTC, half hours for MWCOG and ARC.
 
-One settings file, `day_state.yaml`, turns each part on. Without it, runs give
-1.x's results exactly. The MTC examples' file is `docs/day_state.yaml`.
+## The file is required
+
+One settings file, `day_state.yaml` in one of the model's configs folders, turns
+each part on. asim_core can't fill it in: it names the region's own modes and
+skims. Without it a run stops before its first step, and `asim_core check` fails,
+saying what to add:
+
+1. **`day_state.yaml`.** Start from the example closest to your model:
+   `docs/day_state.yaml` (the MTC examples), `docs/day_state_mwcog.yaml` or
+   `docs/day_state_arc.yaml`. Put in your own modes and skims.
+2. **The two car steps**, in the `models` list of `settings.yaml`:
+   `household_vehicle_tracking` right after `tour_mode_choice_simulate`, and
+   `household_vehicle_tracking_trips` right after `trip_mode_choice`. A run whose
+   file has `VEHICLES` stops if either is missing: no car would be followed.
+
+To run without any of it on purpose, for example to compare with 1.x, put in a
+`day_state.yaml` with one line, and leave the car steps out:
+
+```yaml
+FEASIBLE_ONLY: False
+```
+
+The results are then 1.x's exactly, and the run's log says that the file turns
+nothing on.
 
 The example files choose a tour's trip modes together (`TRIP_MODES_TOGETHER`),
 offer only the numbers of stops that fit (`MINUTES_PER_STOP`) and let late trips
@@ -52,6 +74,7 @@ without `LATE_TRIPS_LEAVE_LATER`.
 and the rules between them. `asim_core check` reports what is wrong, and a run
 stops before its first step instead of giving different results:
 
+- no file, or `VEHICLES` without its steps (above);
 - a setting that is misspelled or doesn't exist, or a value of the wrong type;
 - a setting that must be given and isn't. The lists of modes that use a car have
   no defaults: each region names its own;

@@ -20,6 +20,7 @@ from asim_core.processes import ONE_PROCESS
 from asim_core.skims import ZonePairs
 
 REPO = Path(__file__).resolve().parents[2]
+AS_1X = Path(__file__).parent / "as_1x"  # a day_state.yaml that turns nothing on
 WORK = REPO / "asim_core/work/pnr"
 MTC = REPO / "activitysim/examples/prototype_mtc/configs"
 RANDOM = REPO / "asim_core/configs/park_and_ride/mtc_random"
@@ -190,7 +191,8 @@ def test_logsum_preprocessor_sees_the_lot_column_as_1x(tmp_path):
     text = (MTC / pre).read_text(encoding="utf-8").rstrip("\n")
     (overlay / pre).write_text(text + "\n,ivot,\"ivot * (1.0 if 'pnr_zone_id' in df.columns else 3.0)\"\n",
                                encoding="utf-8")
-    common = ["-c", str(overlay), "-c", str(WORK / "configs"), "-c", "configs", "-d", str(WORK / "data")]
+    common = ["-c", str(overlay), "-c", str(WORK / "configs"), "-c", "configs", "-c", str(AS_1X), "-d",
+              str(WORK / "data")]
     ours = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(mtc), *common, "-o",
                            str(tmp_path / "asim_core")], capture_output=True, text=True)
     assert ours.returncode == 0, ours.stderr[-3000:]
@@ -315,7 +317,7 @@ def test_region_lot_choice_under_its_own_name(lots, tmp_path):
     (ext / "asim_core_steps.py").write_text(_EXT_ASIM_CORE, encoding="utf-8")
     mtc = REPO / "activitysim/examples/prototype_mtc"
     result = verify_steps(["-w", str(mtc), "-c", str(overlay), "-c", str(WORK / "configs"), "-c", "configs",
-                           "-d", str(data), "-e", str(ext)], tmp_path / "verify", ext=[ext], models=models)
+                           "-c", str(AS_1X), "-d", str(data), "-e", str(ext)], tmp_path / "verify", ext=[ext], models=models)
     assert result.steps == ["made_up_lot_reach", "made_up_lot_choice"]
     assert result.same, result.report()
     tours = pd.read_csv(result.runs["asim_core_steps"] / "final_tours.csv")

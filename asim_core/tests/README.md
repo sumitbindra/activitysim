@@ -10,6 +10,9 @@ saved under `asim_core/work/` (not in the repository: they are made on your
 machine with `harness/run_asim1.py`). A test whose run isn't there is
 skipped and says which run it needs.
 
+A run needs a `day_state.yaml` (`docs/day_state.md`). The tests that compare
+with 1.x add `tests/as_1x` to their configs folders: its file turns nothing on.
+
 `harness/run_asim1.py` runs 1.x on an example model with the settings that
 make its results reproducible (one thread per process; numexpr's arithmetic
 off with `--patch no_numexpr`) and saves every step. Run these from the

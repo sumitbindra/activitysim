@@ -254,21 +254,25 @@ def _plan(args, configs, data_dirs, ext, output_dir):
     return settings, models, households, spec, components, not_built
 
 
-def _day_state(configs, components) -> tuple[list[str], list[str]] | None:
+def _day_state(configs, components, models) -> tuple[list[str], list[str]]:
     """
-    ``day_state.yaml``'s modes against tour and trip mode choice's own: (problems, notes); None: not used. The
-    rest of the file was checked as the steps were built.
+    Is ``day_state.yaml`` there, with the steps it needs and the modes tour and trip mode choice have: (problems,
+    notes). The rest of the file was checked as the steps were built.
     """
     from . import day_state_settings
     from .components.tour_mode_choice import STEP as TOUR_MODES
     from .components.trip_mode_choice import STEP as TRIP_MODES
 
+    none = day_state_settings.missing(configs)
+    if none:
+        return [none], []
     settings = day_state_settings.read(configs)
     if settings is None or not settings.on:
-        return None
+        return [], ["turns nothing on: the results are ActivitySim 1.x's"]
     modes = [getattr(components[step].info.get("model"), "alternatives", None) if step in components else None
              for step in (TOUR_MODES, TRIP_MODES)]
-    return day_state_settings.mode_problems(settings, *modes)
+    problems, notes = day_state_settings.mode_problems(settings, *modes)
+    return day_state_settings.step_problems(settings, models) + problems, notes
 
 
 def _worker_steps(settings, models, args) -> set[str]:
@@ -341,12 +345,10 @@ def check_model(args) -> int:
     if skim_problems:
         lines.append("\nSkims (network_los.yaml): " + "; ".join(skim_problems))
         status = 1
-    day = _day_state(configs, components)
-    if day is not None:
-        problems, notes = day
-        lines += ["", "Each household's day (day_state.yaml):", *(f"  {p}" for p in problems or ["no problems"]),
-                  *(f"  note: {n}" for n in notes)]
-        status = max(status, int(bool(problems)))
+    problems, notes = _day_state(configs, components, models)
+    lines += ["", "Each household's day (day_state.yaml):", *(f"  {p}" for p in problems or ["no problems"]),
+              *(f"  note: {n}" for n in notes)]
+    status = max(status, int(bool(problems)))
     startup, status_startup = _startup_check(models, components)
     lines += startup
     status = max(status, status_startup)
@@ -494,7 +496,7 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
         raise SystemExit("asim_core: " + "\n".join(
             f"{step} {_cross_process_message(step, why, components[step].info.get('reason'))}"
             for step, why in blocked.items()))
-    problems, notes = _day_state(configs, components) or ([], [])
+    problems, notes = _day_state(configs, components, models)
     if problems:
         raise SystemExit("asim_core: day_state.yaml:\n" + "\n".join(f"  {p}" for p in problems))
     for note in notes:
