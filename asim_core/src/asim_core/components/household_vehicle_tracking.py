@@ -89,7 +89,8 @@ import numpy as np
 import pandas as pd
 
 from ..component import SKIMS, Component
-from ..day_state import DropOffs, fallback_cars, passenger_tours, tour_times, vehicle_settings
+from ..day_state import (FREE_FROM, HOME_BY, DropOffs, fallback_cars, passenger_tours, tour_times,
+                         vehicle_settings)
 from ..spec.legacy import read_settings
 from .tour_mode_choice import escortee_tour_modes, tour_mode_choice_component
 
@@ -97,6 +98,7 @@ logger = logging.getLogger("asim_core.household_vehicle_tracking")
 
 STEP = "household_vehicle_tracking"
 TIMELINE_COLUMNS = ["person_id", "origin", "destination"]  # the tours' minutes on their people's day (day_state)
+CAR_COLUMNS = ["vehicle_id", "leave", "back"]  # TOUR_BY_TOUR's cars_in_use: the settled tours' cars, and when
 
 TOUR_COLUMNS = ["household_id", "tour_category", "start", "end", "tour_mode", "selected_vehicle"]
 VEHICLE_COLUMNS = ["household_id", "vehicle_type", "vehicle_num"]
@@ -137,15 +139,18 @@ def ride_with_chauffeur(tour_ids, escorted: dict, applies, status, selected, non
 
 def track_vehicles(tours: pd.DataFrame, vehicles: pd.DataFrame, *, shared_ride_modes, non_household: str,
                    carpool_together: bool = True, escorted: dict | None = None,
-                   minutes: pd.DataFrame | None = None, passengers=None) -> pd.DataFrame:
+                   minutes: pd.DataFrame | None = None, passengers=None,
+                   in_use: pd.DataFrame | None = None, first: str = "leave") -> pd.DataFrame:
     """
     The tracking rules, on whole tables: ``tours`` indexed by tour ID with TOUR_COLUMNS
     (and ``parent_tour_id`` if there are at-work subtours), ``vehicles`` indexed by vehicle
     ID with VEHICLE_COLUMNS; ``escorted``: {escorted child's school tour: chauffeur's tour}
     (``chauffeur_tours``), tours that take no car from home. ``minutes``: each tour's ``leave``, ``latest``
     and ``back`` minutes (day_state.tour_times), the times compared instead of hours. ``passengers``: for each
-    tour, whether no one on it can drive (day_state.passenger_tours): it takes no car. Returns, in the tours' order,
-    ``vehicle_id``, ``vehicle_tracking`` and ``selected_vehicle`` (as plain values).
+    tour, whether no one on it can drive (day_state.passenger_tours): it takes no car. ``in_use``: when cars are
+    already out (``CAR_COLUMNS``, with ``minutes``; TOUR_BY_TOUR): a tour takes them before or after. ``first``:
+    with ``minutes``, who takes a car first: who can ``leave`` first, or who must (``latest``). Returns, in the
+    tours' order, ``vehicle_id``, ``vehicle_tracking`` and ``selected_vehicle`` (as plain values).
     """
     escorted = escorted or {}
     selected = tours["selected_vehicle"].astype(object)
@@ -175,13 +180,18 @@ def track_vehicles(tours: pd.DataFrame, vehicles: pd.DataFrame, *, shared_ride_m
     order = pd.DataFrame({
         "pos": pos,
         "hh": tours["household_id"].to_numpy()[pos],
-        "start": (leave_at if timed else tours["start"].to_numpy())[pos],
+        "start": ((latest_at if first == "latest" else leave_at) if timed else tours["start"].to_numpy())[pos],
         "rank": tours["tour_category"].astype(object).map(CATEGORY_ORDER).fillna(2).to_numpy()[pos],
         "id": tours.index.to_numpy()[pos],
     }).sort_values(["hh", "start", "rank", "id"], kind="stable")
     shared = tours["tour_mode"].astype(object).isin(list(shared_ride_modes)).to_numpy()
     ends = tours["end"].to_numpy()
     starts = tours["start"].to_numpy()
+
+    taken: dict = {}  # vehicle ID -> when it is already out
+    if in_use is not None:
+        for vid, *out in in_use.sort_values("leave")[CAR_COLUMNS].itertuples(index=False):
+            taken.setdefault(vid, []).append(out)
 
     uses = {}  # vehicle ID -> times it leaves home
     hh_now = None
@@ -204,6 +214,10 @@ def track_vehicles(tours: pd.DataFrame, vehicles: pd.DataFrame, *, shared_ride_m
                 out_selected[p] = dict(fleet)[vid]
                 continue
         free = [(vid, vtype) for vid, vtype in fleet if back[vid] <= by]
+        if taken:
+            waits = {vid: _wait(taken.get(vid, ()), max(leave, back[vid]), by, home + max(0.0, back[vid] - leave))
+                     for vid, _ in free}
+            free = [(vid, vtype) for vid, vtype in free if waits[vid] is not None]
         same_type = [vid for vid, vtype in free if vtype == want]
         if same_type:
             vid, status = same_type[0], KEPT
@@ -213,6 +227,8 @@ def track_vehicles(tours: pd.DataFrame, vehicles: pd.DataFrame, *, shared_ride_m
             out_status[p], out_selected[p] = NO_CAR, non_household
             continue
         back[vid] = home + max(0.0, back[vid] - leave) if timed else end  # it waits for the car if need be
+        if taken:
+            back[vid] += waits[vid]
         out_at[vid] = (start, bool(shared[p]))
         uses[vid] = uses.get(vid, 0) + 1
         out_vehicle[p], out_status[p] = vid, status
@@ -235,6 +251,17 @@ def track_vehicles(tours: pd.DataFrame, vehicles: pd.DataFrame, *, shared_ride_m
                            "selected_vehicle": out_selected}, index=tours.index)
     result.attrs["vehicle_uses"] = uses
     return result
+
+
+def _wait(taken, leave, by, home) -> float | None:
+    """The minutes a tour that can leave at ``leave`` waits for a car already out at times (``taken``: from, to,
+    in order) to be home again before the car's next use; None: it would have to leave after ``by``."""
+    wait = 0.0
+    for out, back in taken:
+        if home + wait <= out:
+            break
+        wait = max(wait, back - leave)
+    return wait if leave + wait <= by else None
 
 
 def vehicle_for_mode(modes, *, car_modes, shared_ride_modes, non_household: str) -> np.ndarray:
@@ -322,7 +349,9 @@ def household_vehicle_tracking(configs_dirs) -> Component:
         if "escort_bundles" in available:  # school escorting: escorted children ride in their chauffeur's car
             needs["escort_bundles"] = {"school_tour_ids", "chauf_tour_id"}
         if timed:  # each tour's minutes on its people's day: the travel by its mode, every person's tours
-            needs["tours"] |= set(TIMELINE_COLUMNS)
+            needs["tours"] |= set(TIMELINE_COLUMNS) | ({FREE_FROM, HOME_BY} & tours_have)
+            if "cars_in_use" in available:
+                needs["cars_in_use"] = set(CAR_COLUMNS)
             if "joint_tour_participants" in available:
                 needs["joint_tour_participants"] = {"tour_id", "person_id"}
             needs[SKIMS] = day.travel.skim_names()
@@ -358,7 +387,8 @@ def household_vehicle_tracking(configs_dirs) -> Component:
                   else None)
         result = track_vehicles(tours, vehicles, shared_ride_modes=shared_ride_modes,
                                 non_household=non_household, carpool_together=carpool_together,
-                                escorted=escorted, minutes=minutes, passengers=riders)
+                                escorted=escorted, minutes=minutes, passengers=riders,
+                                in_use=ctx.table_frame("cars_in_use", CAR_COLUMNS) if ctx.has("cars_in_use") else None)
         status = result["vehicle_tracking"].to_numpy(dtype=object).copy()
         vehicle = result["selected_vehicle"].to_numpy(dtype=object).copy()
         modes_before = tours["tour_mode"].astype(object).to_numpy()

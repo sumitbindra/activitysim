@@ -29,7 +29,7 @@ import numpy as np
 import pandas as pd
 
 from . import day_state
-from .day_state import BIG, DayState
+from .day_state import BIG, FREE_FROM, HOME_BY, DayState
 
 
 def minutes_per_stop(setting, modes, default_mode) -> np.ndarray:
@@ -109,6 +109,10 @@ class StopCountFit:
             self.turn = turn
         P, dwell = self.period, self.dwell
         self.gone, latest = np.full(len(tours), BIG), np.full(len(tours), BIG)
+        self.free_from = np.full(len(tours), -BIG)
+        if FREE_FROM in tours:  # TOUR_BY_TOUR: the tours already settled before and after each
+            self.free_from = np.nan_to_num(tours[FREE_FROM].to_numpy(dtype=np.float64), nan=-BIG)
+            self.gone = np.nan_to_num(tours[HOME_BY].to_numpy(dtype=np.float64), nan=BIG) + dwell
         for k in range(int(self.turn.max(initial=-1)), -1, -1):  # back from each day's last tour
             rows = np.flatnonzero(self.turn == k)
             homeward = np.minimum((self.end[rows] + 1) * P - 1, self.gone[rows] - dwell - self.home[rows])
@@ -171,7 +175,7 @@ class StopCountFit:
         """Each tour's alternative. ``pick(rows, offered)`` chooses for the tours at ``rows``."""
         P = self.period
         chosen = np.full(len(self.start), -1, dtype=np.int64)
-        ready = np.full(len(self.start), -BIG)  # when the people of each tour are all back from the tours before
+        ready = self.free_from.copy()  # when the people of each tour are all back from the tours before
         after, before = self.prev
         for k in range(int(self.turn.max(initial=-1)) + 1):
             rows = np.flatnonzero(self.turn == k)

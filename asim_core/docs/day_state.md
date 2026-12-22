@@ -666,6 +666,71 @@ later, and 1,469 start and end in the same hour. Tour scheduling gives them
 less than an hour before stop frequency adds their stops. Stop frequency reads
 the tour's duration, so it can't simply come first.
 
+## Tour by tour
+
+`TOUR_BY_TOUR: True` (off unless set) builds each person's day one tour at a
+time (`src/asim_core/tour_rounds.py`).
+
+1.x takes all tours through one step before any goes on to the next, so the
+hours of a person's later tours are fixed before anyone knows how long the
+earlier ones take. With the option, the steps up to tour scheduling run as
+before and every tour has its planned hours. The steps after it, tour mode
+choice to trip mode choice, then run in rounds, in the order 1.x schedules
+tours: mandatory, joint, then the others, a person's tours of each kind one at a
+time. In each round a tour is:
+
+1. **placed:** at its planned hours if they still fit between the tours already
+   settled, or else at the nearest hours that do (the whole tour later, then
+   earlier, then shorter);
+2. **worked out** by the region's own steps, settings and random draws;
+3. **settled:** a trip that can't leave in its hour leaves in the first one it
+   can, and the tour ends when it really does. If that would make a person late
+   for a tour already settled, its trips leave earlier, or the whole tour moves.
+
+Later rounds plan around the settled tours' minutes, for their people and their
+household cars. No tour is dropped: one that fits nowhere keeps its hours and is
+counted. `tour_rounds.csv`, next to the run's log, has the counts by round.
+
+The option works with or without `FEASIBLE_ONLY` and `MINUTES_PER_STOP`. It needs
+1.x's `trip_scheduling`, so not ARC's own trip scheduling steps, and doesn't
+support school escorting yet (MTC extended); both stop the run with a message.
+
+### Results
+
+The examples' settings, without the option and with it. "Pushed at the end" is
+the simplest alternative: the run without the option, each late trip then moved
+to the first hour it can leave in.
+
+| MWCOG, 51,736 tours | without | pushed at the end | tour by tour |
+|---|---|---|---|
+| trips that can't leave in their hour (1.x: 3,425) | 833 | 9 | 6 |
+| tours that overlap | 3 | | 0 |
+| tours with other hours than without | | 559 | 598 |
+| of them, work and school tours that start at another hour | | 111 | 53 |
+
+| Late trips | without | pushed at the end | tour by tour |
+|---|---|---|---|
+| SANDAG | 150 | 0 | 0 |
+| PSRC | 81 | 0 | 0 |
+
+- **What is left:** the 6 late trips are two people's, each with a tour from
+  the day's first half hours to its last and other tours besides.
+- **Without `FEASIBLE_ONLY` and `MINUTES_PER_STOP`,** 1.x's own stops and times
+  with only the car steps and the rounds: 3,425 late trips become 9, and 4.2% of
+  tours have other hours, mostly an end one half hour later.
+- **Pushing late trips at the end does nearly as well** on late trips. What the
+  rounds add: work and school keep their hours more often, and the tours' modes
+  and stops are chosen knowing the time they have.
+- **Work and school get the car first.** Without the option, the first tour to
+  leave has it. In SANDAG, 192 mandatory tours gain a household car, 1,491 others
+  lose it, and drive alone falls 0.3 points among tours and 0.4 among trips
+  (MWCOG 0.1). A region would check that against its calibration.
+- **Cars two tours of one round both want** aren't settled together. Cars that no
+  order of their tours makes work: SANDAG 1 (7 without the option), PSRC 2 (3),
+  MWCOG 0 (0).
+- **Cost:** MWCOG's run takes 65 s instead of 45 s, because the steps after
+  tour scheduling run once per round.
+
 ## What a full redesign would add
 
 - **Derive a tour's end from its trips:** let trip scheduling move a tour's

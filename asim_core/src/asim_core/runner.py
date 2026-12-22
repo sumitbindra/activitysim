@@ -247,7 +247,12 @@ class Runner:
         logger.info("run: %d step%s%s", len(plan), "" if len(plan) == 1 else "s", f" ({start_note})" if start_note else "")
         run_t0 = time.perf_counter()
 
+        rounds = self._rounds(plan)
         for i, (step, mode) in enumerate(plan):
+            if rounds is not None and rounds[0] <= i <= rounds[1]:
+                if i == rounds[0]:
+                    self._run_rounds([s for s, _ in plan[i:rounds[1] + 1]], store, computed_cols, report, profiler)
+                continue
             logger.info("%s: started (step %d of %d)%s", step, i + 1, len(plan),
                         "" if mode == COMPUTED else ", replayed from 1.x")
             t0 = time.perf_counter()
@@ -309,6 +314,30 @@ class Runner:
                     f"{time.perf_counter() - run_t0:,.1f}")
         return report
 
+    def _rounds(self, plan) -> tuple[int, int] | None:
+        """TOUR_BY_TOUR: the plan's steps that run in rounds (``tour_rounds``), first and last; None: none do."""
+        if self.day is None or not self.day.tour_by_tour:
+            return None
+        from .tour_rounds import block
+
+        return block(plan)
+
+    def _run_rounds(self, steps, store: Store, computed_cols, report, profiler) -> None:
+        """TOUR_BY_TOUR: these steps for a few tours at a time, in the order of priority (``tour_rounds``)."""
+        from . import tour_rounds
+
+        logger = log.setup()
+        logger.info("tour by tour: %s to %s in rounds", steps[0], steps[-1])
+        t0 = time.perf_counter()
+        self.history += tour_rounds.run(self, steps, store, computed_cols, report.warnings, profiler)
+        logger.info("tour by tour: done in %.1f s; %s", time.perf_counter() - t0,
+                    log.tables_rows(store, ["tours", "trips"]))
+        if self.day.checks:
+            self._check_day(steps[-1], store)
+        for step in steps:
+            if self.on_step_done is not None:
+                self.on_step_done(step, sum(r.wall_s for r in profiler.records if r.step == step))
+
     def _check_day(self, step, store: Store) -> None:
         """Every person's day after ``step`` (day_state.py): each check's count, logged and kept."""
         from .day_state import check_day
@@ -332,7 +361,7 @@ class Runner:
             return self.declared_skims
         return declared_skims(resolved)
 
-    def _run_component(self, step, store: Store, needs, computed_cols, warnings=None) -> list[str]:
+    def _run_component(self, step, store: Store, needs, computed_cols, warnings=None, save=None) -> list[str]:
         comp = self.components[step]
         if SKIMS in needs and not self._zones_checked and "land_use" in store:
             from .skims import check_zone_order
@@ -378,7 +407,7 @@ class Runner:
             for column, values in cols.items():
                 store[table].set_column(column, values)
                 computed_cols[table][column] = ids
-            if self.save_outputs:  # (copy=False: the table's own arrays written, no copy of them)
+            if self.save_outputs if save is None else save:  # (copy=False: the table's own arrays written, no copy of them)
                 write_frame(store[table].to_pandas(list(cols), copy=False), self.out_dir / "state" / step, table)
         return list(outputs)  # the tables the step wrote
 

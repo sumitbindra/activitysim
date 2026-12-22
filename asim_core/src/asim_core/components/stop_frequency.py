@@ -45,7 +45,7 @@ import numpy as np
 import pandas as pd
 
 from ..component import SKIMS, Component, MissingInputError, StepContext
-from ..day_state import load as load_day_state
+from ..day_state import IN_ROUND, load as load_day_state
 from ..logit import FormulaValues
 from ..skims import time_periods_from_settings
 from ..spec.legacy import find_config_file, load_choice_model, load_global_constants, load_top_settings, read_settings
@@ -253,6 +253,11 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
                 v = bound.function(c, skims, n, TableLookup(ctx), None, {})
             for target in bound.targets:
                 cols[target] = annotate._update(cols.get(target), np.asarray(v[target]))
+        mine = np.arange(n)
+        if IN_ROUND in ctx.column_names("tours"):  # TOUR_BY_TOUR: every tour is counted, the round's choose
+            mine = np.flatnonzero(ctx.column("tours", IN_ROUND))
+            cols = {k: v[mine] if np.ndim(v) else v for k, v in cols.items()}
+            ids, n = ids[mine], len(mine)
         purpose = np.asarray(plain(cols[segment_col]), dtype=object)
 
         chosen = np.full(n, None, dtype=object)
@@ -274,7 +279,7 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
             chosen[rows] = np.asarray(d.alternatives, dtype=object)[np.where(bad, 0, ctx.engine.choose(probs, rands))]
             waiting.append((rows, list(d.alternatives), probs, bad, rands))
 
-        tours = ctx.table_frame("tours")
+        tours = ctx.table_frame("tours").iloc[mine]
         if fit_day and n and not pd.isna(chosen).any():
             chosen = stops_in_time(ctx, tours, chosen, waiting)
         if all(a == chosen_from[0] for a in chosen_from):  # 1.x's concat keeps the shared categories

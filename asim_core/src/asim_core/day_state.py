@@ -67,6 +67,9 @@ BIG = 1e9  # minutes: no bound
 PERIOD = 60  # minutes in a period
 HOURS = 25  # periods in the day, and one past it (MTC: 0..24)
 logger = logging.getLogger("asim_core.day_state")
+# TOUR_BY_TOUR (tour_rounds.py): the time a round's tours have, as columns of the tours table (minutes): when their
+# people are free, after the tours already settled, and when they must be home; and which tours are in the round
+FREE_FROM, HOME_BY, IN_ROUND = "free_from", "home_by", "in_round"
 
 
 # --------------------------------------------------------------------------- settings and travel
@@ -146,6 +149,8 @@ class DayState:
     travel: TravelTimes
     vehicles: Vehicles | None = None  # VEHICLES: the household cars' settings (household_vehicle_tracking*)
     minutes_per_stop: float | dict | None = None  # MINUTES_PER_STOP: stop frequency offers what fits (stop_counts)
+    tour_by_tour: bool = False  # TOUR_BY_TOUR: the steps after tour scheduling run in rounds (tour_rounds)
+    tdd_alternatives: Path | None = None  # 1.x's scheduling options (TOUR_BY_TOUR)
     counts: dict = field(default_factory=dict)  # step -> what happened (options offered, fallbacks)
 
     def note(self, step: str, **counts):
@@ -161,9 +166,9 @@ class DayState:
 
 
 def load(configs_dirs) -> DayState | None:
-    """The day state, or None (no ``day_state.yaml``, or FEASIBLE_ONLY, CHECKS and VEHICLES all off)."""
+    """The day state, or None (no ``day_state.yaml``, or everything in it off)."""
     from .skims import time_periods_from_settings
-    from .spec.legacy import read_settings
+    from .spec.legacy import find_config_file, read_settings
 
     global PERIOD, HOURS
     s = day_state_settings.read(configs_dirs)
@@ -174,7 +179,10 @@ def load(configs_dirs) -> DayState | None:
     HOURS = int(tp.get("time_window", 1440)) // PERIOD + 1
     return DayState(feasible_only=s.FEASIBLE_ONLY, checks=s.CHECKS, dwell=s.DWELL_MINUTES,
                     travel=TravelTimes(s, time_periods_from_settings(configs_dirs)), vehicles=s.VEHICLES,
-                    minutes_per_stop=s.MINUTES_PER_STOP)
+                    minutes_per_stop=s.MINUTES_PER_STOP, tour_by_tour=s.TOUR_BY_TOUR,
+                    tdd_alternatives=find_config_file([Path(d) for d in configs_dirs],
+                                                      "tour_departure_and_duration_alternatives.csv")
+                    if s.TOUR_BY_TOUR else None)
 
 
 def vehicle_settings(configs_dirs) -> tuple[DayState, Vehicles]:
@@ -377,7 +385,7 @@ class TripFit:
     """
 
     TRIP_COLUMNS = ["person_id", "tour_id", "outbound", "trip_num", "depart", "origin", "destination"]
-    TOUR_COLUMNS = ["person_id", "tour_category", "start", "end", "parent_tour_id"]
+    TOUR_COLUMNS = ["person_id", "tour_category", "start", "end", "parent_tour_id", FREE_FROM, HOME_BY]
 
     def __init__(self, ctx, day: DayState, trips: pd.DataFrame, tours: pd.DataFrame, members=None):
         """``trips``: the trips table's trips, in its order (indexed by trip ID)."""
@@ -392,6 +400,11 @@ class TripFit:
         self.depart = seq.depart.to_numpy(dtype=np.float64)
         has_next = np.r_[person[1:] == person[:-1], False]
         self.next_end = np.where(has_next, (np.r_[self.depart[1:], 0.0] + 1) * PERIOD - 1 - day.dwell, BIG)
+        self.free_from = np.full(len(person), -BIG)  # when each day's first trip can leave
+        if FREE_FROM in tours:  # TOUR_BY_TOUR: each day is one tour, between those already settled
+            tour = tours.reindex(seq.tour_id.to_numpy()[self.first][np.cumsum(self.first) - 1])
+            self.free_from = tour[FREE_FROM].to_numpy(dtype=np.float64)
+            self.next_end = np.where(has_next, self.next_end, tour[HOME_BY].to_numpy(dtype=np.float64))
         tt = day.travel
         self._o = ctx.skim_positions(trips["origin"].to_numpy())
         self._d = ctx.skim_positions(trips["destination"].to_numpy())
@@ -441,7 +454,7 @@ class TripFit:
 
     def _leave(self, trip_minutes):
         leave = np.empty(len(self.trip_of))
-        ready = np.full(len(self.trip_of), -BIG)
+        ready = self.free_from.copy()
         for k in range(int(self.pos.max()) + 1 if len(self.pos) else 0):
             r = np.flatnonzero(self.pos == k)
             leave[r] = np.maximum(self.depart[r] * PERIOD, ready[r])
@@ -455,7 +468,7 @@ class TripFit:
         """The trips in ``todo`` (a mask, used up), as (trips, their room), at each place in the persons' days
         in turn. The caller sets ``trip_minutes`` for those trips before going on: the trips after them leave
         when they arrive."""
-        ready = np.full(len(self.trip_of), -BIG)
+        ready = self.free_from.copy()
         for k in range(int(self.pos.max()) + 1 if len(self.pos) else 0):
             r = np.flatnonzero(self.pos == k)
             leave = np.maximum(self.depart[r] * PERIOD, ready[r])
@@ -612,8 +625,13 @@ def tour_times(ctx, day: DayState, tours: pd.DataFrame, members: pd.DataFrame | 
         el = np.r_[el[~joint], m.k.to_numpy()]
         who = np.r_[who[~joint], m.person_id.to_numpy()]
     people = pd.Index(pd.unique(who))
-    _, _, each = free_time(len(people), people.get_indexer(who), s[el], e[el], there[el], back[el], day.dwell,
-                           leaves=True)
+    row = people.get_indexer(who)
+    floor = ceiling = None
+    if FREE_FROM in t:  # TOUR_BY_TOUR: one tour a person, between those already settled
+        floor, ceiling = np.full(len(people), -BIG), np.full(len(people), BIG)
+        floor[row] = t[FREE_FROM].to_numpy(dtype=np.float64)[el] - day.dwell
+        ceiling[row] = t[HOME_BY].to_numpy(dtype=np.float64)[el] + day.dwell
+    _, _, each = free_time(len(people), row, s[el], e[el], there[el], back[el], day.dwell, floor, ceiling, leaves=True)
     per = pd.DataFrame({"k": el, "leave": each["leave"], "latest": each["latest"], "back": each["back"]})
     g = per.groupby("k").agg(leave=("leave", "max"), latest=("latest", "min"), back=("back", "max"))
     out.iloc[idx[g.index.to_numpy()]] = g[["leave", "latest", "back"]].to_numpy()
@@ -734,7 +752,8 @@ def car_checks(ctx, day: DayState, tours: pd.DataFrame, vehicles: pd.DataFrame, 
     minutes = tour_times(ctx, day, tours, members) if v.TIMES == "minutes" else None
     laid = track_vehicles(tours, vehicles, shared_ride_modes=v.SHARED_RIDE_MODES, non_household=non_hh,
                           carpool_together=v.SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR,
-                          escorted=escorted, minutes=minutes, passengers=riders)
+                          escorted=escorted, minutes=minutes, passengers=riders,
+                          first="latest" if day.tour_by_tour else "leave")  # (rounds don't settle tours in order)
     short = laid.vehicle_tracking.to_numpy() == NO_CAR
     counts["households_short_of_cars"] = int(tours.household_id[short].nunique())
     if trips is not None and "trip_mode" in trips:

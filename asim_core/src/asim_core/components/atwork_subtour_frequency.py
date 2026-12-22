@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from ..component import Component, MissingInputError, StepContext
+from ..day_state import IN_ROUND
 from ..spec.legacy import find_config_file, load_choice_model, load_global_constants, load_top_settings, read_settings
 from ..store import Table
 from . import annotate
@@ -100,6 +101,8 @@ def atwork_subtour_frequency(configs_dirs: Sequence[str | Path],
         tours = ctx.table_frame("tours")
         tours[OUTPUT] = pd.Categorical(frequency, categories=categories)
         work = tours[tours.tour_type == "work"]
+        if IN_ROUND in tours:  # TOUR_BY_TOUR: the formulas see every tour, the round's get subtours
+            work = work[work[IN_ROUND].to_numpy()]
         subtours = atwork_subtours(work, alts, channels)
         subtours["tour_type"] = subtours["tour_type"].astype(tour_type)
         tours_table = Table.from_pandas("tours", extend_table(tours, subtours[SUBTOUR_COLUMNS]))
