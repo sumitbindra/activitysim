@@ -92,7 +92,7 @@ VEHICLES:
   # IT CHANGES TRIP MODE CHOICE FOR SOME TRIPS. Those trips choose their trip mode again
   # with trip mode choice's own model (trip_mode_choice.yaml, its spec, coefficients and
   # preprocessor, unchanged), with only the modes below treated differently. The rule is
-  # in the run's log, and asim_core check prints it for the step.
+  # in the run's log.
 
   # Trip modes in which the person drives the household car: it goes where the trip goes.
   TRIP_MODES_DRIVING_THE_CAR:
