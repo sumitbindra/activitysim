@@ -280,7 +280,7 @@ def _run_mtc_extended(tmp_path, car_modes_setting: str | float, trips: bool = Fa
     day = {k: v for k, v in settings.items() if k != "MINUTES_PER_STOP"}
     if minutes_per_stop is not None:
         day["MINUTES_PER_STOP"] = minutes_per_stop
-    day.update(FEASIBLE_ONLY=feasible, CHECKS=False, VEHICLES=vehicles)
+    day.update(FEASIBLE_ONLY=feasible, CHECKS=False, LATE_TRIPS_LEAVE_LATER=False, VEHICLES=vehicles)
     (overlay / "day_state.yaml").write_text(yaml.safe_dump(day, sort_keys=False), encoding="utf-8")
     out = tmp_path / "output"
     run = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(tmp_path), "-c", str(overlay),

@@ -14,6 +14,10 @@ DWELL_MINUTES: 0
 MINUTES_PER_STOP: {BIKE: 5, DRIVEALONEFREE: 6, DRIVEALONEPAY: 6, SHARED2FREE: 6, SHARED2PAY: 6, SHARED3FREE: 6,
                    TAXI: 12, TNC_SINGLE: 10, TNC_SHARED: 16, WALK: 14, WALK_LOC: 18, WALK_LRF: 16,
                    WALK_HVY: 16, WALK_EXP: 38}
+# After the last trip step, a trip that still can't leave in its hour leaves in the first
+# hour it can, and its tour starts and ends when its trips do (docs/day_state.md, "Late
+# trips leave later"). Only times change. Without it, late trips stay late.
+LATE_TRIPS_LEAVE_LATER: True
 # Before tour mode choice a tour's mode isn't known: the fastest of these stands in.
 FASTEST_MODES: [DRIVEALONEFREE, WALK]
 

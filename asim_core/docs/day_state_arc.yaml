@@ -8,6 +8,7 @@ DWELL_MINUTES: 0
 # for, at these minutes of travel a stop adds, by tour mode (docs/day_state.md, "Numbers
 # of stops that fit"): the medians in a run of this example without the setting.
 MINUTES_PER_STOP: {BIKE: 3, DRIVEALONEFREE: 11, SHARED2FREE: 11, SHARED3FREE: 11, WALK: 12, WALK_ALLTRN: 19}
+LATE_TRIPS_LEAVE_LATER: True  # a trip that still can't leave in its half hour leaves in the first it can
 FASTEST_MODES: [DRIVEALONEFREE, WALK]
 VEHICLES:
   TIMES: minutes

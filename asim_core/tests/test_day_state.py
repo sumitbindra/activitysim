@@ -49,9 +49,10 @@ def test_off_without_the_settings_file(tmp_path):
 
 
 @pytest.mark.parametrize("name", ["day_state.yaml", "day_state_arc.yaml", "day_state_mwcog.yaml"])
-def test_the_example_files_choose_trip_modes_together_and_stops_that_fit(name):
+def test_the_example_files_turn_on_the_options(name):
     s = yaml.safe_load((Path(__file__).parents[1] / "docs" / name).read_text(encoding="utf-8"))
     assert s["FEASIBLE_ONLY"] is True and s["VEHICLES"]["TRIP_MODES_TOGETHER"] is True
+    assert s["LATE_TRIPS_LEAVE_LATER"] is True
     # minutes for the default mode (every mode without its own takes them), and only for modes the file knows
     assert s["DEFAULT_MODE"] in s["MINUTES_PER_STOP"] and set(s["MINUTES_PER_STOP"]) <= set(s["TRAVEL_TIME"])
     assert day_state_settings.parse(s).on

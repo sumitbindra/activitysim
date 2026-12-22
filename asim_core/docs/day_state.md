@@ -39,10 +39,12 @@ Times are in the region's own periods (`network_los.yaml`'s
 One settings file, `day_state.yaml`, turns each part on. Without it, runs give
 1.x's results exactly. The MTC examples' file is `docs/day_state.yaml`.
 
-The example files choose a tour's trip modes together (`TRIP_MODES_TOGETHER`) and
-offer only the numbers of stops that fit (`MINUTES_PER_STOP`). Both are off in the
-code unless a settings file sets them. MTC's file also turns on
-`SCHOOL_DROP_OFFS_BY_CAR`, as MTC extended has school escorting.
+The example files choose a tour's trip modes together (`TRIP_MODES_TOGETHER`),
+offer only the numbers of stops that fit (`MINUTES_PER_STOP`) and let late trips
+leave later (`LATE_TRIPS_LEAVE_LATER`). All three are off in the code unless a
+settings file sets them. MTC's file also turns on `SCHOOL_DROP_OFFS_BY_CAR`, as MTC
+extended has school escorting. Every table before "Late trips leave later" is
+without `LATE_TRIPS_LEAVE_LATER`.
 
 ## Mistakes in the settings file
 
@@ -668,9 +670,10 @@ the tour's duration, so it can't simply come first.
 
 ## Late trips leave later
 
-`LATE_TRIPS_LEAVE_LATER: True` (off unless set) moves the trips that still can't
-leave in their hour (`src/asim_core/leave_later.py`). It runs once, after the
-run's last trip step, and follows each person through their day:
+`LATE_TRIPS_LEAVE_LATER: True` (off unless set, as the example files do) moves the
+trips that still can't leave in their hour (`src/asim_core/leave_later.py`). It
+runs once, after the run's last trip step, and follows each person through their
+day:
 
 - A trip whose person is still travelling leaves in the first hour it can. The
   trips after it follow only if they have to.
@@ -687,7 +690,7 @@ It works alone or with the other settings, for any order of the trip steps, ARC'
 own trip scheduling steps, school escorting and several processes. It takes 0.2 s
 on MWCOG and 1.5 s on MTC.
 
-Late trips, the examples' settings without it and with it:
+Late trips, the example files without it and as they are:
 
 | | tours | late trips without | with | trips moved | tours with other hours |
 |---|---|---|---|---|---|
@@ -712,7 +715,9 @@ Late trips, the examples' settings without it and with it:
 - **Modes were chosen for the hour before.** None of the 42 transit trips moved in
   MWCOG, SANDAG and PSRC is without service in its new hour.
 - **Cars:** where two tours share a car, a few can't both have it in time, no more
-  than before (ARC 124 against 132, MTC 201 against 210, SANDAG 7 and 7).
+  than before (ARC 124 against 132, MTC 201 against 210, SANDAG 7 and 7). The run's
+  own check, which gives cars to tours in the order they leave, finds six households
+  short of a car that weren't (two in ARC, four in MTC).
 
 ## What a full redesign would add
 
