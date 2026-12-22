@@ -1,0 +1,87 @@
+# What ActivitySim's MWCOG example (examples/prototype_mwcog) does when five inputs change.
+# From the repository's folder: python asim_core/what_if run asim_core/what_if/examples/mwcog.yaml
+scope:
+    name: MWCOG example, five inputs
+    desc: >-
+        ActivitySim's small downtown Washington example. Ranges are wide on purpose, to see
+        where the model stops behaving as it does today.
+
+model:
+    # day_state.yaml in tests/as_1x turns nothing on: the results are ActivitySim 1.x's
+    command: >-
+        python -m asim_core run -c ../../tests/as_1x
+        -c ../../../activitysim/examples/prototype_mwcog/configs
+        -d ../../../activitysim/examples/prototype_mwcog/data
+    settings:
+        households_sample_size: 0      # 0: every household
+
+runs:
+    one_at_a_time: 5
+    together: 25
+    at_once: 3
+random_seed: 1234
+
+inputs:
+    density:
+        ptype: lever
+        desc: Times as dense, the same people and jobs on less land
+        dtype: float
+        min: 0.5
+        max: 5
+        address: {file: LU_taz3722_rnd91a_2018_adj_enrollment.csv, column: LANDAREA, change: divide}
+    parking cost:
+        ptype: lever
+        desc: Times today's daily parking cost
+        dtype: float
+        min: 0
+        max: 4
+        address: {file: LU_taz3722_rnd91a_2018_adj_enrollment.csv, column: PRKCST}
+    driving cost per mile:
+        ptype: uncertainty
+        desc: Cents per mile, for fuel and upkeep
+        dtype: float
+        min: 10
+        max: 60
+        address: {file: constants.yaml, setting: costPerMile}
+    transit wait:
+        ptype: lever
+        desc: Times today's first and transfer waits
+        dtype: float
+        min: 0.25
+        max: 3
+        address: {file: skims.omx, matrix: ["*_IWAIT__*", "*_XWAIT__*"]}
+    income:
+        ptype: uncertainty
+        desc: Times today's household income
+        dtype: float
+        min: 0.5
+        max: 2
+        address: {file: combined_synthetic_hh_2018.csv, column: hhincadj}
+
+outputs:
+    cars per household:
+        kind: info
+        address: households.auto_ownership.mean()
+    households by number of cars:
+        kind: info
+        address: households.auto_ownership.value_counts(normalize=True)
+    tours per person:
+        kind: info
+        address: len(tours) / len(persons)
+    drive-alone tours:
+        kind: info
+        desc: Share of tours
+        address: tours.tour_mode.str.startswith("DRIVEALONE").mean()
+    walk tours:
+        kind: info
+        desc: Share of tours
+        address: (tours.tour_mode == "WALK").mean()
+    transit tours:
+        kind: info
+        desc: Share of tours, walking or driving to transit
+        address: tours.tour_mode.str.contains("^(?:WALK|PNR|KNR)_").mean()
+    miles driven per person:
+        kind: info
+        desc: Drive-alone trips, in midday distances
+        address: >-
+            skim("SOV_DIST__MD", trips.origin, trips.destination)[trips.trip_mode.str.startswith("DRIVEALONE")].sum() / len(persons)

@@ -201,6 +201,12 @@ the scripts that time them, and asim_core's own model-file format are
 described in [docs/options.md](docs/options.md). None is used unless
 asked for.
 
+## What the model does when its inputs change
+
+[what_if](what_if/README.md) is a separate tool: it runs a model many times
+over ranges you choose for its inputs, and writes one report on what its
+outputs did. It works with asim_core or ActivitySim 1.x.
+
 ## Layout
 
 | Path | What it is |
@@ -212,6 +218,7 @@ asked for.
 | `src/asim_core/logit.py`, `random.py`, `seams.py` | Utilities, probabilities and choices with 1.x's arithmetic; 1.x's random number streams; the registry of these pieces (`seams.py`). |
 | `src/asim_core/components/` | The model steps. |
 | `src/asim_core/cli.py`, `runner.py`, `multiprocess.py`, `bridge.py`, `extension.py` | The run command, running steps in order or in processes, 1.x's code for the steps asim_core doesn't have, and a region's own steps. |
+| `what_if/` | A separate tool that runs a model many times with different inputs, and reports on its outputs. |
 | `example_extensions/` | Example models' own steps written for asim_core (SANDAG's, SEMCOG's). |
 | `harness/` | Scripts that run 1.x and compare its outputs with asim_core's (these import 1.x). |
 | `tests/` | The tests (`tests/README.md`). |
