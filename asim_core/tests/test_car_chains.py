@@ -121,9 +121,11 @@ def test_the_odds_are_those_of_every_set_that_works(seed):
 
 def test_a_tour_that_cannot_use_its_car_or_has_no_set_that_works():
     c = _chains([WORK], copies=2)
+    assert c.possible(np.full((4, len(MODES)), 1 / len(MODES)), WHAT).all()
     probs = np.zeros((4, len(MODES)))
     probs[[0, 1], MODES.index("WALK")] = 1.0  # the first tour's trips can only walk
     probs[2, MODES.index("DRIVE")] = probs[3, MODES.index("WALK")] = 1.0  # the second's drive there and walk home
+    assert c.possible(probs, WHAT).tolist() == [True, False]
     choices = _choose(probs, np.full(4, 0.5))
     n = choose_together(c, choices, probs, WHAT, _choose, lambda rows: np.full(len(rows), 0.5), _by_place(c))
     assert (n["unused"], n["none"], n["changed"]) == (1, 1, 0)
@@ -148,3 +150,23 @@ def test_only_modes_in_time_unless_none_of_them_works_for_the_car():
         assert MODES[choices[0]] == "DRIVE"
         assert MODES[choices[1]] in ("DRIVE", "RIDE")
         assert c.works(WHAT[choices]).all()
+
+
+def test_tours_that_cannot_go_on_by_park_and_ride_from_the_school():
+    """A child dropped off by car: the tours with no park and ride on from the school are the stuck ones."""
+    school = WORK + 5
+    c = _chains([school, WORK], copies=3, outbound=2)  # home, school, work, home
+    probs = np.zeros((9, len(MODES)))
+    probs[[0, 3, 6], MODES.index("RIDE")] = 1.0  # with the child aboard
+    probs[[1, 2, 7, 8], MODES.index("PNR")] = 0.5
+    probs[[1, 2, 4, 5, 7, 8], MODES.index("TAXI")] = 0.5  # the second tour's: only a taxi from the school
+    probs /= probs.sum(axis=1, keepdims=True)
+    child = np.zeros(9, dtype=bool)
+    child[[0, 3]] = True
+    assert c.possible(probs, WHAT).tolist() == [True, False, True]
+    assert sorted(c.stuck_with(child, probs, WHAT)) == [3, 4, 5]
+    child[3] = False
+    assert len(c.stuck_with(child, probs, WHAT)) == 0
+    # driven all the way, it works
+    probs[[4, 5]] = np.eye(len(MODES))[MODES.index("DRIVE")]
+    assert c.possible(probs, WHAT).all()

@@ -54,7 +54,8 @@ The rules, applied household by household:
   ``selected_vehicle`` is the chauffeur tour's), and takes the chauffeur's new
   mode if the chauffeur chose again, as tour mode choice makes it. A school
   tour escorted both ways by different chauffeurs rides with the later
-  bundle's, as 1.x's tour mode choice does.
+  bundle's, as 1.x's tour mode choice does. With ``SCHOOL_DROP_OFFS_BY_CAR``, a
+  chauffeur's drive to transit is a shared ride for the child.
 - At-work subtours (if the step runs after they are made) use the car their
   parent tour has (``parent_car``).
 
@@ -88,7 +89,7 @@ import numpy as np
 import pandas as pd
 
 from ..component import SKIMS, Component
-from ..day_state import fallback_cars, minimum_driving_age, passenger_tours, tour_times, vehicle_settings
+from ..day_state import DropOffs, fallback_cars, minimum_driving_age, passenger_tours, tour_times, vehicle_settings
 from ..spec.legacy import read_settings
 from .tour_mode_choice import escortee_tour_modes, tour_mode_choice_component
 
@@ -272,6 +273,7 @@ def household_vehicle_tracking(configs_dirs) -> Component:
     non_household = s.get("NON_HOUSEHOLD_VEHICLE", "non_hh_veh")
     least_age = minimum_driving_age(s)  # shared rides of younger people only hold no car (0: off)
     car_modes = list(s.get("MODES_NEEDING_A_HOUSEHOLD_CAR") or [])
+    drop_offs = DropOffs.of(s)  # SCHOOL_DROP_OFFS_BY_CAR
     # tour mode choice's own model, for the tours that choose again
     mode_choice = (tour_mode_choice_component(configs_dirs, with_annotations=False)
                    if s.get("CHOOSE_MODE_AGAIN", True) else None)
@@ -392,6 +394,11 @@ def household_vehicle_tracking(configs_dirs) -> Component:
                 forced = np.asarray(escortee_tour_modes(
                     modes, ids, ctx.column("escort_bundles", "school_tour_ids"),
                     ctx.column("escort_bundles", "chauf_tour_id")), dtype=object)
+                if drop_offs is not None:
+                    driven = drop_offs.child_tours(forced, ids, ctx.column("escort_bundles", "school_tour_ids"))
+                    logger.info("%s: SCHOOL_DROP_OFFS_BY_CAR: %d children taken to or from school on a drive-to-transit "
+                                "tour have a shared-ride tour", STEP, int((driven != forced).sum()))
+                    forced = driven
                 follow = forced != modes
                 modes = forced
                 status[follow] = WITH_CHAUFFEUR

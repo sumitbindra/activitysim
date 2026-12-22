@@ -5,6 +5,7 @@ day state's cars): their rules on made-up households, one rule per test, and MTC
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import numpy as np
@@ -227,11 +228,12 @@ TRACED_HH = 703041  # in the 500-household sample, a household with a tour that 
 
 def _run_mtc_extended(tmp_path, car_modes_setting: str, trips: bool = False, traced_hh: int = TRACED_HH,
                       times: str = "hours", together: bool = False, feasible: bool = False,
-                      minutes_per_stop=None):
+                      minutes_per_stop=None, drop_offs=None):
     """MTC extended, 500 households, the step after tour mode choice, household ``traced_hh`` traced. With
     ``trips``: also the trip step after trip mode choice, and the example's escortee count corrected (finding
     37: as shipped, MTC extended's trip mode choice never offers drive alone). ``together``:
-    TRIP_MODES_TOGETHER; ``feasible``: FEASIBLE_ONLY; ``minutes_per_stop``: MINUTES_PER_STOP."""
+    TRIP_MODES_TOGETHER; ``feasible``: FEASIBLE_ONLY; ``minutes_per_stop``: MINUTES_PER_STOP;
+    ``drop_offs``: SCHOOL_DROP_OFFS_BY_CAR."""
     import subprocess
     import sys
 
@@ -259,6 +261,13 @@ def _run_mtc_extended(tmp_path, car_modes_setting: str, trips: bool = False, tra
     settings = yaml.safe_load(DAY_STATE.read_text(encoding="utf-8"))
     vehicles = dict(settings["VEHICLES"], TIMES=times, CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR=car_modes_setting,
                     TRIP_MODES_TOGETHER=together)
+    if drop_offs:
+        vehicles["SCHOOL_DROP_OFFS_BY_CAR"] = drop_offs
+        # park and ride liked far more for work, so that a sample this small has parents who use it
+        name, liked = "tour_mode_choice_coefficients.csv", re.compile(r"^(drive_transit_ASC_auto_\w+_work),([^,]+),", re.M)
+        text, n = liked.subn(lambda m: f"{m[1]},{float(m[2]) + 5},", (MTC / "configs" / name).read_text(encoding="utf-8"))
+        assert n == 2
+        (overlay / name).write_text(text, encoding="utf-8")
     day = {k: v for k, v in settings.items() if k not in ("GIVE_WAY",)}
     if minutes_per_stop is not None:
         day["MINUTES_PER_STOP"] = minutes_per_stop
@@ -667,3 +676,60 @@ def test_mtc_extended_stops_in_time(tmp_path):
     trips = pd.read_csv(out / "final_trips.csv")
     count = trips.groupby("tour_id").size().reindex(a.index)
     assert (count == stops[0].sum(axis=1) + 2).all()
+
+
+DROP_OFFS = {2: "SHARED2FREE", 3: "SHARED3FREE"}
+
+
+def test_school_drop_offs_go_by_the_people_in_the_car():
+    from asim_core.day_state import DropOffs
+
+    vehicles = {"SCHOOL_DROP_OFFS_BY_CAR": DROP_OFFS, "TRIP_MODES_TOGETHER": True, "SHARED_RIDE_MODES": SHARED,
+                "TRIP_MODES_DRIVING_TO_TRANSIT": ["DRIVE_LOC"]}
+    d = DropOffs.of(vehicles)
+    assert d.children(["12_15", "9", None, np.nan, "", 7]).tolist() == [2, 1, 0, 0, 0, 1]
+    assert d.mode([1, 2, 3]).tolist() == ["SHARED2FREE", "SHARED3FREE", "SHARED3FREE"]
+    # tours 1 (the adult's), 2 and 3 (their children's), 4 (a child walked to school)
+    modes = d.child_tours(["DRIVE_LOC", "DRIVE_LOC", "DRIVE_LOC", "WALK"], [1, 2, 3, 4], ["2_3", "4"])
+    assert modes.tolist() == ["DRIVE_LOC", "SHARED3FREE", "SHARED3FREE", "WALK"]
+    assert DropOffs.of({}) is None and DropOffs.of(None) is None
+    with pytest.raises(ValueError, match="TRIP_MODES_TOGETHER"):
+        DropOffs.of(dict(vehicles, TRIP_MODES_TOGETHER=False))
+    with pytest.raises(ValueError, match="CHOOSE_MODE_AGAIN"):
+        DropOffs.of(dict(vehicles, CHOOSE_MODE_AGAIN=False))
+    with pytest.raises(ValueError, match="WALK"):
+        DropOffs.of(dict(vehicles, SCHOOL_DROP_OFFS_BY_CAR={2: "WALK"}))
+
+
+@pytest.mark.skipif(not (MTC_EXT / "configs" / "settings.yaml").exists(), reason="no MTC extended example")
+def test_mtc_extended_school_drop_offs_by_car(tmp_path):
+    """SCHOOL_DROP_OFFS_BY_CAR: with a child aboard, a park-and-ride tour's trips are shared rides in its car."""
+    out, log = _run_mtc_extended(tmp_path, "unavailable", trips=True, times="minutes", together=True, feasible=True,
+                                 drop_offs=DROP_OFFS)
+    trips = pd.read_csv(out / "final_trips.csv").set_index("trip_id")
+    tours = pd.read_csv(out / "final_tours.csv").set_index("tour_id")
+    transit = [m for m in CAR_MODES if m.startswith("DRIVE_")]
+    # no child has a drive-to-transit tour, and the ones who had one have a shared ride
+    escorted = tours["vehicle_tracking"] == "with_chauffeur"
+    assert not tours.loc[escorted, "tour_mode"].isin(transit).any()
+    had = escorted & tours["tour_mode_before_tracking"].isin(transit)
+    assert had.any() and tours.loc[had, "tour_mode"].isin(DROP_OFFS.values()).all()
+    # with a child aboard: a shared ride, for the adult in the tour's car, and for the child
+    aboard = trips["escort_participants"].notna() & trips["tour_id"].map(tours["tour_mode"]).isin(transit)
+    assert aboard.any() and trips.loc[aboard, "trip_mode"].isin(SHARED).all()
+    assert (trips.loc[aboard, "vehicle_tracking"] == "drove").all()
+    legs = ["household_id", "origin", "destination", "depart", "escort_participants"]
+    child = trips[trips["tour_id"].isin(tours.index[had]) & trips["escort_participants"].notna()]
+    both = child.merge(trips[aboard][legs + ["trip_mode"]], on=legs, suffixes=("", "_adult"))
+    assert len(both) and (both["trip_mode"] == both["trip_mode_adult"]).all()
+    # the adult goes on by park and ride, and every car's day works
+    rest = trips[trips["tour_id"].isin(trips.loc[aboard, "tour_id"]) & ~aboard]
+    assert rest["trip_mode"].isin(transit).any()
+    assert _car_path_problems(trips, tours) == {"driven where it isn't": 0, "not home at the end": 0}
+    assert (trips["trip_mode"] == trips["trip_mode_before_tracking"]).all()
+    # where there's no park and ride on from the school, the adult drives all the way
+    by_tour = trips[trips["tour_id"].isin(trips.loc[aboard, "tour_id"])].groupby("tour_id")["trip_mode"]
+    on = by_tour.agg(lambda m: m.isin(transit).any())
+    stuck = re.search(r"SCHOOL_DROP_OFFS_BY_CAR: (\d+) tours can't go on", log)
+    assert stuck and int(stuck[1]) <= (~on).sum() < len(on)
+    assert re.search(r"(\d+) have no set that works", log)[1] == "0"

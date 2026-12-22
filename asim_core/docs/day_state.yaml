@@ -127,6 +127,13 @@ VEHICLES:
   # gets its own mode. More people drive: the car modes may need calibrating again.
   TRIP_MODES_TOGETHER: False
 
+  # With TRIP_MODES_TOGETHER: on a drive-to-transit tour that takes a child to or from
+  # school, the trips with the child aboard are shared rides in the car the tour takes,
+  # and the child's own tour is a shared ride (docs/day_state.md, "School drop-offs on
+  # the way to park and ride"). The tour mode those trips are chosen as, by the people
+  # in the car (3: three or more).
+  # SCHOOL_DROP_OFFS_BY_CAR: {2: SHARED2FREE, 3: SHARED3FREE}
+
   # (SHARED_RIDE_MODES above: a shared-ride trip takes the car if it is where the trip
   # starts, a household member driving it; otherwise it rides in someone else's car.)
   #

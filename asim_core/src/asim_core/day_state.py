@@ -778,6 +778,56 @@ def fallback_cars(auto_ownership: pd.Series, tour_modes: pd.Series, vehicles: di
 MINIMUM_DRIVING_AGE = 16  # VEHICLES' default
 
 
+class DropOffs:
+    """
+    VEHICLES: SCHOOL_DROP_OFFS_BY_CAR. On a drive-to-transit tour that takes a child to or from school, the
+    trips with the child aboard are shared rides in the car the tour takes, and the child's own tour is a
+    shared ride too (1.x gives it the adult's drive to transit). The setting is the shared-ride tour mode to
+    go by, by the people in the car: ``{2: SHARED2FREE, 3: SHARED3FREE}`` (3: three or more).
+    """
+
+    def __init__(self, vehicles: dict):
+        self.modes = {int(k): str(m) for k, m in vehicles["SCHOOL_DROP_OFFS_BY_CAR"].items()}
+        self.transit = list(vehicles.get("TRIP_MODES_DRIVING_TO_TRANSIT") or [])
+        self.shared = list(vehicles.get("SHARED_RIDE_MODES") or [])
+        wrong = sorted(set(self.modes.values()) - set(self.shared))
+        if wrong or not self.modes:
+            raise ValueError(f"{SETTINGS_FILE}: SCHOOL_DROP_OFFS_BY_CAR takes SHARED_RIDE_MODES by the people in the "
+                             f"car, not {wrong or vehicles['SCHOOL_DROP_OFFS_BY_CAR']}")
+        for needed in ("TRIP_MODES_TOGETHER", "CHOOSE_MODE_AGAIN"):
+            if not vehicles.get(needed, needed == "CHOOSE_MODE_AGAIN"):
+                raise ValueError(f"{SETTINGS_FILE}: SCHOOL_DROP_OFFS_BY_CAR needs {needed}: True")
+
+    @classmethod
+    def of(cls, vehicles: dict | None) -> DropOffs | None:
+        return cls(vehicles) if vehicles and vehicles.get("SCHOOL_DROP_OFFS_BY_CAR") else None
+
+    @staticmethod
+    def children(ids) -> np.ndarray:
+        """How many children are in each of school escorting's lists (``'12_15'``; none: 0)."""
+        return np.array([0 if v is None or v != v or v == "" else len(str(v).split("_"))
+                         for v in np.asarray(ids, dtype=object)], dtype=np.int64)
+
+    def mode(self, children) -> np.ndarray:
+        """The shared ride for an adult and so many children."""
+        sizes = sorted(self.modes)
+        at = np.clip(np.searchsorted(sizes, np.asarray(children) + 1, side="right") - 1, 0, None)
+        return np.array([self.modes[k] for k in sizes], dtype=object)[at]
+
+    def child_tours(self, modes, tour_ids, school_tour_ids) -> np.ndarray:
+        """``modes`` with the escorted children's drive-to-transit tours (``school_tour_ids``: each escort
+        bundle's) shared rides."""
+        modes = np.array(modes, dtype=object)
+        bundles = np.asarray(school_tour_ids, dtype=object)
+        ride = {int(t): m for ids, m in zip(bundles, self.mode(self.children(bundles)), strict=True)
+                for t in str(ids).split("_") if t and t != "nan"}  # (a later bundle's, as 1.x's modes)
+        at = pd.Index(tour_ids).get_indexer(list(ride))
+        for i, m in zip(at, ride.values(), strict=True):
+            if i >= 0 and modes[i] in self.transit:
+                modes[i] = m
+        return modes
+
+
 def minimum_driving_age(vehicles: dict) -> float:
     """VEHICLES' MINIMUM_DRIVING_AGE (16 unless set; 0: the rule is off)."""
     value = vehicles.get("MINIMUM_DRIVING_AGE", MINIMUM_DRIVING_AGE)

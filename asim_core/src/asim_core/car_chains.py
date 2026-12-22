@@ -158,6 +158,19 @@ class CarChains:
             start = now[:, HOME, 0]
         return ahead, start
 
+    def possible(self, probs, what) -> np.ndarray:
+        """By chain: whether any set of modes works for its trips, using the car or not. ``probs``: every
+        trip's odds of each mode; ``what``: the modes' classes."""
+        p = probs[self.trip]
+        by_class = np.stack([p[:, what == q].sum(axis=1) for q in range(4)], axis=1)
+        return self.odds_ahead(by_class, must_use=np.zeros(len(self), dtype=bool))[1] > 0
+
+    def stuck_with(self, marked, probs, what) -> np.ndarray:
+        """The trips (rows of the trips table) of the chains that have a ``marked`` trip (a mask, by trip) and
+        that no set of modes works for."""
+        these = self.subset(np.bincount(self.chain, marked[self.trip], minlength=len(self)) > 0)
+        return these.trip[~these.possible(probs, what)[these.chain]]
+
     def weights(self, rows, car, used, odds, what, ahead) -> np.ndarray:
         """Each mode's weight for the trips at ``rows``: its odds (``odds``: (rows, modes)) times the odds
         ahead of where it leaves the car. ``what``: the modes' classes."""

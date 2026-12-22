@@ -34,7 +34,10 @@ that drives it starts, gets used, and comes home (``car_chains``); a tour whose
 trips work as 1.x chose them keeps its choices. A tour has a car if
 household_vehicle_tracking gave it one, or if its mode drives one (from outside
 the household, where the settings allow it); its at-work subtours use its car.
-The trips of the other tours aren't offered the modes that drive one.
+The trips of the other tours aren't offered the modes that drive one. With
+``SCHOOL_DROP_OFFS_BY_CAR`` too, a drive-to-transit tour's trips with a child
+aboard are shared rides, chosen as a shared-ride tour's trips are; and so are
+the tour's other trips where it can't go on by drive to transit from the school.
 """
 
 from __future__ import annotations
@@ -119,12 +122,13 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
     logsum_column = settings.get("MODE_CHOICE_LOGSUM_COLUMN_NAME", "mode_choice_logsum")
     names = {"ORIGIN": ORIG, "DESTINATION": DEST, **period_values(configs_dirs)}
     resolved: dict = {}
-    from ..day_state import TripFit, load as load_day_state, only_fitting
+    from ..day_state import DropOffs, TripFit, load as load_day_state, only_fitting
 
     day = load_day_state(configs_dirs)  # day_state.yaml FEASIBLE_ONLY: only the modes that reach the next trip in time
     fit_day = day is not None and day.feasible_only
     cars = (day.vehicles or {}) if day is not None else {}
     together = bool(cars.get("TRIP_MODES_TOGETHER"))  # day_state.yaml VEHICLES: a tour's trip modes as one set
+    drop_offs = DropOffs.of(cars)  # SCHOOL_DROP_OFFS_BY_CAR
     if together:
         from ..car_chains import ALONE, TRANSIT, mode_classes
 
@@ -210,6 +214,9 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
             if "vehicle_id" not in tours_have:
                 raise MissingInputError("TRIP_MODES_TOGETHER: tours.vehicle_id is needed: household_vehicle_tracking "
                                         "must run before trip mode choice")
+            if drop_offs is not None and resolved["escort"] and "tour_mode" not in from_tours:
+                raise MissingInputError("SCHOOL_DROP_OFFS_BY_CAR: tour_mode is needed among trip mode choice's "
+                                        "choosers (TOURS_MERGED_CHOOSER_COLUMNS)")
             needs["trips"] |= {"trip_num", "outbound", *({"household_id"} if trace_hh else ())}
             needs.setdefault("tours", set()).update({*CAR_TOUR_COLUMNS, *({"parent_tour_id"} & tours_have)})
         resolved.update(bound=bound, tours_view=tours_view, from_tours=from_tours,
@@ -245,6 +252,21 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
         tours["vehicle_id"] = np.where((tours["vehicle_id"].to_numpy() >= 0) | own.to_numpy(), 0, -1)
         skip = escorted_tours(ctx, trips["tour_id"])[1] if resolved["escort"] else ()
         return CarChains.from_sequences(tour_sequences(trips.assign(trip_mode=""), tours, skip), ids)
+
+    def drive_on(chains, aboard, children, tour_id, probs) -> pd.Series:
+        """
+        SCHOOL_DROP_OFFS_BY_CAR: the tours that can't go on by park and ride once the child is dropped off (no
+        drive to transit from the school, or only a trip to the school and back) are driven all the way. Their
+        other trips' rows, each with the shared-ride tour mode to choose as.
+        """
+        with_child = np.zeros(len(probs), dtype=bool)
+        with_child[aboard] = True
+        rows = chains.stuck_with(with_child, probs, what)
+        most = pd.Series(children[aboard]).groupby(tour_id[aboard]).max()  # the children each tour takes
+        rows = rows[~with_child[rows] & np.isin(tour_id[rows], most.index)]
+        logger.info("%s: SCHOOL_DROP_OFFS_BY_CAR: %d tours can't go on by drive to transit from the school: driven "
+                    "all the way (%d trips)", STEP, len(np.unique(tour_id[rows])), len(rows))
+        return pd.Series(drop_offs.mode(most.reindex(tour_id[rows]).to_numpy()), index=rows, dtype=object)
 
     def choose_sets(ctx: StepContext, ids, chains, choices, probs, fit):
         """``choices`` with the tours whose trips don't work for their car choosing again, each as one set."""
@@ -298,14 +320,30 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
             chains = car_chains(ctx, ids)
             offered = np.ones((len(ids), len(alternatives)), dtype=bool)
             offered[np.ix_(~np.isin(np.arange(len(ids)), chains.trip), np.isin(what, (ALONE, TRANSIT)))] = False
+        aboard = np.zeros(0, dtype=np.int64)  # the drive-to-transit tours' trips with a child aboard
+        if drop_offs is not None and resolved["escort"]:
+            children = drop_offs.children(cols["escort_participants"])
+            aboard = np.flatnonzero((children > 0) & np.isin(cols["tour_mode"].astype(object), drop_offs.transit))
+            tour_mode = cols["tour_mode"].astype(object)
+            tour_mode[aboard] = drop_offs.mode(children[aboard])  # as if the trip's tour were a shared ride
+            cols["tour_mode"] = tour_mode
+            offered[np.ix_(aboard, ~np.isin(alternatives, drop_offs.shared))] = False
+            logger.info("%s: SCHOOL_DROP_OFFS_BY_CAR: %d trips of drive-to-transit tours with a child aboard are "
+                        "shared rides", STEP, len(aboard))
+        all_rands = None
         if fit is not None or together:  # every trip's utilities and draw, then the choices
             k = len(alternatives)
             all_utils, all_probs = np.zeros((len(ids), k)), np.zeros((len(ids), k))
-            all_bad, all_rands = np.zeros(len(ids), dtype=bool), None
-        for purpose in order:  # 1.x: groupby on the category (observed values, category order)
-            rows = np.flatnonzero(purposes == purpose)
+            all_bad = np.zeros(len(ids), dtype=bool)
+
+        def evaluate(these):  # the trips' (a mask) utilities, odds and logsums, by purpose; and choices
+            for purpose in order:  # 1.x: groupby on the category (observed values, category order)
+                evaluate_purpose(purpose, np.flatnonzero(these & (purposes == purpose)))
+
+        def evaluate_purpose(purpose, rows):
+            nonlocal all_rands
             if not len(rows):
-                continue
+                return
             seg_ids = ids[rows]
             c = {k: v[rows] for k, v in cols.items()}
             utils, probs, bad, seg_logsums, _ = model.evaluate(ctx, bound, c, len(rows), purpose, seg_ids,
@@ -328,6 +366,15 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
             if keep_cols:
                 kept.append(pd.DataFrame({k: (c[k] if np.ndim(c[k]) else np.full(len(rows), c[k]))
                                           for k in keep_cols}, index=pd.Index(seg_ids)))
+
+        evaluate(np.ones(len(ids), dtype=bool))
+        if len(aboard):
+            on = drive_on(chains, aboard, children, cols["tour_id"], all_probs)
+            if len(on):  # chosen as a shared-ride tour's trips are: 1.x lets those drive alone
+                again = np.zeros(len(ids), dtype=bool)
+                again[on.index] = True
+                cols["tour_mode"][on.index] = on.to_numpy()
+                evaluate(again)
         if fit is not None:
             choices, logsums, narrowed = fit.choose(ctx.engine, all_utils, all_probs, all_bad, logsums, all_rands,
                                                     purposes, lambda p_: model.segments[p_]["nests"], alternatives)
@@ -349,7 +396,8 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
         if keep_cols:  # 1.x: the segments' columns put together, then assign_in_place on the trips
             from .annotate import _assigned
 
-            frame = pd.concat(kept).reindex(ids)
+            frame = pd.concat(kept)
+            frame = frame[~frame.index.duplicated(keep="last")].reindex(ids)  # (trips evaluated twice: the last)
             for k in keep_cols:
                 values = frame[k].array if isinstance(frame[k].dtype, pd.CategoricalDtype) else frame[k].to_numpy()
                 old = ctx.column("trips", k) if k in resolved["needs"]["trips"] else None

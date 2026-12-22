@@ -445,6 +445,7 @@ Each region with people and cars, before and after the setting:
 
 MTC's 137 are park-and-ride work tours that take a child to school on the way:
 their escort trips can't be made by park and ride, so no set works for the car.
+`SCHOOL_DROP_OFFS_BY_CAR` (below) removes them.
 SANDAG's 38 are drive-to-transit school tours whose trips can only go by taxi.
 
 **The driving share goes up, so mode choice may need calibrating again.** Tours
@@ -452,6 +453,60 @@ that said they drove and then didn't are now driven. The size depends on how far
 a region's trip modes were from its tour modes: in ARC and MWCOG nearly every
 tour already worked, and the shares hardly move. SANDAG's and PSRC's examples
 are placeholder models, not calibrated ones, and theirs move most.
+
+## School drop-offs on the way to park and ride
+
+`VEHICLES: SCHOOL_DROP_OFFS_BY_CAR: {2: SHARED2FREE, 3: SHARED3FREE}` (off by
+default; needs `TRIP_MODES_TOGETHER`).
+
+A parent drives a child to school, goes on to the park-and-ride lot, and takes
+the train to work. 1.x's rules can't make that day, for two reasons:
+
+- Every trip of a park-and-ride tour is by park and ride or by taxi. So the
+  child is taken to school in a taxi, or on park and ride.
+- The child's school tour is given the parent's tour mode. So a five-year-old
+  has a park-and-ride tour, and with park and ride not open to children under
+  16, the trip home without the parent can only be by taxi.
+
+With the setting:
+
+- **The trips with a child aboard** are shared rides, for the parent and the
+  child, in the car the parent's tour takes. They are chosen as the trips of a
+  shared-ride tour are, with 1.x's own utilities. The setting is the shared-ride
+  tour mode to go by, by the people in the car (3: three or more).
+- **The parent then goes on** by park and ride from the school, and fetches the
+  car on the way back. The trips are one set (above), so the car's day works.
+- **Where there is no park and ride on from the school**, or the tour only goes
+  to the school and back, the parent drives all the way: the other trips are
+  chosen as a shared-ride tour's are too, which can drive alone. The tour keeps
+  its tour mode.
+- **The child's school tour** is a shared ride. The way they go without the
+  parent is chosen as for other children who are driven: a ride, or a walk.
+
+MTC, full region, 50,000 households, with people and cars, `TRIP_MODES_TOGETHER`
+and `MINUTES_PER_STOP`, before and after the setting. It concerns the 373
+adults' park-and-ride tours that take a child, and the 426 children's:
+
+| | before | after |
+|---|---|---|
+| adults' trips with a child aboard: shared ride | 0 of 534 | 534 |
+| ... taxi or ride-hail | 281 | 0 |
+| ... park and ride | 253 | 0 |
+| adults' other trips by park and ride | 199 of 735 | 686 |
+| escorted children with a park-and-ride tour | 426 | 0 |
+| children's trips without the adult: taxi or ride-hail | 260 of 260 | 0 of 349 |
+| ... a ride, or a walk | 0 | 303, 46 |
+| cars held by a tour that never uses them, all of MTC | 137 | 0 |
+| trips that can't leave in their period, all of MTC | 3,234 | 3,241 |
+| trips by taxi or ride-hail, all of MTC, % | 3.21 | 2.94 |
+
+27 of the adults' tours have no park and ride on from the school, or only go
+there and back, and are driven all the way. No trip outside these households
+changed. The children have more trips without the adult because park-and-ride
+tours get no ordinary stops, and shared-ride tours do.
+
+11 trips of these children with an adult are still by taxi: another adult takes
+them the other way, on a tour that goes by taxi or on foot.
 
 ## Numbers of stops that fit
 
