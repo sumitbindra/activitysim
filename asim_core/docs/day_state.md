@@ -701,9 +701,11 @@ Late trips, the examples' settings without it and with it:
 - No tours overlap any more in any of them, and trips leave in order (but for one
   person in ARC, whose two lunch trips now start in the same half hour: the check
   can't tell which is first).
-- **Most moves are one period** (96% of MWCOG's, 84% of ARC's, 92% of MTC's). A few are
-  hours: schedules that were out of order to begin with, such as a lunch at 7:30
-  by someone who gets to work at 10:30 (33 people in ARC moved 3 hours or more).
+- **Most moves are one period** (96% of MWCOG's, 84% of ARC's, 92% of MTC's). 86
+  people, 46 of them in MTC and 33 in ARC, have a trip that moves 3 hours or more:
+  plans that needed far more time than they had, such as a lunch at 7:30 by someone
+  who gets to work at 10:30 (ARC), two lunch tours at once, or hours of walking
+  between stops planned for one hour.
 - **Work and school starts move too:** 111 of MWCOG's tours, 226 of MTC's.
 - **What is left** can't leave by the last hour of 1.x's scheduling options (and
   two trips of the person in ARC above, whose order the check can't tell).
