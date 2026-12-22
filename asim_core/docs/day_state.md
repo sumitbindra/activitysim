@@ -758,6 +758,15 @@ ARC, the example file:
 | trips `LATE_TRIPS_LEAVE_LATER` moves | 3,199 | | 1,787 | 761 |
 
 - **MWCOG,** with modes that fit: 833 late trips become 488.
+- **MTC** (50,000 households): 3,243 become 2,870, and the trips
+  `LATE_TRIPS_LEAVE_LATER` moves 3,612 become 3,233. School drop-offs are as
+  before. No tour mode's share moves by more than 0.14 points.
+- **SEMCOG** (`production_semcog`, a region none of these rules was built on, run
+  with a settings file from its own modes and skims): 2,009 become 1,995. Four in
+  five are on tours that park at the university: SEMCOG's own step adds the walks
+  between the car and the campus after trip scheduling, so no step left time for
+  them. Just after trip scheduling, 632 become 462. No tour mode's share moves by
+  more than 0.17 points.
 - **Modes move a little.** ARC: school bus -0.19 points of tours and walking
   -0.13, shared rides +0.29. MWCOG: walking -0.54, driving alone +0.22. The bus
   loses 148 children, about 110 of whom have something else starting within half an hour
@@ -767,10 +776,17 @@ ARC, the example file:
 - **What is left** mostly begins in the person's tour before: its stops take
   longer than planned, and the next tour starts late.
 
+**A thing the checks found in SEMCOG's own step:** `stop_frequency_university_parking`
+compares each trip with the next row even where that row is another tour's, so some
+trips home to a campus zone become parking trips. 841 of its 45,865 tours don't end
+where they began (825 with `day_state.yaml`). It isn't changed here.
+
 **One car in two places.** In ARC, 502 shared-ride tours took a car another tour
 was leaving in, but only one in five of the pairs went to the same place. With
 `SHARED_CAR_DETOUR_MINUTES: 5` 151 do; the others mostly take the household's
-other car. Mode shares move by 0.05 points at most.
+other car. Mode shares move by 0.05 points at most. In MTC, shared-ride tours in
+another tour's car go from 2,921 to 1,430; in SEMCOG, a small area, from 100 to 94.
+Only ARC's example file has the setting.
 
 ## What a full redesign would add
 
