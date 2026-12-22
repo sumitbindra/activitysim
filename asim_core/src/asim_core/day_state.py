@@ -58,7 +58,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-SETTINGS_FILE = "day_state.yaml"
+from . import day_state_settings
+from .day_state_settings import DaySettings, Vehicles
+
 BIG = 1e9  # minutes: no bound
 # The region's time periods (network_los.yaml: skim_time_periods' period_minutes and time_window): tours'
 # start and end and trips' departures are in these units (MTC: hours; MWCOG, ARC: half hours). Set by load().
@@ -74,14 +76,11 @@ class TravelTimes:
     skims read for each row's time period (``SKIMS_WITHOUT_PERIODS`` have none); a mode may name
     ``outbound`` and ``inbound`` skims instead (drive to transit)."""
 
-    def __init__(self, settings: dict, periods):
-        self.spec = settings.get("TRAVEL_TIME") or {}
-        self.no_period = set(settings.get("SKIMS_WITHOUT_PERIODS") or [])
-        self.default = settings.get("DEFAULT_MODE")
-        self.fastest_modes = list(settings.get("FASTEST_MODES") or ([self.default] if self.default else []))
-        missing = [m for m in self.fastest_modes + ([self.default] if self.default else []) if m not in self.spec]
-        if missing:
-            raise ValueError(f"{SETTINGS_FILE}: no TRAVEL_TIME for {missing}")
+    def __init__(self, settings: DaySettings, periods):
+        self.spec = settings.TRAVEL_TIME
+        self.no_period = set(settings.SKIMS_WITHOUT_PERIODS)
+        self.default = settings.DEFAULT_MODE
+        self.fastest_modes = settings.FASTEST_MODES or [self.default]
         self.labels = periods.unique_labels
         lo, hi = float(periods.periods[0]), float(periods.periods[-1])
         # each hour's time period (label position); hours outside the periods take the nearest
@@ -92,9 +91,8 @@ class TravelTimes:
         for mode, cfg in self.spec.items():
             if modes is not None and mode not in modes:
                 continue
-            for key in ("skims", "outbound", "inbound"):
-                for s in cfg.get(key, []) or []:
-                    names.update([s] if s in self.no_period else [f"{s}__{p}" for p in self.labels])
+            for s in (cfg.skims or []) + (cfg.outbound or []) + (cfg.inbound or []):
+                names.update([s] if s in self.no_period else [f"{s}__{p}" for p in self.labels])
         return names
 
     def minutes(self, ctx, modes, orig, dest, label, outbound=None) -> np.ndarray:
@@ -104,7 +102,7 @@ class TravelTimes:
         out = np.zeros(len(modes))
         for mode in pd.unique(modes):
             rows = np.flatnonzero(modes == mode)
-            cfg = self.spec.get(mode) or self.spec.get(self.default) or {}
+            cfg = self.spec.get(mode) or self.spec[self.default]
             out[rows] = self._mode(ctx, cfg, orig[rows], dest[rows], label[rows],
                                    None if outbound is None else outbound[rows])
         return out
@@ -117,17 +115,14 @@ class TravelTimes:
         return best
 
     def _mode(self, ctx, cfg, o, d, label, outbound):
-        if not cfg:
-            return np.zeros(len(o))
-        scale, plus = float(cfg.get("scale", 1.0)), float(cfg.get("plus", 0.0))
-        if "skims" in cfg:
-            return scale * self._sum(ctx, cfg["skims"], o, d, label) + plus
+        if cfg.skims:
+            return cfg.scale * self._sum(ctx, cfg.skims, o, d, label) + cfg.plus
         out = np.zeros(len(o))
         way = np.ones(len(o), dtype=bool) if outbound is None else np.asarray(outbound, dtype=bool)
-        for flag, key in ((True, "outbound"), (False, "inbound")):
+        for flag, skims in ((True, cfg.outbound), (False, cfg.inbound)):
             r = np.flatnonzero(way == flag)
             if len(r):
-                out[r] = scale * self._sum(ctx, cfg[key], o[r], d[r], label[r]) + plus
+                out[r] = cfg.scale * self._sum(ctx, skims, o[r], d[r], label[r]) + cfg.plus
         return out
 
     def _sum(self, ctx, skims, o, d, label):
@@ -149,7 +144,7 @@ class DayState:
     checks: bool
     dwell: float
     travel: TravelTimes
-    vehicles: dict | None = None  # VEHICLES: the household cars' settings (household_vehicle_tracking*)
+    vehicles: Vehicles | None = None  # VEHICLES: the household cars' settings (household_vehicle_tracking*)
     minutes_per_stop: float | dict | None = None  # MINUTES_PER_STOP: stop frequency offers what fits (stop_counts)
     counts: dict = field(default_factory=dict)  # step -> what happened (options offered, fallbacks)
 
@@ -166,29 +161,28 @@ class DayState:
 
 
 def load(configs_dirs) -> DayState | None:
-    """The day state's settings, or None (no ``day_state.yaml``, or FEASIBLE_ONLY, CHECKS and VEHICLES all off)."""
+    """The day state, or None (no ``day_state.yaml``, or FEASIBLE_ONLY, CHECKS and VEHICLES all off)."""
     from .skims import time_periods_from_settings
     from .spec.legacy import read_settings
 
     global PERIOD, HOURS
-    s = read_settings([Path(d) for d in configs_dirs], SETTINGS_FILE, mandatory=False)
-    if not s or not (s.get("FEASIBLE_ONLY") or s.get("CHECKS") or s.get("VEHICLES")):
+    s = day_state_settings.read(configs_dirs)
+    if s is None or not s.on:
         return None
     tp = read_settings([Path(d) for d in configs_dirs], "network_los.yaml").get("skim_time_periods") or {}
     PERIOD = int(tp.get("period_minutes", 60))
     HOURS = int(tp.get("time_window", 1440)) // PERIOD + 1
-    return DayState(feasible_only=bool(s.get("FEASIBLE_ONLY")), checks=bool(s.get("CHECKS")),
-                    dwell=float(s.get("DWELL_MINUTES", 0)),
-                    travel=TravelTimes(s, time_periods_from_settings(configs_dirs)),
-                    vehicles=dict(s["VEHICLES"]) if s.get("VEHICLES") else None,
-                    minutes_per_stop=s.get("MINUTES_PER_STOP"))
+    return DayState(feasible_only=s.FEASIBLE_ONLY, checks=s.CHECKS, dwell=s.DWELL_MINUTES,
+                    travel=TravelTimes(s, time_periods_from_settings(configs_dirs)), vehicles=s.VEHICLES,
+                    minutes_per_stop=s.MINUTES_PER_STOP)
 
 
-def vehicle_settings(configs_dirs) -> tuple[DayState, dict]:
+def vehicle_settings(configs_dirs) -> tuple[DayState, Vehicles]:
     """The day state and its ``VEHICLES`` settings, for the household vehicle steps (an error without them)."""
     day = load(configs_dirs)
-    if day is None or not day.vehicles:
-        raise ValueError(f"{SETTINGS_FILE}: the household vehicle steps need its VEHICLES settings")
+    if day is None or day.vehicles is None:
+        raise day_state_settings.SettingsError(f"{day_state_settings.SETTINGS_FILE}: the household vehicle steps "
+                                               "(household_vehicle_tracking) need its VEHICLES settings")
     return day, day.vehicles
 
 
@@ -626,7 +620,8 @@ def tour_times(ctx, day: DayState, tours: pd.DataFrame, members: pd.DataFrame | 
     return out
 
 
-def fallback_cars(auto_ownership: pd.Series, tour_modes: pd.Series, vehicles: dict) -> tuple[pd.DataFrame, pd.Series]:
+def fallback_cars(auto_ownership: pd.Series, tour_modes: pd.Series,
+                  settings: Vehicles) -> tuple[pd.DataFrame, pd.Series]:
     """
     For a region without 1.x's vehicle models (no ``vehicles`` table, no ``selected_vehicle``): each
     household's cars from auto ownership (``auto_ownership``, by household ID), interchangeable (type
@@ -639,13 +634,10 @@ def fallback_cars(auto_ownership: pd.Series, tour_modes: pd.Series, vehicles: di
     num = np.arange(len(hh)) - np.repeat(np.cumsum(n.to_numpy()) - n.to_numpy(), n.to_numpy()) + 1
     cars = pd.DataFrame({"household_id": hh, "vehicle_type": "car", "vehicle_num": num},
                         index=pd.Index(hh * 100 + num, name="vehicle_id"))
-    car_modes = set(vehicles.get("MODES_NEEDING_A_HOUSEHOLD_CAR") or []) | set(vehicles.get("SHARED_RIDE_MODES") or [])
+    car_modes = {*settings.MODES_NEEDING_A_HOUSEHOLD_CAR, *settings.SHARED_RIDE_MODES}
     selected = pd.Series(np.where(tour_modes.astype(object).isin(car_modes), "car", None), index=tour_modes.index,
                          dtype=object)
     return cars, selected
-
-
-MINIMUM_DRIVING_AGE = 16  # VEHICLES' default
 
 
 class DropOffs:
@@ -656,21 +648,14 @@ class DropOffs:
     go by, by the people in the car: ``{2: SHARED2FREE, 3: SHARED3FREE}`` (3: three or more).
     """
 
-    def __init__(self, vehicles: dict):
-        self.modes = {int(k): str(m) for k, m in vehicles["SCHOOL_DROP_OFFS_BY_CAR"].items()}
-        self.transit = list(vehicles.get("TRIP_MODES_DRIVING_TO_TRANSIT") or [])
-        self.shared = list(vehicles.get("SHARED_RIDE_MODES") or [])
-        wrong = sorted(set(self.modes.values()) - set(self.shared))
-        if wrong or not self.modes:
-            raise ValueError(f"{SETTINGS_FILE}: SCHOOL_DROP_OFFS_BY_CAR takes SHARED_RIDE_MODES by the people in the "
-                             f"car, not {wrong or vehicles['SCHOOL_DROP_OFFS_BY_CAR']}")
-        for needed in ("TRIP_MODES_TOGETHER", "CHOOSE_MODE_AGAIN"):
-            if not vehicles.get(needed, needed == "CHOOSE_MODE_AGAIN"):
-                raise ValueError(f"{SETTINGS_FILE}: SCHOOL_DROP_OFFS_BY_CAR needs {needed}: True")
+    def __init__(self, vehicles: Vehicles):
+        self.modes = vehicles.SCHOOL_DROP_OFFS_BY_CAR
+        self.transit = vehicles.TRIP_MODES_DRIVING_TO_TRANSIT
+        self.shared = vehicles.SHARED_RIDE_MODES
 
     @classmethod
-    def of(cls, vehicles: dict | None) -> DropOffs | None:
-        return cls(vehicles) if vehicles and vehicles.get("SCHOOL_DROP_OFFS_BY_CAR") else None
+    def of(cls, vehicles: Vehicles | None) -> DropOffs | None:
+        return cls(vehicles) if vehicles is not None and vehicles.SCHOOL_DROP_OFFS_BY_CAR else None
 
     @staticmethod
     def children(ids) -> np.ndarray:
@@ -698,15 +683,7 @@ class DropOffs:
         return modes
 
 
-def minimum_driving_age(vehicles: dict) -> float:
-    """VEHICLES' MINIMUM_DRIVING_AGE (16 unless set; 0: the rule is off)."""
-    value = vehicles.get("MINIMUM_DRIVING_AGE", MINIMUM_DRIVING_AGE)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-        raise ValueError(f"{SETTINGS_FILE} (VEHICLES): MINIMUM_DRIVING_AGE is an age in years (0: off), not {value!r}")
-    return float(value)
-
-
-def passenger_tours(tours: pd.DataFrame, ages: pd.Series, vehicles: dict, members=None) -> np.ndarray:
+def passenger_tours(tours: pd.DataFrame, ages: pd.Series, settings: Vehicles, members=None) -> np.ndarray:
     """
     Which shared-ride tours no one on them can drive: everyone travelling is under MINIMUM_DRIVING_AGE, so
     someone else drives them and the household car isn't theirs to keep until they come back (a child's ride to
@@ -714,7 +691,7 @@ def passenger_tours(tours: pd.DataFrame, ages: pd.Series, vehicles: dict, member
     tour has its participants (``members``: tour_id, person_id); any other tour its person. ``tours``: indexed
     by tour ID, with person_id, tour_category and tour_mode; ``ages``: by person ID (an unknown age can drive).
     """
-    least = minimum_driving_age(vehicles)
+    least = settings.MINIMUM_DRIVING_AGE
     young = ages.reindex(tours.person_id.to_numpy()).to_numpy(dtype=np.float64) < least
     joint = tours.tour_category.astype(str).eq("joint").to_numpy()
     if joint.any() and members is not None:
@@ -722,7 +699,7 @@ def passenger_tours(tours: pd.DataFrame, ages: pd.Series, vehicles: dict, member
         with_driver = pd.Index(members.tour_id.to_numpy()[can])
         known = tours.index.isin(members.tour_id.to_numpy())
         young = np.where(joint & known, ~tours.index.isin(with_driver), young)
-    return young & tours.tour_mode.astype(object).isin(list(vehicles.get("SHARED_RIDE_MODES") or [])).to_numpy()
+    return young & tours.tour_mode.astype(object).isin(settings.SHARED_RIDE_MODES).to_numpy()
 
 
 def car_checks(ctx, day: DayState, tours: pd.DataFrame, vehicles: pd.DataFrame, members=None,
@@ -739,9 +716,8 @@ def car_checks(ctx, day: DayState, tours: pd.DataFrame, vehicles: pd.DataFrame, 
 
     v = day.vehicles
     counts: dict = {}
-    non_hh = v.get("NON_HOUSEHOLD_VEHICLE", "non_hh_veh")
-    shared = set(v.get("SHARED_RIDE_MODES") or [])
-    if v.get("USE_VEHICLE_MODELS"):  # the region's vehicle models: its cars, and 1.x's (or the tracking's) car per tour
+    non_hh = v.NON_HOUSEHOLD_VEHICLE
+    if v.USE_VEHICLE_MODELS:  # the region's vehicle models: its cars, and 1.x's (or the tracking's) car per tour
         if "selected_vehicle" not in tours or vehicles is None or not {"vehicle_type", "vehicle_num"} <= set(vehicles.columns):
             return counts
     else:  # by default: cars from auto ownership; a tour has one if tracking gave it one, else if its mode drives one
@@ -755,9 +731,9 @@ def car_checks(ctx, day: DayState, tours: pd.DataFrame, vehicles: pd.DataFrame, 
     sel = tours.selected_vehicle.astype(object)
     riders = passenger_tours(tours, ages, v, members) if ages is not None else np.zeros(len(tours), dtype=bool)
     uses = (sel.notna() & (sel != non_hh)).to_numpy() & (cat != "atwork") & tours.start.notna().to_numpy() & ~riders
-    minutes = tour_times(ctx, day, tours, members) if str(v.get("TIMES", "minutes")).lower() != "hours" else None
-    laid = track_vehicles(tours, vehicles, shared_ride_modes=list(shared), non_household=non_hh,
-                          carpool_together=bool(v.get("SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR", True)),
+    minutes = tour_times(ctx, day, tours, members) if v.TIMES == "minutes" else None
+    laid = track_vehicles(tours, vehicles, shared_ride_modes=v.SHARED_RIDE_MODES, non_household=non_hh,
+                          carpool_together=v.SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR,
                           escorted=escorted, minutes=minutes, passengers=riders)
     short = laid.vehicle_tracking.to_numpy() == NO_CAR
     counts["households_short_of_cars"] = int(tours.household_id[short].nunique())
@@ -769,11 +745,9 @@ def car_checks(ctx, day: DayState, tours: pd.DataFrame, vehicles: pd.DataFrame, 
             t["vehicle_id"] = np.where(uses, 0, -1)
         need = ["tour_id", "trip_num", "outbound", "origin", "destination", "trip_mode"]
         seq = tour_sequences(trips[need], t)
-        drive = list(v.get("TRIP_MODES_DRIVING_THE_CAR") or ["DRIVEALONEFREE", "DRIVEALONEPAY"])
-        followed, home = follow_cars(seq, lambda ids, **_: [None] * len(ids), drive_modes=drive,
-                                     shared_modes=list(shared),
-                                     transit_drive_modes=list(v.get("TRIP_MODES_DRIVING_TO_TRANSIT") or []),
-                                     all_modes=[])
+        followed, home = follow_cars(seq, lambda ids, **_: [None] * len(ids),
+                                     drive_modes=v.TRIP_MODES_DRIVING_THE_CAR, shared_modes=v.SHARED_RIDE_MODES,
+                                     transit_drive_modes=v.TRIP_MODES_DRIVING_TO_TRANSIT, all_modes=[])
         st = followed.status.astype(str)
         counts["trips_driving_a_car_that_is_elsewhere"] = int((st == "other_car").sum())
         counts["cars_left_away_from_home"] = int((~home).sum())
@@ -799,7 +773,7 @@ def check_day(ctx, day: DayState, store) -> dict:
     if "joint_tour_participants" in store:
         members = store["joint_tour_participants"].to_pandas(["tour_id", "person_id"])
     cat = tours.tour_category.astype(str).to_numpy()
-    if day.vehicles and "tour_mode" in tours and ("vehicles" in store or "households" in store):  # the cars
+    if day.vehicles is not None and "tour_mode" in tours and ("vehicles" in store or "households" in store):  # the cars
         car_tours = store["tours"].to_pandas([c for c in ("household_id", "person_id", "tour_category", "origin",
                                                           "destination", "start", "end", "tour_mode",
                                                           "selected_vehicle", "vehicle_id", "vehicle_tracking",

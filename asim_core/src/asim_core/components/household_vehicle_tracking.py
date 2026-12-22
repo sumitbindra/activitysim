@@ -89,14 +89,13 @@ import numpy as np
 import pandas as pd
 
 from ..component import SKIMS, Component
-from ..day_state import DropOffs, fallback_cars, minimum_driving_age, passenger_tours, tour_times, vehicle_settings
+from ..day_state import DropOffs, fallback_cars, passenger_tours, tour_times, vehicle_settings
 from ..spec.legacy import read_settings
 from .tour_mode_choice import escortee_tour_modes, tour_mode_choice_component
 
 logger = logging.getLogger("asim_core.household_vehicle_tracking")
 
 STEP = "household_vehicle_tracking"
-SETTINGS_FILE = "day_state.yaml (VEHICLES)"
 TIMELINE_COLUMNS = ["person_id", "origin", "destination"]  # the tours' minutes on their people's day (day_state)
 
 TOUR_COLUMNS = ["household_id", "tour_category", "start", "end", "tour_mode", "selected_vehicle"]
@@ -263,36 +262,31 @@ def _categorical(values, current) -> pd.Categorical:
 
 def household_vehicle_tracking(configs_dirs) -> Component:
     day, s = vehicle_settings(configs_dirs)
-    timed = str(s.get("TIMES", "minutes")).lower() != "hours"  # on the day state's timeline (minutes)
+    timed = s.TIMES == "minutes"  # on the day state's timeline (minutes)
     # the household's cars: by default as many interchangeable cars as auto ownership says, a car for each tour
     # whose mode drives one (day_state.fallback_cars); USE_VEHICLE_MODELS: the region's own vehicle models
     # (vehicle type choice's vehicles table, vehicle allocation's selected_vehicle)
-    use_models = bool(s.get("USE_VEHICLE_MODELS", False))
-    shared_ride_modes = list(s.get("SHARED_RIDE_MODES") or [])
-    carpool_together = bool(s.get("SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR", True))
-    non_household = s.get("NON_HOUSEHOLD_VEHICLE", "non_hh_veh")
-    least_age = minimum_driving_age(s)  # shared rides of younger people only hold no car (0: off)
-    car_modes = list(s.get("MODES_NEEDING_A_HOUSEHOLD_CAR") or [])
+    use_models = s.USE_VEHICLE_MODELS
+    shared_ride_modes = s.SHARED_RIDE_MODES
+    carpool_together = s.SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR
+    non_household = s.NON_HOUSEHOLD_VEHICLE
+    least_age = s.MINIMUM_DRIVING_AGE  # shared rides of younger people only hold no car (0: off)
+    car_modes = s.MODES_NEEDING_A_HOUSEHOLD_CAR
     drop_offs = DropOffs.of(s)  # SCHOOL_DROP_OFFS_BY_CAR
     # tour mode choice's own model, for the tours that choose again
     mode_choice = (tour_mode_choice_component(configs_dirs, with_annotations=False)
-                   if s.get("CHOOSE_MODE_AGAIN", True) else None)
+                   if s.CHOOSE_MODE_AGAIN else None)
     logsum_column = mode_choice.info["model"].logsum_column if mode_choice is not None else None
     # the columns tour mode choice itself makes (its choice, logsum and annotations): hidden from the
     # model when it chooses again, so it sees the tours as it did the first time
     made_by_mode_choice = set(tour_mode_choice_component(configs_dirs).provides.get("tours", ())) \
         if mode_choice is not None else set()
     # how the car modes are treated when a tour chooses again: taken away, or a utility penalty
-    treatment = s.get("CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR", "unavailable")
-    if str(treatment).strip().lower() == "unavailable":
+    penalty = s.CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR
+    if penalty == "unavailable":
         change = {"unavailable": car_modes}
         rule_text = f"without {', '.join(car_modes)}"
     else:
-        try:
-            penalty = float(treatment)
-        except (TypeError, ValueError):
-            raise ValueError(f"{SETTINGS_FILE}: CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR is 'unavailable' or a number "
-                             f"(a utility penalty), not {treatment!r}") from None
         change = {"penalties": {m: penalty for m in car_modes}}
         rule_text = f"with {penalty:g} added to the utility of {', '.join(car_modes)}"
     # the run's traced household (1.x's trace_hh_id): its tracking, and its tours' re-choices, in the trace files

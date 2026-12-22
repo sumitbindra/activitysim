@@ -121,8 +121,9 @@ VEHICLES:
   # school, the trips with the child aboard are shared rides in the car the tour takes,
   # and the child's own tour is a shared ride (docs/day_state.md, "School drop-offs on
   # the way to park and ride"). The tour mode those trips are chosen as, by the people
-  # in the car (3: three or more). Off here: only the MTC example has been run with it.
-  # SCHOOL_DROP_OFFS_BY_CAR: {2: SHARED2FREE, 3: SHARED3FREE}
+  # in the car (3: three or more). For a region with school escorting (MTC extended
+  # has it); without it nothing changes. Not set: off.
+  SCHOOL_DROP_OFFS_BY_CAR: {2: SHARED2FREE, 3: SHARED3FREE}
 
   # (SHARED_RIDE_MODES above: a shared-ride trip takes the car if it is where the trip
   # starts, a household member driving it; otherwise it rides in someone else's car.)

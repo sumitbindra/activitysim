@@ -65,6 +65,7 @@ from .components.input_checker import input_checker
 from .components.output import track_skim_usage, write_data_dictionary, write_tables
 from .components.summarize import summarize
 from .components.trip_matrices import write_trip_matrices
+from .day_state_settings import SettingsError
 from .spec.translate import FormulaError
 
 # every step asim_core can run, as factories taking the example's configs folders
@@ -143,6 +144,8 @@ def build_steps(configs: Sequence[str | Path], data_dirs: Sequence[str | Path],
             else:
                 out.append(make(configs))
         except (NotImplementedError, FormulaError, ValueError, FileNotFoundError) as err:
+            if isinstance(err, SettingsError) and step_name(make) in (models or ()):
+                raise  # a day_state.yaml that can't be used stops the run: 1.x's code would leave it out
             not_built[make.__name__] = str(err)  # the whole message (e.g. every problem found)
     model = ExtensionModel(tuple(configs), tuple(data_dirs), households_sample_size)
     for name, s in region_steps.items():

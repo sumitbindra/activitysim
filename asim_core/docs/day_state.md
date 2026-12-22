@@ -41,7 +41,29 @@ One settings file, `day_state.yaml`, turns each part on. Without it, runs give
 
 The example files choose a tour's trip modes together (`TRIP_MODES_TOGETHER`) and
 offer only the numbers of stops that fit (`MINUTES_PER_STOP`). Both are off in the
-code unless a settings file sets them.
+code unless a settings file sets them. MTC's file also turns on
+`SCHOOL_DROP_OFFS_BY_CAR`, as MTC extended has school escorting.
+
+## Mistakes in the settings file
+
+`src/asim_core/day_state_settings.py` lists every setting, its type, its default
+and the rules between them. `asim_core check` reports what is wrong, and a run
+stops before its first step instead of giving different results:
+
+- a setting that is misspelled or doesn't exist, or a value of the wrong type;
+- a setting that must be given and isn't. The lists of modes that use a car have
+  no defaults: each region names its own;
+- a mode the region's own tour or trip mode choice doesn't have;
+- a setting that needs another one.
+
+```
+asim_core: day_state.yaml:
+  VEHICLES.TRIP_MODES_DRIVING_THE_CAR: missing: the trip modes in which the person drives the household car: drive alone
+  VEHICLES.TRIP_MODES_DRIVING_THE_CARS: not a setting; did you mean TRIP_MODES_DRIVING_THE_CAR?
+```
+
+`check` also notes modes with no `TRAVEL_TIME` (`DEFAULT_MODE`'s minutes stand
+in), and tour modes that need a car but whose trips aren't said to drive one.
 
 ## What it does
 
@@ -470,7 +492,8 @@ are placeholder models, not calibrated ones, and theirs move most.
 ## School drop-offs on the way to park and ride
 
 `VEHICLES: SCHOOL_DROP_OFFS_BY_CAR: {2: SHARED2FREE, 3: SHARED3FREE}` (off by
-default and in the example files; needs `TRIP_MODES_TOGETHER`).
+default, on in MTC's example file; needs `TRIP_MODES_TOGETHER`). It only matters
+in a region with school escorting: without it, nothing changes.
 
 A parent drives a child to school, goes on to the park-and-ride lot, and takes
 the train to work. 1.x's rules can't make that day, for two reasons:

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 import pandas as pd
 
 HERE = Path(__file__).resolve().parent
@@ -21,6 +22,7 @@ NON_HH = "non_hh_veh"
 from asim_core.components.household_vehicle_tracking import (  # noqa: E402
     chauffeur_tours, track_vehicles as TRACK, vehicle_for_mode)
 from asim_core.day_state import passenger_tours  # noqa: E402
+from asim_core.day_state_settings import Vehicles  # noqa: E402
 
 
 def _tours(rows):
@@ -34,6 +36,13 @@ def _tours(rows):
 def _vehicles(rows):
     """rows: (vehicle_id, household_id, vehicle_type, vehicle_num)"""
     return pd.DataFrame(rows, columns=["vehicle_id", "household_id", "vehicle_type", "vehicle_num"]).set_index("vehicle_id")
+
+
+def _settings(**given) -> Vehicles:
+    """VEHICLES settings with the MTC examples' modes."""
+    modes = {k: v for k, v in yaml.safe_load(DAY_STATE.read_text(encoding="utf-8"))["VEHICLES"].items()
+             if isinstance(v, list)}
+    return Vehicles(**{**modes, **given})
 
 
 def _track(tours, vehicles, carpool=True):
@@ -118,7 +127,7 @@ def test_a_childs_ride_to_school_does_not_hold_the_car_all_day():
     v = _vehicles([(100, 10, "Car_A", 1), (101, 10, "Car_A", 2)])
     assert _track(t, v).loc[3, "vehicle_tracking"] == "no_car"
     ages = pd.Series({1: 31, 2: 7, 3: 43})
-    riders = passenger_tours(t, ages, {"SHARED_RIDE_MODES": SHARED})
+    riders = passenger_tours(t, ages, _settings())
     r = TRACK(t, v, shared_ride_modes=SHARED, non_household=NON_HH, passengers=riders)
     assert r["vehicle_tracking"].tolist() == ["kept", "passenger", "kept"]
     assert r["vehicle_id"].tolist() == [100, -1, 101]
@@ -135,13 +144,12 @@ def test_a_shared_ride_is_a_passengers_only_if_no_one_on_it_can_drive():
                 ]).assign(person_id=[1, 2, 1, 1, 1, 9])
     ages = pd.Series({1: 15, 2: 16, 3: 40, 4: 8})
     members = pd.DataFrame({"tour_id": [4, 4, 5, 5], "person_id": [1, 3, 1, 4]})
-    v = {"SHARED_RIDE_MODES": SHARED}
-    assert passenger_tours(t, ages, v, members).tolist() == [True, False, False, False, True, False]
-    assert not passenger_tours(t, ages, dict(v, MINIMUM_DRIVING_AGE=0), members).any()  # off
-    assert passenger_tours(t, ages, dict(v, MINIMUM_DRIVING_AGE=17), members).tolist()[1]
+    assert passenger_tours(t, ages, _settings(), members).tolist() == [True, False, False, False, True, False]
+    assert not passenger_tours(t, ages, _settings(MINIMUM_DRIVING_AGE=0), members).any()  # off
+    assert passenger_tours(t, ages, _settings(MINIMUM_DRIVING_AGE=17), members).tolist()[1]
     for wrong in ("sixteen", True, -1, None):
         with pytest.raises(ValueError, match="MINIMUM_DRIVING_AGE"):
-            passenger_tours(t, ages, dict(v, MINIMUM_DRIVING_AGE=wrong), members)
+            _settings(MINIMUM_DRIVING_AGE=wrong)
 
 
 def test_at_the_same_period_a_mandatory_tour_keeps_the_car():
@@ -226,7 +234,7 @@ CAR_MODES = ["DRIVEALONEFREE", "DRIVEALONEPAY", "DRIVE_LOC", "DRIVE_LRF", "DRIVE
 TRACED_HH = 703041  # in the 500-household sample, a household with a tour that chooses again
 
 
-def _run_mtc_extended(tmp_path, car_modes_setting: str, trips: bool = False, traced_hh: int = TRACED_HH,
+def _run_mtc_extended(tmp_path, car_modes_setting: str | float, trips: bool = False, traced_hh: int = TRACED_HH,
                       times: str = "hours", together: bool = False, feasible: bool = False,
                       minutes_per_stop=None, drop_offs=None):
     """MTC extended, 500 households, the step after tour mode choice, household ``traced_hh`` traced. With
@@ -261,6 +269,7 @@ def _run_mtc_extended(tmp_path, car_modes_setting: str, trips: bool = False, tra
     settings = yaml.safe_load(DAY_STATE.read_text(encoding="utf-8"))
     vehicles = dict(settings["VEHICLES"], TIMES=times, CAR_MODES_WITHOUT_A_HOUSEHOLD_CAR=car_modes_setting,
                     TRIP_MODES_TOGETHER=together)
+    vehicles.pop("SCHOOL_DROP_OFFS_BY_CAR")
     if drop_offs:
         vehicles["SCHOOL_DROP_OFFS_BY_CAR"] = drop_offs
         # park and ride liked far more for work, so that a sample this small has parents who use it
@@ -332,7 +341,7 @@ def test_mtc_extended_with_vehicle_tracking(tmp_path):
 
 @pytest.mark.skipif(not (MTC_EXT / "configs" / "settings.yaml").exists(), reason="no MTC extended example")
 def test_mtc_extended_with_a_penalty_on_the_car_modes(tmp_path):
-    out, log = _run_mtc_extended(tmp_path, "-2.0")
+    out, log = _run_mtc_extended(tmp_path, -2.0)
     assert "with -2 added to the utility of DRIVEALONEFREE" in log
     tours = pd.read_csv(out / "final_tours.csv").set_index("tour_id")
     again = tours[tours["vehicle_tracking"] == "chose_again"]
@@ -684,21 +693,20 @@ DROP_OFFS = {2: "SHARED2FREE", 3: "SHARED3FREE"}
 def test_school_drop_offs_go_by_the_people_in_the_car():
     from asim_core.day_state import DropOffs
 
-    vehicles = {"SCHOOL_DROP_OFFS_BY_CAR": DROP_OFFS, "TRIP_MODES_TOGETHER": True, "SHARED_RIDE_MODES": SHARED,
-                "TRIP_MODES_DRIVING_TO_TRANSIT": ["DRIVE_LOC"]}
-    d = DropOffs.of(vehicles)
+    on = {"SCHOOL_DROP_OFFS_BY_CAR": DROP_OFFS, "TRIP_MODES_TOGETHER": True}
+    d = DropOffs.of(_settings(**on))
     assert d.children(["12_15", "9", None, np.nan, "", 7]).tolist() == [2, 1, 0, 0, 0, 1]
     assert d.mode([1, 2, 3]).tolist() == ["SHARED2FREE", "SHARED3FREE", "SHARED3FREE"]
     # tours 1 (the adult's), 2 and 3 (their children's), 4 (a child walked to school)
     modes = d.child_tours(["DRIVE_LOC", "DRIVE_LOC", "DRIVE_LOC", "WALK"], [1, 2, 3, 4], ["2_3", "4"])
     assert modes.tolist() == ["DRIVE_LOC", "SHARED3FREE", "SHARED3FREE", "WALK"]
-    assert DropOffs.of({}) is None and DropOffs.of(None) is None
+    assert DropOffs.of(_settings()) is None and DropOffs.of(None) is None
     with pytest.raises(ValueError, match="TRIP_MODES_TOGETHER"):
-        DropOffs.of(dict(vehicles, TRIP_MODES_TOGETHER=False))
+        _settings(**dict(on, TRIP_MODES_TOGETHER=False))
     with pytest.raises(ValueError, match="CHOOSE_MODE_AGAIN"):
-        DropOffs.of(dict(vehicles, CHOOSE_MODE_AGAIN=False))
+        _settings(**on, CHOOSE_MODE_AGAIN=False)
     with pytest.raises(ValueError, match="WALK"):
-        DropOffs.of(dict(vehicles, SCHOOL_DROP_OFFS_BY_CAR={2: "WALK"}))
+        _settings(**dict(on, SCHOOL_DROP_OFFS_BY_CAR={2: "WALK"}))
 
 
 @pytest.mark.skipif(not (MTC_EXT / "configs" / "settings.yaml").exists(), reason="no MTC extended example")

@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 import yaml
 
+from asim_core import day_state_settings
 from asim_core.day_state import fallback_cars, free_time, late_trips, load, tour_fits
 
 
@@ -53,8 +54,9 @@ def test_the_example_files_choose_trip_modes_together_and_stops_that_fit(name):
     assert s["FEASIBLE_ONLY"] is True and s["VEHICLES"]["TRIP_MODES_TOGETHER"] is True
     # minutes for the default mode (every mode without its own takes them), and only for modes the file knows
     assert s["DEFAULT_MODE"] in s["MINUTES_PER_STOP"] and set(s["MINUTES_PER_STOP"]) <= set(s["TRAVEL_TIME"])
-    # run on one region only
-    assert "SCHOOL_DROP_OFFS_BY_CAR" not in s["VEHICLES"]
+    assert day_state_settings.parse(s).on
+    # MTC extended is the example with school escorting
+    assert ("SCHOOL_DROP_OFFS_BY_CAR" in s["VEHICLES"]) == (name == "day_state.yaml")
 
 
 def test_free_time_gives_each_tour_its_times():
@@ -71,8 +73,10 @@ def test_cars_from_auto_ownership():
     # no vehicle models: each household's auto ownership as interchangeable cars; a car for the car-mode tours
     owned = pd.Series([2, 0, 1], index=pd.Index([10, 11, 12], name="household_id"))
     modes = pd.Series(["DRIVEALONE", "WALK", "SHARED2", "PNR_MR"], index=pd.Index([1, 2, 3, 4], name="tour_id"))
-    cars, selected = fallback_cars(owned, modes, {"MODES_NEEDING_A_HOUSEHOLD_CAR": ["DRIVEALONE", "PNR_MR"],
-                                                  "SHARED_RIDE_MODES": ["SHARED2"]})
+    settings = day_state_settings.Vehicles(
+        MODES_NEEDING_A_HOUSEHOLD_CAR=["DRIVEALONE", "PNR_MR"], SHARED_RIDE_MODES=["SHARED2"],
+        TRIP_MODES_DRIVING_THE_CAR=["DRIVEALONE"], TRIP_MODES_DRIVING_TO_TRANSIT=["PNR_MR"])
+    cars, selected = fallback_cars(owned, modes, settings)
     assert cars.household_id.tolist() == [10, 10, 12] and cars.vehicle_num.tolist() == [1, 2, 1]
     assert cars.index.tolist() == [1001, 1002, 1201] and (cars.vehicle_type == "car").all()
     assert selected.tolist() == ["car", None, "car", "car"]
@@ -85,7 +89,7 @@ def _trip_fit_day():
 
     settings = {"TRAVEL_TIME": {"DRIVE": {"skims": ["T"]}, "WALK": {"skims": ["W"]}},
                 "SKIMS_WITHOUT_PERIODS": ["T", "W"], "DEFAULT_MODE": "DRIVE"}
-    day = DayState(True, True, 0.0, TravelTimes(settings, TimePeriods(periods=[0, 24], labels=["ALL"])))
+    day = DayState(True, True, 0.0, TravelTimes(day_state_settings.parse(settings), TimePeriods(periods=[0, 24], labels=["ALL"])))
 
     class Ctx:
         def skim_positions(self, z):

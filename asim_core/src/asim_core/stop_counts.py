@@ -36,10 +36,8 @@ def minutes_per_stop(setting, modes, default_mode) -> np.ndarray:
     """``MINUTES_PER_STOP`` for each mode: one number, or by mode (a mode not in it: ``DEFAULT_MODE``'s)."""
     if not isinstance(setting, dict):
         return np.full(len(modes), float(setting))
-    if default_mode not in setting:
-        raise ValueError(f"{day_state.SETTINGS_FILE}: MINUTES_PER_STOP needs DEFAULT_MODE's minutes ({default_mode})")
-    known = {m: float(v) for m, v in setting.items()}
-    return pd.Series(np.asarray(modes, dtype=object)).map(known).fillna(known[default_mode]).to_numpy(dtype=np.float64)
+    minutes = pd.Series(np.asarray(modes, dtype=object)).map(setting)
+    return minutes.fillna(setting[default_mode]).to_numpy(dtype=np.float64)
 
 
 class StopCountFit:

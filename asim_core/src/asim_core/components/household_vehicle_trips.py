@@ -79,7 +79,6 @@ from .trip_mode_choice import trip_mode_choice
 logger = logging.getLogger("asim_core.household_vehicle_trips")
 
 STEP = "household_vehicle_tracking_trips"
-SETTINGS_FILE = "day_state.yaml (VEHICLES)"
 
 TRIP_COLUMNS = ["household_id", "tour_id", "trip_num", "outbound", "origin", "destination", "depart", "trip_mode"]
 TOUR_COLUMNS = ["household_id", "tour_category", "origin", "start", "vehicle_id"]
@@ -175,17 +174,6 @@ def chauffeur_trip_modes(trips: pd.DataFrame, chauf_tour_id: pd.Series, modes, c
     pos = trips.index.get_indexer(matched[riders.columns[0]].to_numpy())
     modes[pos] = matched["chauf_mode"].to_numpy(dtype=object)
     return modes
-
-
-def _treatment(value, key: str):
-    """'unavailable', or a utility penalty (a number)."""
-    if str(value).strip().lower() == "unavailable":
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{SETTINGS_FILE}: {key} is 'unavailable' or a number (a utility penalty), "
-                         f"not {value!r}") from None
 
 
 def follow_cars(seq: pd.DataFrame, rechoose, *, drive_modes, shared_modes, transit_drive_modes, all_modes,
@@ -310,11 +298,11 @@ def follow_cars(seq: pd.DataFrame, rechoose, *, drive_modes, shared_modes, trans
 
 def household_vehicle_tracking_trips(configs_dirs) -> Component:
     _, s = vehicle_settings(configs_dirs)
-    shared = list(s.get("SHARED_RIDE_MODES") or [])
-    drive = list(s.get("TRIP_MODES_DRIVING_THE_CAR") or ["DRIVEALONEFREE", "DRIVEALONEPAY"])
-    transit_drive = list(s.get("TRIP_MODES_DRIVING_TO_TRANSIT") or [])
-    not_there = _treatment(s.get("TRIP_CAR_NOT_THERE", "unavailable"), "TRIP_CAR_NOT_THERE")
-    left_behind = _treatment(s.get("TRIP_CAR_LEFT_BEHIND", "unavailable"), "TRIP_CAR_LEFT_BEHIND")
+    shared = s.SHARED_RIDE_MODES
+    drive = s.TRIP_MODES_DRIVING_THE_CAR
+    transit_drive = s.TRIP_MODES_DRIVING_TO_TRANSIT
+    # the modes that need the car elsewhere, or leave it: taken away (None), or a utility penalty
+    not_there, left_behind = (None if v == "unavailable" else v for v in (s.TRIP_CAR_NOT_THERE, s.TRIP_CAR_LEFT_BEHIND))
     mode_choice = trip_mode_choice(configs_dirs, with_annotations=False)
     alternatives = list(mode_choice.info["model"].alternatives)
     logsum_column = mode_choice.info["logsum_column"]

@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from asim_core.day_state import DayState, TravelTimes
+from asim_core.day_state_settings import parse
 from asim_core.skims import TimePeriods
 from asim_core.stop_counts import StopCountFit, minutes_per_stop
 
@@ -27,7 +28,7 @@ class Ctx:
 def _day(per_stop=10.0, dwell=0.0):
     settings = {"TRAVEL_TIME": {"DRIVE": {"skims": ["T"]}, "WALK": {"skims": ["T"], "scale": 3.0}},
                 "SKIMS_WITHOUT_PERIODS": ["T"], "DEFAULT_MODE": "DRIVE"}
-    return DayState(True, True, dwell, TravelTimes(settings, TimePeriods(periods=[0, 24], labels=["ALL"])),
+    return DayState(True, True, dwell, TravelTimes(parse(settings), TimePeriods(periods=[0, 24], labels=["ALL"])),
                     minutes_per_stop=per_stop)
 
 
@@ -99,8 +100,6 @@ def test_minutes_by_mode():
     by_mode = {"DRIVE": 5, "WALK": 15}
     assert minutes_per_stop(by_mode, ["WALK", "BUS", None], "DRIVE").tolist() == [15, 5, 5]
     assert minutes_per_stop(8, ["WALK", "BUS"], "DRIVE").tolist() == [8, 8]
-    with pytest.raises(ValueError, match="DEFAULT_MODE"):
-        minutes_per_stop({"WALK": 15}, ["WALK"], "DRIVE")
 
 
 def test_a_school_escorted_way_keeps_its_own_stops():

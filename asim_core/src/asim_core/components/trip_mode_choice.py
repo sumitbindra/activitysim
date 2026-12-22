@@ -126,15 +126,14 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
 
     day = load_day_state(configs_dirs)  # day_state.yaml FEASIBLE_ONLY: only the modes that reach the next trip in time
     fit_day = day is not None and day.feasible_only
-    cars = (day.vehicles or {}) if day is not None else {}
-    together = bool(cars.get("TRIP_MODES_TOGETHER"))  # day_state.yaml VEHICLES: a tour's trip modes as one set
+    cars = day.vehicles if day is not None else None
+    together = cars is not None and cars.TRIP_MODES_TOGETHER  # day_state.yaml VEHICLES: a tour's trip modes as one set
     drop_offs = DropOffs.of(cars)  # SCHOOL_DROP_OFFS_BY_CAR
     if together:
         from ..car_chains import ALONE, TRANSIT, mode_classes
 
-        drives = {k: list(cars.get(k) or []) for k in ("TRIP_MODES_DRIVING_THE_CAR", "SHARED_RIDE_MODES",
-                                                       "TRIP_MODES_DRIVING_TO_TRANSIT")}
-        what = mode_classes(alternatives, *drives.values())
+        what = mode_classes(alternatives, cars.TRIP_MODES_DRIVING_THE_CAR, cars.SHARED_RIDE_MODES,
+                            cars.TRIP_MODES_DRIVING_TO_TRANSIT)
         trace_hh = load_top_settings(configs_dirs).get("trace_hh_id")
 
     def resolve_needs(available: Mapping[str, set[str]]) -> Needs:
@@ -248,7 +247,7 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
         trips = pd.DataFrame({c: np.asarray(plain(ctx.column("trips", c)))
                               for c in ("tour_id", "trip_num", "outbound", ORIG, DEST)}, index=pd.Index(ids))
         tours = ctx.table_frame("tours", [*CAR_TOUR_COLUMNS, "parent_tour_id"])
-        own = tours["tour_mode"].astype(object).isin(cars.get("MODES_NEEDING_A_HOUSEHOLD_CAR") or [])
+        own = tours["tour_mode"].astype(object).isin(cars.MODES_NEEDING_A_HOUSEHOLD_CAR)
         tours["vehicle_id"] = np.where((tours["vehicle_id"].to_numpy() >= 0) | own.to_numpy(), 0, -1)
         skip = escorted_tours(ctx, trips["tour_id"])[1] if resolved["escort"] else ()
         return CarChains.from_sequences(tour_sequences(trips.assign(trip_mode=""), tours, skip), ids)
