@@ -474,8 +474,9 @@ With the setting:
   child, in the car the parent's tour takes. They are chosen as the trips of a
   shared-ride tour are, with 1.x's own utilities. The setting is the shared-ride
   tour mode to go by, by the people in the car (3: three or more).
-- **The parent then goes on** by park and ride from the school, and fetches the
-  car on the way back. The trips are one set (above), so the car's day works.
+- **The parent then goes on** by park and ride: a drive from the school to a lot,
+  then transit. They fetch the car on the way back. The trips are one set
+  (above), so the car's day works.
 - **Where there is no park and ride on from the school**, or the tour only goes
   to the school and back, the parent drives all the way: the other trips are
   chosen as a shared-ride tour's are too, which can drive alone. The tour keeps
@@ -500,13 +501,25 @@ adults' park-and-ride tours that take a child, and the 426 children's:
 | trips that can't leave in their period, all of MTC | 3,234 | 3,241 |
 | trips by taxi or ride-hail, all of MTC, % | 3.21 | 2.94 |
 
-27 of the adults' tours have no park and ride on from the school, or only go
-there and back, and are driven all the way. No trip outside these households
-changed. The children have more trips without the adult because park-and-ride
+27 of the adults' tours are driven all the way. For 18 work tours, the skims have
+no path by driving to transit from the school to the workplace, at that hour and
+with the kind of transit the tour uses; the other 9 only go to the school and
+back. No trip outside these households changed. The children have more trips without the adult because park-and-ride
 tours get no ordinary stops, and shared-ride tours do.
 
 11 trips of these children with an adult are still by taxi: another adult takes
 them the other way, on a tour that goes by taxi or on foot.
+
+Two limits:
+
+- **Five of the 534 shared rides aren't in the family's car.** In three, the
+  adult reaches the school by taxi and rides home with the child in someone
+  else's car: a car left at a lot on the way out isn't at the school for the ride
+  home. In two, the adult's tour has no household car.
+- **The lot isn't known.** The skims give a drive time to a lot, not which one.
+  The path from the school in the morning and the path home in the evening can use
+  different lots, and the car steps treat them as one. 1.x has the same gap. How
+  often it matters hasn't been measured.
 
 ## Numbers of stops that fit
 
