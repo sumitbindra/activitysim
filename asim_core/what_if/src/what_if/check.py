@@ -19,6 +19,8 @@ def warnings(scope: Scope) -> list[str]:
     for i in scope.inputs:
         mine = [{k: str(v) for k, v in a.items() if k in ("file", "setting", "row")} for a in i.address]
         for a in i.address:
+            if a["file"] in model.not_read:
+                said.append(f"{i.name}: this command doesn't read {a['file']}. It reads {' and '.join(model.chain)}.")
             rows = model.by_purpose.get((a["file"], str(a.get("setting", "")).split(".")[-1]), [])
             if left := [x for x in rows if x not in mine]:
                 said.append(
@@ -54,6 +56,15 @@ def warnings(scope: Scope) -> list[str]:
     return said
 
 
+def empty(results) -> list[str]:
+    """Outputs that have no number as the model is today."""
+    today = results.drop(columns=["folder", "problem"]).loc[0]
+    return [
+        f"{o}: it has no number as the model is today. Do its columns and zones fit the model's tables?"
+        for o in today.index[today.isna()]
+    ]
+
+
 def trial(scope: Scope, folder: Path, households: int) -> tuple[list[str], list[str]]:
     """Every input at its lowest and highest, on a sample of households: (what failed, what looks wrong)."""
     start, words = [], iter(scope.command.start)
@@ -75,7 +86,7 @@ def trial(scope: Scope, folder: Path, households: int) -> tuple[list[str], list[
     failed = [
         f"{r.input} = {r[r.input]}: {results.at[n, 'problem']}" for n, r in runs.iterrows() if results.at[n, "problem"]
     ]
-    said = []
+    said = empty(results)
     for i in scope.inputs:
         mine = [n for n in runs.index[runs.input == i.name] if not results.at[n, "problem"]]
         if not mine or any(not np.allclose(outputs.loc[n], outputs.loc[0], rtol=1e-9, equal_nan=True) for n in mine):

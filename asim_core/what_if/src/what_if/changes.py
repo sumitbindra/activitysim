@@ -148,8 +148,8 @@ def _tables():
 class Files:
     """The model's folders, in the order the model looks in them."""
 
-    def __init__(self, configs: list[Path], data: list[Path]):
-        self.configs, self.data = list(configs), list(data)
+    def __init__(self, configs: list[Path], data: list[Path], settings_file: str = "settings.yaml"):
+        self.configs, self.data, self.settings_file = list(configs), list(data), settings_file
         self._named: set[str] | None = None
 
     def find(self, address: dict, where: str) -> Path:
@@ -159,8 +159,8 @@ class Files:
             if path.is_file():
                 if "setting" not in address or _setting(path, address["setting"]):
                     return path
-                if not load_yaml(path).get("inherit_settings"):
-                    break  # the model reads this file and no further
+                if load_yaml(path).get("inherit_settings") is not True:
+                    break  # the model reads this file, and no more of this name
         else:
             if path := next((d / name for d in self.data if (d / name).is_file()), None):
                 return path
@@ -168,16 +168,40 @@ class Files:
             raise ScopeError(f"{where}: {name} has no setting {address['setting']}")
         raise ScopeError(f"{where}: no file {name} in {', '.join(map(str, [*self.configs, *self.data]))}")
 
+    def next_file(self, name: str) -> str:
+        """The settings file of another name that this one includes or inherits from, as settings_mp.yaml does
+        from settings.yaml."""
+        for path in (c / name for c in self.configs):
+            if path.is_file():
+                part = load_yaml(path)
+                more = part.get("include_settings") or part.get("inherit_settings")
+                if more is not True:
+                    return str(more or "")
+        return ""
+
+    def chain(self, name: str) -> list[str]:
+        """This settings file and those it inherits from by name, the one that wins first."""
+        names = [name]
+        while (more := self.next_file(names[-1])) and more not in names:
+            names.append(more)
+        return names
+
     def settings_of(self, name: str) -> dict:
-        """A settings file as the model puts it together from its folders: the first folder that has a setting wins."""
+        """A settings file as the model puts it together: the first folder that has a setting wins, then the files
+        it includes or inherits from by name."""
+        whole: dict = {}
+        for n in reversed(self.chain(name)):
+            whole.update(self.own_settings(n))
+        return whole
+
+    def own_settings(self, name: str) -> dict:
+        """The settings in the files of this name."""
         whole: dict = {}
         for path in (c / name for c in self.configs):
             if path.is_file():
                 part = load_yaml(path)
-                if included := part.get("include_settings"):
-                    part = {**self.settings_of(str(included)), **part}
                 whole = {**part, **whole}
-                if not part.get("inherit_settings"):
+                if part.get("inherit_settings") is not True:
                     break
         return whole
 
@@ -275,9 +299,8 @@ class RunFiles(Files):
     folder of links, in which the changed file is a copy."""
 
     def __init__(self, command: Command, folder: Path):
-        super().__init__(command.configs, command.data)
+        super().__init__(command.configs, command.data, command.settings_file)
         self.folder, self.linked = folder, {}  # a link in this run's folders: the model's file
-        self.settings_file = command.settings_file
 
     def own(self, path: Path) -> Path:
         """This run's copy of one of the model's files."""
@@ -327,7 +350,7 @@ class RunFiles(Files):
     def _own_cache(self) -> None:
         """Without a shared cache folder, the model keeps travel times in the run's own output folder.
         In a shared one it would find those of the run before, and use them in place of this run's."""
-        for name in ("network_los.yaml", self.settings_file):
+        for name in ("network_los.yaml", *self.chain(self.settings_file)):
             for path in [c / name for c in self.configs if (c / name).is_file()]:
                 if any(k in load_yaml(path) for k in CACHES):
                     path = self.own(path)

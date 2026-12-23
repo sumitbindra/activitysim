@@ -81,8 +81,17 @@ class Model:
             if self.files.reads(p):
                 self.data.setdefault(p.name, p)
         self.sheets = {n: _rows(p) for n, p in self.configs.items() if p.suffix == ".csv"}
+        # another settings_file, for another way to run the model, is there but this command doesn't read it
+        self.chain = self.files.chain(command.settings_file)
+        self.not_read = {
+            n
+            for n, p in self.configs.items()
+            if p.suffix == ".yaml" and n not in self.chain and set(self.files.chain(n)) & set(self.chain)
+        }
         self.settings = {
-            n: dict(_settings(self.files.settings_of(n))) for n, p in self.configs.items() if p.suffix == ".yaml"
+            n: dict(_settings(self.files.own_settings(n)))
+            for n, p in self.configs.items()
+            if p.suffix == ".yaml" and n not in self.not_read
         }
         self.renamed = {  # a column's name in a data file: its name in the model
             (str(t.get("filename")), old): new
@@ -182,12 +191,14 @@ class Model:
                 m = Match({"file": n, "row": r}, v)
                 if (was := same.setdefault((r, v), m)) is not m:
                     was.also.append(m.address)
-        # data and settings first: they are what a policy or a forecast changes, and coefficients can be hundreds
-        order = ["column", "column why", "matrix", "setting", "setting why", "matrix why", "row"]
+        # the very name first. Then data and settings: they are what a policy or a forecast changes, and
+        # coefficients can be hundreds
+        order = ["column", "matrix", "setting", "column why", "setting why", "matrix why", "row"]
         place = lambda m: order.index(
             ("setting" if m.title else changes.kind_of(m.address, "")) + (" why" if m.why else "")
         )  # noqa: E731
-        return sorted([*found, *same.values()], key=place)
+        named = lambda m: words.lower() in (m.name.lower(), m.name.lower().split(".")[-1])  # noqa: E731
+        return sorted([*found, *same.values()], key=lambda m: (not named(m), place(m)))
 
     def _matrices_found(self, words: str, has, skims: dict[str, str]) -> list[Match]:
         found, by_name = [], {}
@@ -209,17 +220,14 @@ class Model:
 
     def copies(self, address: dict) -> list[Match]:
         """Everywhere the model has and uses the same constant, or the same coefficient with the same value."""
-        name = str(address.get("setting", "")).split(".")[-1] if "." in str(address.get("setting", "")) else ""
+        name = str(address.get("setting", ""))
         if "row" in address:
-            name = next((k for (_, k), rows in self.by_purpose.items() if address in rows), "")
-        same = [
-            self.constant(n, k)
-            for n, some in self.settings.items()
-            for k in some
-            if "." in k and k.split(".")[-1] == name
-        ]
+            name = next((f"CONSTANTS.{k}" for (_, k), rows in self.by_purpose.items() if address in rows), "")
+        # ActivitySim's own options have the same names in many files, for one step each
+        files = self.settings if "." in name else self.chain if address["file"] in self.chain else []
+        same = [self.constant(n, name) for n in files if name in self.settings.get(n, {})]
         if same or "row" not in address:
-            return same if name else []
+            return same
         rows = list(self.coefficients())
         mine = {v for n, r, v in rows if (n, r) == (address["file"], str(address["row"]))}
         return [Match({"file": n, "row": r}, v) for n, r, v in rows if r == str(address["row"]) and v in mine]
@@ -229,7 +237,7 @@ class Model:
         if "setting" in address:
             if "." not in str(address["setting"]):
                 return True  # one of ActivitySim's own settings, which its code reads
-            names = [str(address["setting"]).split(".")[-1]]
+            names = [next(k for k in reversed(str(address["setting"]).split(".")) if not k.isdigit())]
         elif "row" in address:
             names = [str(address["row"])]
         elif "column" in address:

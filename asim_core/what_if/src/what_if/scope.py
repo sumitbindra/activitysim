@@ -119,7 +119,8 @@ class Command:
         for p in c + d:
             if not p.is_dir():
                 raise ScopeError(f"model: command: there is no folder {p}")
-        return cls(start, c, d, folder, _option(start, "-s", "--settings_file") or "settings.yaml")
+        settings = _option(start, "-s", "--settings_file") or "settings.yaml"
+        return cls(start, c, d, folder, settings if settings.lower().endswith(".yaml") else f"{settings}.yaml")
 
     def line(self, configs: list[Path], data: list[Path], output: Path) -> list[str]:
         folders = [w for k, ps in (("-c", configs), ("-d", data)) for p in ps for w in (k, str(p))]

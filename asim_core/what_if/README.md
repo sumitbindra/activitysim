@@ -52,7 +52,9 @@ This checks the file against the model, then runs the model at each input's lowe
 - what is wrong in the file: a name, file or column that isn't there, or one the model doesn't read
 - which values stop the model, and with what error
 - inputs that change no tour or trip, or none of your outputs
+- outputs that have no number
 - constants that another file has a copy of, which would stay as it is
+- settings files that your command doesn't read, such as `settings_mp.yaml` when it isn't run with `-s`
 - constants that the formulas don't use, because a coefficient for each purpose is used in their place
 - inputs that no formula uses
 - more processes at once than the machine has cores, and too few runs for the inputs
@@ -129,7 +131,8 @@ An output's `address` is a pandas expression over the model's output tables, as 
 calibration files. One that gives several numbers, such as
 `trips.trip_mode.value_counts(normalize=True)`, becomes one output for each.
 `skim("SOV_DIST__MD", trips.origin, trips.destination)` looks up distances or times in that
-run's skims. The columns have to be zone numbers of the .omx file.
+run's skims. Zone columns have the real zone numbers here, also in a model that numbers zones by position
+while it runs. In a model with small zones (MAZ), it looks up the larger ones (TAZ) they are in.
 
 ## The report
 

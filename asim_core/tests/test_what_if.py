@@ -477,6 +477,7 @@ def test_what_stands_out():
         "<b>b</b> at 2 (today 1) takes miles from 10 to 30.",
         "As <b>b</b> goes up, miles rises, then falls (between 10 and 30).",
         "<b>c</b> made no difference to any output.",
+        "A small rise and fall can be chance, more so with a small sample of households.",
     ]
     assert "it broke" in report.html(dataclasses.replace(s, inputs=[]), plan, results)
 
@@ -779,6 +780,55 @@ def test_trial_says_what_an_input_moves(model):
     assert json.loads(kept)["values"] == {"homes": 7}  # the trial's sample, not the command's
 
 
+def test_zones_by_position_and_small_zones(model, tmp_path):
+    """Skims are looked up by real zone numbers, however the model numbers its zones in its tables."""
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "final_land_use.csv").write_text("zone_id,jobs,_original_zone_id\n0,1,10\n1,2,20\n2,3,30\n")
+    (out / "final_persons.csv").write_text("person_id,home_zone_id,workplace_zone_id\n1,0,2\n2,1,1\n3,2,-1\n")
+    (out / "final_trips.csv").write_text("trip_id,origin,destination\n1,10,30\n2,20,20\n")
+    settings = model / "configs/settings.yaml"
+    plain = settings.read_text()
+    table = "{tablename: land_use, filename: land_use.csv"
+    real = "output_tables: {tables: [land_use, {tablename: trips, decode_columns: {origin: x, destination: x}}]}\n"
+    settings.write_text(
+        plain.replace(table, table + ", recode_columns: {zone_id: zero-based}")
+        + "recode_pipeline_columns: True\n"
+        + real
+    )
+    trips = 'skim("WAIT__AM", trips.origin, trips.destination).sum()'
+    work = 'skim("WAIT__AM", persons.home_zone_id, persons.workplace_zone_id)[persons.workplace_zone_id > 0].sum()'
+    wanted = {"trips": {"address": trips}, "work": {"address": work}}
+    files = changes.Files([model / "configs"], [model / "data"])
+    assert measures.measure(wanted, out, files) == {"trips": 6, "work": 6}  # 10 to 30 is 2, 20 to 20 is 4
+
+    # nothing says what the real numbers are
+    (out / "final_land_use.csv").write_text("zone_id,jobs\n10,1\n20,2\n30,3\n")
+    with pytest.raises(scopes.ScopeError, match="persons has zones by position in home_zone_id, workplace_zone_id"):
+        measures.measure(wanted, out, files)
+
+    # small zones 1 to 5, in the larger zones 10, 20 and 30
+    settings.write_text(plain)
+    (model / "configs/network_los.yaml").write_text("zone_system: 2\nmaz: maz.csv\n")
+    (model / "data/maz.csv").write_text("MAZ,TAZ\n1,10\n2,10\n3,20\n4,30\n5,30\n")
+    (out / "final_trips.csv").write_text("trip_id,origin,destination\n1,2,5\n2,3,3\n")
+    files = changes.Files([model / "configs"], [model / "data"])
+    assert measures.measure({"trips": {"address": trips}}, out, files) == {"trips": 6}
+
+
+def test_an_output_without_a_number(model, capsys):
+    text = scope_text()
+    text["outputs"]["far"] = {"kind": "info", "address": "households.cars[households.cars > 99].mean()"}
+    del text["inputs"]["jobs"]  # its highest stops the model
+    path = save(model, text)
+    assert main(["check", str(path)]) == 0
+    assert "look at: far: it has no number as the model is today" in capsys.readouterr()[0]
+    main(["run", str(path)])
+    assert "look at: far: it has no number as the model is today" in capsys.readouterr().err
+    page = (model / "s_runs/report.html").read_text()
+    assert "<b>far</b> has no number in every run" in page and "no number</td>" in page and "nan" not in page
+
+
 def test_travel_times_kept_for_the_next_run(model, tmp_path):
     """A run with other travel times never sees the shared folder that a model keeps them in."""
     (model / "configs/network_los.yaml").write_text("read_skim_cache: True\nnetwork_cache_dir: shared\n")
@@ -798,6 +848,66 @@ def test_travel_times_kept_for_the_next_run(model, tmp_path):
         "households_sample_size": 10,
     }
     assert digests(model) == before
+
+
+def test_settings_files_that_name_another(model, tmp_path):
+    """settings_mp.yaml, as regions run: it holds a few settings, and takes the rest from settings.yaml by name."""
+    (model / "configs/settings_mp.yaml").write_text(
+        "inherit_settings: settings.yaml\nmultiprocess: True\nnum_processes: 3\nuse_shadow_pricing: False\n"
+    )
+    settings = model / "configs/settings.yaml"
+    settings.write_text(
+        settings.read_text() + "cache_dir: shared\nuse_shadow_pricing: False\nincome_value: {1: 6, 2: 9}\n"
+        "input_table_list: [{filename: land_use.csv, rename_columns: {TAZ: zone_id}}]\n"
+    )
+    (model / "configs/joint.yaml").write_text("include_settings: school.yaml\n")
+    (model / "configs/school.yaml").write_text("IN: {escort: 14, 1: 5}\nOUT: {escort: 9, 1: 5}\n")
+    text = scope_text()
+    plain = text["model"]["command"]
+    shadow = {"ptype": "lever", "dtype": "bool", "address": {"file": "settings.yaml", "setting": "use_shadow_pricing"}}
+    text["inputs"] = {"shadow": shadow}
+
+    # run with settings.yaml, the other file is not read
+    m = entries.Model(loaded(model, text).command)
+    assert m.not_read == {"settings_mp.yaml"} and [f.files for f in m.find("shadow")] == ["settings.yaml"]
+    assert check.warnings(loaded(model, text)) == []
+    text["inputs"]["shadow"] = {**shadow, "address": {"file": "settings_mp.yaml", "setting": "use_shadow_pricing"}}
+    said = check.warnings(loaded(model, text))
+    assert "this command doesn't read settings_mp.yaml. It reads settings.yaml." in said[0]
+
+    # run with settings_mp.yaml, both are, and the renamed columns, processes and cache are found in either
+    text["model"]["command"] = plain + " -s settings_mp"
+    text["inputs"]["shadow"] = shadow
+    s = loaded(model, text)
+    m = entries.Model(s.command)
+    assert m.chain == ["settings_mp.yaml", "settings.yaml"] and not m.not_read and m.processes() == 3
+    assert m.renamed == {("land_use.csv", "TAZ"): "zone_id"}
+    assert [f.files for f in m.find("shadow")] == ["settings.yaml, settings_mp.yaml"]
+    assert "use_shadow_pricing is in settings_mp.yaml too (today False)" in check.warnings(s)[0]
+    (model / "over/settings_mp.yaml").write_text("inherit_settings: True\nnum_processes: 2\n")
+    where = {"file": "settings_mp.yaml", "setting": "use_shadow_pricing"}
+    assert s.command.configs[0].name == "over" and m.files.find(where, "").parent.name == "configs"
+    assert entries.Model(s.command).processes() == 2 and m.files.today(where, "") is False
+    files = changes.RunFiles(s.command, tmp_path / "run")
+    files._own_cache()
+    assert not any(
+        "cache_dir" in (c / "settings.yaml").read_text() for c in files.configs if (c / "settings.yaml").exists()
+    )
+
+    # an included file has the settings, and names that only end alike are different ones
+    assert {f.files for f in m.find("escort")} == {"school.yaml"} and len(m.find("escort")) == 2
+    for name in ("IN.escort", "IN.1", "income_value.1"):
+        file = "settings.yaml" if "income" in name else "school.yaml"
+        assert [x.address["setting"] for x in m.copies({"file": file, "setting": name})] == [name]
+    assert not m.uses({"file": "settings.yaml", "setting": "income_value.1"})
+
+
+def test_the_very_name_comes_first(model):
+    (model / "configs/more_coefficients.csv").write_text(
+        "coefficient_name,value\ncoef_asc_county,1\ncoef_asc_b,2\ncoef_asc,3\n"
+    )
+    found = entries.Model(loaded(model, scope_text()).command).find("coef_asc")
+    assert [f.name for f in found] == ["coef_asc", "coef_asc_county", "coef_asc_b"]
 
 
 # --- TMIP-EMAT ---------------------------------------------------------------------------------------

@@ -20,21 +20,65 @@ from .scope import ScopeError
 ZERO_IF_MISSING = ("value_counts", "size", "count", "sum", "nunique")  # else a missing group has no value
 
 
+ZONES = ("zone_id", "home_zone_id", "school_zone_id", "workplace_zone_id", "origin", "destination")
+
+
+class Zones:
+    """Zones by their real numbers. A model can number them by position (0, 1, 2...) while it runs, and its
+    settings say which columns of its tables get the real ones back: here, the others get them too."""
+
+    def __init__(self, files: Files, found: dict[str, Path]):
+        top, self.found = files.settings_of(files.settings_file), found
+        land_use = next((t for t in top.get("input_table_list") or [] if t.get("tablename") == "land_use"), {})
+        self.by_position = (
+            bool(top.get("recode_pipeline_columns"))
+            and (land_use.get("recode_columns") or {}).get("zone_id") == "zero-based"
+        )
+        tables = (top.get("output_tables") or {}).get("tables") or []
+        self.real = {t["tablename"]: set(t.get("decode_columns") or {}) for t in tables if isinstance(t, dict)}
+
+    def __call__(self, name: str, table: pd.DataFrame) -> pd.DataFrame:
+        name = name.removeprefix("final_")
+        columns = [c for c in ZONES if c in table and c not in self.real.get(name, ())]
+        if not self.by_position or not columns:
+            return table
+        if "land_use" not in self.found or "_original_zone_id" not in _columns(self.found["land_use"]):
+            raise ValueError(
+                f"{name} has zones by position in {', '.join(columns)}, and no table has their real numbers: "
+                "write the land_use table too, or give decode_columns for these in the model's output_tables"
+            )
+        land_use = _read(self.found["land_use"], {"zone_id", "_original_zone_id"})
+        number = land_use.set_index("zone_id")._original_zone_id
+        # below 0 is no zone: someone who doesn't work has no workplace
+        return table.assign(**{c: np.where(table[c] < 0, table[c], table[c].map(number)) for c in columns})
+
+
 class Skims:
     def __init__(self, files: Files):
         self.files, self.found = files, {}
+        los = files.settings_of("network_los.yaml")
+        self.taz = None  # with small zones (MAZ), the matrices are for the larger ones (TAZ) they are in
+        if int(los.get("zone_system") or 1) > 1:
+            maz = pd.read_csv(files.find({"file": str(los.get("maz"))}, "network_los.yaml: maz"))
+            self.taz = maz.set_index("MAZ").TAZ
 
     def __call__(self, matrix: str, start, end) -> np.ndarray:
         """The matrix's value from each start zone to each end zone. ``matrix`` can also name one
         for each trip (a column of names), such as "SOV_DIST__" + a trip's period."""
-        if not isinstance(matrix, str):
-            names, start, end = np.asarray(matrix), np.asarray(start), np.asarray(end)
-            out = np.full(len(names), np.nan)
-            for n in pd.unique(names):
-                out[names == n] = self(n, start[names == n], end[names == n])
-            return out
+        start, end = np.asarray(start), np.asarray(end)
+        if self.taz is not None:
+            start, end = self.taz.reindex(start).to_numpy(), self.taz.reindex(end).to_numpy()
+        if isinstance(matrix, str):
+            return self._values(matrix, start, end)
+        names = np.asarray(matrix)
+        out = np.full(len(names), np.nan)
+        for n in pd.unique(names):
+            out[names == n] = self._values(n, start[names == n], end[names == n])
+        return out
+
+    def _values(self, matrix: str, start: np.ndarray, end: np.ndarray) -> np.ndarray:
         values, zones = self._load(matrix)
-        at = [zones.get_indexer(np.asarray(z)) for z in (start, end)]
+        at = [zones.get_indexer(z) for z in (start, end)]
         return np.where((at[0] < 0) | (at[1] < 0), np.nan, values[at[0], at[1]])
 
     def _load(self, matrix: str):
@@ -92,6 +136,7 @@ def choices(output: Path) -> str:
 def measure(outputs: dict[str, dict], output: Path, files: Files) -> dict[str, float]:
     """Every output's value for one run."""
     found, tables, skim, values = _table_files(output), {}, Skims(files), {}
+    zones = Zones(files, found)
     words = set().union(*(_words(o["address"]) for o in outputs.values()))
     for name, o in outputs.items():
         expression = o["address"]
@@ -99,9 +144,9 @@ def measure(outputs: dict[str, dict], output: Path, files: Files) -> dict[str, f
             used = {n.id for n in ast.walk(ast.parse(expression.strip(), mode="eval")) if isinstance(n, ast.Name)}
         except SyntaxError as e:
             raise ScopeError(f"outputs: {name}: {e.msg}: {expression}") from None
-        for t in used & set(found) - set(tables):
-            tables[t] = _read(found[t], words)
         try:
+            for t in used & set(found) - set(tables):
+                tables[t] = zones(t, _read(found[t], words))
             v = eval(expression.strip(), {"np": np, "pd": pd, "skim": skim, **tables})  # the scope's author wrote it
         except Exception as e:
             short = sorted(k for k, p in found.items() if p.stem.startswith("final_") and not k.startswith("final_"))

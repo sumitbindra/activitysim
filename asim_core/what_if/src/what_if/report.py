@@ -82,11 +82,16 @@ def _tiny(results: pd.DataFrame, output: str) -> bool:
 def _facts(scope: Scope, plan: pd.DataFrame, results: pd.DataFrame, outputs: list[str]) -> list[str]:
     """What stands out, as facts: failed runs, then for each input the outputs that at least double or
     halve or end near everyone or no one, those that turn around, and inputs that do nothing."""
-    facts, today = [], results.loc[0]
+    facts, today, turned = [], results.loc[0], False
     if failed := int((results.problem != "").sum()):
         facts.append(
             f"<b>{failed} of {len(plan)} runs failed.</b> They are left out here, and listed at the end with the reason."
         )
+    ran = results.problem == ""
+    for o in outputs:
+        if none := int(results.loc[ran, o].isna().sum()):
+            many = "every run" if none == ran.sum() else f"{none} of {ran.sum()} runs"
+            facts.append(f"<b>{escape(o)}</b> has no number in {many}, so there is nothing to show for it there.")
     for i in scope.inputs if (plan.kind == "one").any() else []:
         name, large, turns = escape(i.name), {}, []
         moves = {o: _one(plan, results, i, o) for o in outputs}
@@ -112,10 +117,13 @@ def _facts(scope: Scope, plan: pd.DataFrame, results: pd.DataFrame, outputs: lis
         ]
         if turns:
             facts.append(f"As <b>{name}</b> goes up, {'; '.join(turns)}.")
+            turned = True
         if any(len(y) > 1 for _, y in moves.values()) and all(
             len(y) < 2 or movement(y) == "no change" for _, y in moves.values()
         ):
             facts.append(f"<b>{name}</b> made no difference to any output.")
+    if turned:
+        facts.append("A small rise and fall can be chance, more so with a small sample of households.")
     return facts
 
 
@@ -284,7 +292,7 @@ def _grid(scope: Scope, plan: pd.DataFrame, results: pd.DataFrame, outputs: list
         cells = []
         for i, (x, y) in zip(scope.inputs, curves):
             if len(y) < 2:
-                cells.append("<td>no runs</td>")
+                cells.append("<td>no number</td>")
                 continue
             what = movement(y)
             share = 0 if what == "no change" else np.ptp(y) / (high - low)

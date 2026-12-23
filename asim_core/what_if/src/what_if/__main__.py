@@ -83,6 +83,8 @@ def _run(scope: Scope, folder: Path, file: Path) -> int:
     todo = plan(scope, explore.draw(scope, n) if n else None)
     runner = runs.Runner(scope, folder)
     alone = todo[todo.kind != "together"]  # they come first
+    for said in check.empty(runner.run_all(alone[:1], len(todo))):
+        print(f"look at: {said}", file=sys.stderr)
     results, found = runner.run_all(alone, len(todo)), None
     failed = [f"{r.input} = {r[r.input]}" for k, r in alone.iterrows() if results.problem[k]]
     if n and failed:
