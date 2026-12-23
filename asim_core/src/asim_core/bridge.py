@@ -129,14 +129,10 @@ class Asim1Bridge:
                     f"; extensions {', '.join(Path(e).name for e in self.spec.ext)}" if self.spec.ext else "")
         return state
 
-    def run(self, step: str, tables: Mapping[str, object]) -> tuple[dict, list[str]]:
-        """
-        Run 1.x's ``step`` on ``tables`` ({name: pandas DataFrame}, the run's
-        tables now). Returns the tables the step added or changed ({name:
-        DataFrame}) and the names of the tables it dropped.
-        """
+    def load(self, tables: Mapping[str, object]):
+        """1.x's state with ``tables`` ({name: pandas DataFrame}, the run's tables now) and no others (e.g. a
+        table an earlier bridged step saw and the run has since dropped)."""
         state = self.state
-        # the run's tables, and no others (a table an earlier bridged step saw and the run has since dropped)
         for name in list(state.existing_table_names):
             if name not in tables:
                 state.drop_table(name)
@@ -145,6 +141,15 @@ class Asim1Bridge:
         if "land_use" in tables and "_original_zone_id" in getattr(tables["land_use"], "columns", ()):
             # zones renumbered from 0: 1.x's skim lookups then skip their offset, as when 1.x resumes
             state.settings.offset_preprocessing = True
+        return state
+
+    def run(self, step: str, tables: Mapping[str, object]) -> tuple[dict, list[str]]:
+        """
+        Run 1.x's ``step`` on ``tables`` ({name: pandas DataFrame}, the run's
+        tables now). Returns the tables the step added or changed ({name:
+        DataFrame}) and the names of the tables it dropped.
+        """
+        state = self.load(tables)
         # random numbers as in a 1.x run: a fresh generator with the run's base seed, a channel per table
         # 1.x draws for (the same streams: each step's draws depend only on the seed, the step's name and the
         # rows' IDs, as 1.x's offsets start again at every step)
