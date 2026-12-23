@@ -59,6 +59,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 36 | With `memory_profile` on, a single-process run that fails never exits: 1.x stops the memory profiler's process only after a run succeeds, and Python waits for that process at exit | Bug | Reproduced (MTC, 100 households, a misspelled step: error logged after 6 seconds, still running at 180; SANDAG example, which ships with the setting on: still running 1 h 42 min after its error); two-line fix tested | Not reported |
 | 37 | MTC extended's trip mode choice counts every trip as escorting a school child (`len(''.split('_'))` is 1), so no trip can be drive-alone | Model specification | Reproduced (MTC extended example as shipped, 100 households: 0 drive-alone trips of 541; MTC extended's settings on the full MTC zones, 50,000 households: drive alone 0% of trips against 39.2% with the line corrected, TNC and taxi 26.5% against 6.2%) | Fix drafted ([sumitbindra/activitysim#13](https://github.com/sumitbindra/activitysim/pull/13)); not reported |
 | 38 | Trip matrices of two-zone models with renumbered zones (`recode_pipeline_columns: True`): the renumbered TAZs are looked up among the original numbers, so trips are left out, often all of them | Bug | Reproduced (SANDAG two-zone example, whose settings renumber zones, and PSRC with zones renumbered: 0 of 115 matrices written; PSRC with its TAZs numbered 1 to 27: every matrix lacks the first TAZ's trips and is shifted by one row, with nothing in the log). A one-line change tested: all 115 matrices right | Not reported |
+| 39 | Calibration in one process keeps the people's schedules of the run before: a scheduling step run again, with nothing changed, finds the day already full, and every later step that reads schedules is off from the second round on | Bug | Reproduced (MTC, 1,000 households: the mean non-mandatory tour lasts 2.75, 1.01, 0.53, then 0.29 hours in four runs of the same step with the same coefficients; MTC's own calibration example: 8,456 tours instead of 9,495). Two-line change tested: the same results as in several processes | Not reported |
 
 ---
 
@@ -1864,6 +1865,73 @@ to be TAZs already when all of them are in the list of TAZs. With both
 numbered from 0, a small set of trips whose MAZ numbers are all below the
 number of TAZs would be written by MAZ. asim_core always goes from MAZ to TAZ
 here.
+
+## 39. Calibration in one process keeps the schedules of the run before
+
+**Evidence: reproduced** (the development version's calibration, not in a
+release yet). Before each run of a calibrated step, and before each global
+iteration, calibration puts the tables back as they were at an earlier
+checkpoint (`_restore_parent_state_from_pipeline` in
+`core/calibration/execution.py`). `person_windows`, the table with the hours
+each person has taken, is put back too. But the scheduling steps don't read
+that table: they use the `timetable` object, which 1.x makes from it once and
+keeps (a `cached_object`, `abm/tables/time_windows.py`). That object isn't
+dropped, so it still holds every tour the runs before scheduled.
+
+- **A scheduling step being calibrated** schedules its tours into a day that
+  its own earlier runs have filled.
+- **From the second global iteration on**, every scheduling step does, and so
+  does each later step that depends on the schedules.
+
+Only runs in one process are affected: in a multiprocess run each worker makes
+a timetable of its own, from the table. The two therefore end with different
+coefficients.
+
+Seen with `non_mandatory_tour_scheduling` as the calibrated step and its one
+coefficient held (`hold_fast`), so that every run should give the same tours
+(MTC example, 1,000 households):
+
+| Run of the step | Mean hours of a non-mandatory tour, 1.x | with the change below |
+|---|---|---|
+| 1 | 2.75 | 2.75 |
+| 2 | 1.01 | 2.75 |
+| 3 | 0.53 | 2.75 |
+| 4 | 0.29 | 2.75 |
+
+And MTC's calibration example as shipped (`configs_calibration`, three
+iterations, all 5,000 households), in one process and in two:
+
+| | One process | Two processes |
+|---|---|---|
+| Tours | 8,456 | 9,495 |
+| Trips | 20,137 | 22,662 |
+| Joint tour participants | 176 | 260 |
+| Largest difference in a calibrated coefficient | 0.93 | |
+
+To see it, from the repository root (the example's helper modules read the
+survey from there; calibration writes to the configs folder, so on copies):
+
+```bash
+MTC=activitysim/examples/prototype_mtc
+mkdir -p one/output two/output
+cp -r $MTC/configs_calibration one/configs
+cp -r $MTC/configs_calibration two/configs
+activitysim run -c one/configs -c $MTC/configs -d $MTC/data -o one/output
+activitysim run -c two/configs -c $MTC/configs_mp -c $MTC/configs -d $MTC/data -o two/output
+wc -l one/output/final_tours.csv two/output/final_tours.csv
+```
+
+**Suggested change.** Drop the object when the tables go back, at the end of
+`_restore_parent_state_from_pipeline`; the next step that needs it makes it
+again from the restored table:
+
+```
+if "timetable" in state._context:
+    state.drop("timetable")
+```
+
+With it, the run in one process gives the coefficients and tables of the run
+in two, row for row.
 
 ---
 
