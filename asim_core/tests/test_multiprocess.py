@@ -287,6 +287,43 @@ def test_two_processes_data_dictionary_and_skim_usage_as_1x(tmp_path):
     assert not any(line.startswith("('SOVTOLL_TIME'") for line in usage[0])  # read by accessibility only
 
 
+def test_sandag_two_zone_settings_mp_as_1x(tmp_path):
+    """SANDAG's two-zone example as its instructions run it, with ``-s settings_mp.yaml``: worker processes,
+    zones renumbered from 0 and disaggregate accessibilities. Every output table is 1.x's (1.x leaves the
+    trip matrices empty where a two-zone model's zones are renumbered). The example's data lacks the
+    MAZ-to-MAZ bike table, so the walk table is the only one here."""
+    pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    examples = Path(__file__).resolve().parents[2] / "activitysim" / "examples"
+    sandag = examples / "placeholder_sandag"
+    if not (sandag / "data_2" / "maz.csv").exists():
+        pytest.skip("needs the SANDAG two-zone example's data")
+    overlay = tmp_path / "configs"
+    overlay.mkdir()
+    (overlay / "network_los.yaml").write_text(
+        "inherit_settings: True\nmaz_to_maz:\n  tables: [maz_to_maz_walk.csv]\n", encoding="utf-8")
+    common = ["-c", str(overlay), "-c", "test/configs_2_zone", "-c", "configs_2_zone", "-c",
+              str(examples / "placeholder_psrc" / "configs"), "-c", str(Path(__file__).parent / "as_1x"),
+              "-d", "data_2", "-s", "settings_mp.yaml",
+              "--households_sample_size", "30"]
+    runs = {}
+    for program in ("asim_core", "activitysim"):
+        (tmp_path / program).mkdir()
+        runs[program] = subprocess.Popen([sys.executable, "-m", program, "run", *common, "-o",
+                                          str(tmp_path / program)], cwd=sandag, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.PIPE, text=True)
+    for program, run in runs.items():
+        _, err = run.communicate()
+        assert run.returncode == 0, (program, err[-3000:])
+    tables = sorted(p.name for p in (tmp_path / "activitysim").glob("final_2_zone_*.csv"))
+    assert len(tables) == 7, tables
+    for name in tables:
+        assert (tmp_path / "asim_core" / name).read_bytes() == (tmp_path / "activitysim" / name).read_bytes(), name
+
+
 def test_step_names_of_the_factories():
     """build_steps(only=...) picks factories by the step they make: check the names against built steps."""
     from pathlib import Path

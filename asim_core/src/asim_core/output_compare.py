@@ -179,8 +179,8 @@ def _compare_omx(a: Path, b: Path) -> tuple[str, str]:
         k = sorted(differ)[0]
         cells = int((ma[k] != mb[k]).sum()) if ma[k].shape == mb[k].shape else "shape"
         problems.append(f"{len(differ)} matrices differ (e.g. {k}: {cells} cells)")
-    if sorted(pa) != sorted(pb) or any(pa[k].dtype != pb[k].dtype or not np.array_equal(pa[k], pb[k])
-                                       for k in set(pa) & set(pb)):
+    # the zone numbers by value: which integer type holds them depends on the openmatrix version 1.x runs with
+    if sorted(pa) != sorted(pb) or any(not np.array_equal(pa[k], pb[k]) for k in set(pa) & set(pb)):
         problems.append(f"zone mappings differ ({sorted(pa)} vs {sorted(pb)})")
     if not np.array_equal(aa.get("SHAPE"), ab.get("SHAPE")) or aa.get("OMX_VERSION") != ab.get("OMX_VERSION"):
         problems.append("shape or OMX version differ")
