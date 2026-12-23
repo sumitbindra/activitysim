@@ -104,6 +104,54 @@ def record_skipped_households(state: workflow.State, household_ids, trace_label)
     return num_skipped_households
 
 
+# the tables whose index a chooser table may carry (as its index or as a column)
+# when it has no household_id, and through which the household can be found
+_HOUSEHOLD_LOOKUP_TABLES = (
+    ("person_id", "persons"),
+    ("tour_id", "tours"),
+    ("trip_id", "trips"),
+)
+
+
+def household_ids_for_choosers(state: workflow.State, ids, choosers) -> pd.Series:
+    """
+    The household of each chooser, so that ``skip_failed_choices`` can skip it.
+
+    Uses the choosers' ``household_id`` (index or column) if they have one;
+    otherwise their ``person_id``, ``tour_id`` or ``trip_id`` (index or column),
+    looked up in the persons, tours or trips table. A chooser whose household
+    can't be found gets NaN.
+
+    Parameters
+    ----------
+    ids : array-like
+        index values of the choosers to look up
+    choosers : pandas.DataFrame
+        the choosers (or a frame with their index, such as their probabilities)
+
+    Returns
+    -------
+    pandas.Series of household ids, indexed by ``ids``
+    """
+    ids = pd.Index(ids)
+    if choosers.index.name == "household_id":
+        return pd.Series(ids, index=ids)
+    if "household_id" in choosers.columns:
+        return pd.Series(choosers.loc[ids, "household_id"].to_numpy(), index=ids)
+    for key, table in _HOUSEHOLD_LOOKUP_TABLES:
+        if choosers.index.name == key:
+            keys = ids
+        elif key in choosers.columns:
+            keys = choosers.loc[ids, key].to_numpy()
+        else:
+            continue
+        if not state.is_table(table):
+            continue
+        households = state.get_dataframe(table, columns=["household_id"], as_copy=False)
+        return pd.Series(households["household_id"].reindex(keys).to_numpy(), index=ids)
+    return pd.Series(np.nan, index=ids)
+
+
 def report_bad_choices(
     state: workflow.State,
     bad_row_map,
@@ -144,10 +192,11 @@ def report_bad_choices(
     logger.warning(msg_with_count)
 
     df = df[bad_row_map]
-    if trace_choosers is None:
-        hh_ids, trace_col = tracing.trace_id_for_chooser(df.index, df)
-    else:
-        hh_ids, trace_col = tracing.trace_id_for_chooser(df.index, trace_choosers)
+    choosers = df if trace_choosers is None else trace_choosers
+    # the household of each bad row: trace_id_for_chooser gives a person_id when
+    # the choosers have no household_id, which must not be recorded as a household
+    hh_ids = household_ids_for_choosers(state, df.index, choosers)
+    trace_col = "household_id"
     df[trace_col] = hh_ids
 
     if trace_label:
@@ -167,6 +216,13 @@ def report_bad_choices(
         logger.warning(row_msg)
 
     if skip_failed_choices:
+        unknown = df[trace_col].isna()
+        if unknown.any():
+            logger.warning(
+                f"{trace_label}: the household of {unknown.sum()} bad choices can't be "
+                f"found (no household_id, person_id, tour_id or trip_id), so they can't "
+                f"be skipped; e.g. {df.index.name} = {list(df.index[unknown][:MAX_PRINT])}"
+            )
         num_skipped_households = record_skipped_households(
             state, df[trace_col], trace_label
         )

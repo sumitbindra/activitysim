@@ -41,6 +41,26 @@ A known limitation remains: because `skip_failed_choices` turns off overflow
 protection, valid but very low utilities can still underflow to zero
 probability with `float32` utilities, and the household is then skipped.
 
+### Skip Failed Choices: the Right Households
+
+With `skip_failed_choices` enabled:
+
+- A failed choice is now put down to the chooser's household. When the
+  choosers have no `household_id` (as in tour destination choice), the
+  household is found through their `person_id`, `tour_id` or `trip_id`.
+  Previously the person ID was recorded as if it were a household ID. As a
+  result, a chooser whose choice failed after sampling kept the first sampled
+  alternative and its household was not skipped; the count of skipped
+  households, which is checked against `fraction_of_failed_choices_allowed`,
+  included IDs that are not households; and a household whose ID equals such
+  a person ID could be skipped by mistake.
+- Re-running a failed household for tracing no longer stops the run in nested
+  logit mode choice (`dim3_key 'out_period' not in df columns`), and leaves
+  the skims as they were for the rest of the step.
+- Joint tour participation stops choosing for the tours of skipped
+  households. Previously it kept choosing for them until
+  `max_participation_choice_iterations` and then raised `InvalidTravelError`.
+
 ### Python 3.11 or Newer Required
 
 ActivitySim now requires Python 3.11, 3.12 or 3.13. Python 3.10 is no longer

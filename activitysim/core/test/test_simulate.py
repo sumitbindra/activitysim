@@ -395,3 +395,55 @@ def test_eval_nl_logsums_eet_vs_non_eet(state, nest_spec):
     assert np.allclose(
         result_eet["logsum"].values, result_non_eet["logsum"].values, rtol=1e-10
     )
+
+
+def test_resimulate_failed_choice_keeps_skim_keys(monkeypatch):
+    """The choosers that simple_simulate passes on may have been trimmed to the
+    columns the spec uses, without the period column a Skim3dWrapper looks up by
+    (mode choice's out_period). Re-running a failed household for tracing must
+    still find it, and leave the wrapper as it was for the rest of the step."""
+    from activitysim.core import logit
+    from activitysim.core.skim_dictionary import Skim3dWrapper
+
+    state = workflow.State().default_settings()
+    state.settings.skip_failed_choices = True
+    full = pd.DataFrame(
+        {
+            "household_id": [10, 20],
+            "origin": [1, 2],
+            "destination": [2, 1],
+            "out_period": ["AM", "PM"],
+        },
+        index=pd.Index([100, 101], name="tour_id"),
+    )
+    wrapper = Skim3dWrapper(None, "origin", "destination", "out_period").set_df(full)
+    trimmed = full[["household_id"]]
+    logit.record_skipped_households(state, [20], "test")
+    state.tracing.traceable_table_indexes = {"tour_id": "tours"}
+    monkeypatch.setattr(
+        type(state.tracing), "register_traceable_table", lambda self, name, df: None
+    )
+    seen = {}
+
+    def eval_utilities(state, spec, choosers, locals_d, **kwargs):
+        seen["choosers"] = choosers
+        seen["skims"] = locals_d["odt_skims"].df.copy()
+
+    monkeypatch.setattr(simulate, "eval_utilities", eval_utilities)
+    simulate._resimulate_failed_choice_for_tracing(
+        state=state,
+        choosers=trimmed,
+        spec=None,
+        locals_d={"odt_skims": wrapper},
+        log_alt_losers=False,
+        trace_label="test",
+        have_trace_targets=False,
+        estimator=None,
+        trace_column_names=None,
+        chunk_sizer=None,
+        compute_settings=None,
+    )
+    assert seen["choosers"].index.tolist() == [101]
+    assert seen["skims"].index.tolist() == [101]
+    assert seen["skims"].out_period.tolist() == ["PM"]
+    assert wrapper.df is full

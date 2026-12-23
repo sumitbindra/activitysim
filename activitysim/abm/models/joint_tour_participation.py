@@ -266,6 +266,24 @@ def participants_chooser(
                 trace_label=trace_label,
                 trace_choosers=choosers,
             )
+
+        if state.settings.skip_failed_choices:
+            # candidates of households skipped for a failed choice (recorded when
+            # their probabilities were computed): their tours may never get a valid
+            # party, and the households are dropped when the tables are saved, so
+            # keep the choices made for them and stop choosing for their tours
+            skipped = candidates.household_id.isin(
+                logit.skipped_household_ids(state)
+            ).to_numpy()
+            if skipped.any():
+                num_tours_remaining -= candidates.tour_id[skipped].nunique()
+                choices_list.append(choices[skipped])
+                rands_list.append(rands[skipped])
+                candidates = candidates[~skipped]
+                probs_or_utils = probs_or_utils[~skipped]
+                choices = choices[~skipped]
+                rands = rands[~skipped]
+
         participate = choices == PARTICIPATE_CHOICE
 
         # satisfaction indexed by tour_id
@@ -479,6 +497,16 @@ def joint_tour_participation(
         estimator.write_override_choices(choices)  # write choices as int alt indexes
 
         estimator.end_estimation()
+
+    if state.settings.skip_failed_choices:
+        # households skipped for a failed choice: their tours may have no valid
+        # party, and their rows are dropped when the tables are saved
+        skipped_ids = logit.skipped_household_ids(state)
+        if skipped_ids:
+            keep = ~candidates.household_id.isin(skipped_ids)
+            candidates = candidates[keep].copy()
+            participate = participate[keep]
+            joint_tours = joint_tours[~joint_tours.household_id.isin(skipped_ids)]
 
     # satisfaction indexed by tour_id
     tour_satisfaction = get_tour_satisfaction(candidates, participate)
