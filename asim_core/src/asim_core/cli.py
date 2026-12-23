@@ -49,7 +49,7 @@ def _add_model_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("-e", "--ext", action="append", metavar="PATH",
                    help="a package (folder) or module of extension steps, as 1.x's --ext")
     p.add_argument("-s", "--settings_file", metavar="FILE", default="settings.yaml",
-                   help="settings file name (only settings.yaml)")
+                   help="settings file name, as 1.x's -s (default: settings.yaml)")
     p.add_argument("-m", "--multiprocess", default=False, const=-1, nargs="?", type=int, metavar="(N)",
                    help="run in processes, as 1.x's -m: adds configs_mp first if there is one; "
                         "N sets the number of processes")
@@ -176,10 +176,9 @@ def imported_extensions() -> list[str]:
 def verify_model(args) -> int:
     """``asim_core verify``: the region's asim_core steps against the same steps run by 1.x's code."""
     from .extension import verify_steps
-    from .spec.legacy import load_top_settings
 
     working, configs, _, ext = _model_paths(args)
-    model_args = ["-w", str(working)]
+    model_args = ["-w", str(working), "-s", args.settings_file]
     for c in args.config or ["configs"]:
         model_args += ["-c", c]
     for d in args.data or ["data"]:
@@ -193,7 +192,7 @@ def verify_model(args) -> int:
     for s in args.bridge:
         model_args += ["--bridge", s]
     output = Path(args.output) if Path(args.output).is_absolute() else working / args.output
-    models = list(load_top_settings(configs).get("models") or [])
+    models = list(_read_settings_file(args, configs).get("models") or [])
     try:
         result = verify_steps(model_args, output, steps=args.steps, ext=ext, models=models)
     except (ValueError, RuntimeError) as err:
@@ -213,12 +212,38 @@ def _model_paths(args):
             configs.insert(0, mp)
     data_dirs = [working / d for d in (args.data or ["data"])]
     ext = [str(working / e) if (working / e).exists() else e for e in (args.ext or [])]
-    if args.settings_file != "settings.yaml":
-        raise SystemExit("asim_core: only settings.yaml is supported as the settings file")
     for c in configs:
         if not c.is_dir():
             raise SystemExit(f"asim_core: no configs folder {c}")
     return working, configs, data_dirs, ext
+
+
+def _read_settings_file(args, configs: list[Path]) -> dict:
+    """The run's settings (1.x's ``-s``: the file they are in), with those they inherit."""
+    from .spec.legacy import read_settings
+
+    try:
+        return read_settings(configs, args.settings_file)
+    except FileNotFoundError as err:
+        raise SystemExit(f"asim_core: settings file {err}") from None
+
+
+def _with_settings_file(args, configs: list[Path], folder: Path) -> list[Path]:
+    """
+    The configs folders for 1.x's ``-s``, a settings file other than settings.yaml. What it says, with
+    everything it inherits or includes, is written to ``folder`` as settings.yaml, and that folder goes
+    first, so all that reads the run's settings gets them: each step, the worker processes, 1.x's code.
+    """
+    if args.settings_file == "settings.yaml":
+        return configs
+    import yaml
+
+    text = yaml.safe_dump(_read_settings_file(args, configs), sort_keys=False, allow_unicode=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "settings.yaml").write_text(
+        f"# {args.settings_file}'s settings, with those it inherits, as asim_core's run reads them (-s)\n" + text,
+        encoding="utf-8")
+    return [folder, *configs]
 
 
 def _data_model(args) -> list[Path]:
@@ -307,9 +332,17 @@ def _cross_process_message(step, why, reason) -> str:
 
 
 def check_model(args) -> int:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:  # (for another settings file's settings)
+        return _check_model(args, Path(tmp))
+
+
+def _check_model(args, settings_dir: Path) -> int:
     from .bridge import asim1_available
 
     working, configs, data_dirs, ext = _model_paths(args)
+    configs = _with_settings_file(args, configs, settings_dir)
     settings, models, _, spec, components, not_built = _plan(args, configs, data_dirs, ext, working / "output")
     blocked = _cross_process(configs, models, components, _worker_steps(settings, models, args))
     rows = []
@@ -459,6 +492,7 @@ def run_model(args) -> int:
     os.chdir(working)  # relative paths in the settings (e.g. network_cache_dir) as 1.x reads them
     output_dir = working / (args.output or "output")
     output_dir.mkdir(parents=True, exist_ok=True)
+    configs = _with_settings_file(args, configs, output_dir / "asim_core" / "settings")
     log_file = log.file_settings(configs)  # the log file the region's logging.yaml asks 1.x for, if any
     if log_file:
         log.open_file(log.log_file_path(output_dir, log_file["name"]), log_file)

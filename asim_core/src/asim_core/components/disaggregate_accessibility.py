@@ -282,15 +282,15 @@ def origin_sample(land_use: pd.DataFrame, weight_col: str, n_samples: int, metho
 
 
 def _maz_taz(configs_dirs, data_dirs) -> pd.DataFrame | None:
-    """Two-zone models: network_los.yaml's maz file's MAZ and TAZ columns, by MAZ (1.x's maz_taz_df)."""
+    """Two-zone models: each MAZ's TAZ, by MAZ, from network_los.yaml's maz file (1.x's maz_taz_df)."""
     from .initialize import _zone_system
 
     if _zone_system(configs_dirs) != 2:
         return None
-    from ..two_zone import _data_file, _read
+    from ..two_zone import maz_table, zone_numbers
 
     los = read_settings(configs_dirs, "network_los.yaml")
-    return _read(_data_file(los["maz"], [Path(d) for d in data_dirs]))[["MAZ", "TAZ"]].sort_values(by="MAZ")
+    return maz_table(los, data_dirs, zone_numbers(configs_dirs, data_dirs))
 
 
 def initialize_proto_population(configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | Path]) -> Component:

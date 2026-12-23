@@ -173,7 +173,8 @@ def test_a_regions_step_written_for_asim_core_gives_1x_files(processes, tmp_path
 @pytest.mark.parametrize("correct", [True, False], ids=["a correct rewrite", "a wrong one (max for min)"])
 def test_verify_checks_a_rewritten_step_against_its_1x_version(correct, tmp_path):
     """asim_core verify: the model run with the region's asim_core step and with its 1.x version; every
-    output file the same for a correct rewrite, the differing files named for a wrong one."""
+    output file the same for a correct rewrite, the differing files named for a wrong one. (The model's
+    settings in a file of another name, 1.x's ``-s``.)"""
     pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
     import yaml
 
@@ -187,11 +188,11 @@ def test_verify_checks_a_rewritten_step_against_its_1x_version(correct, tmp_path
     overlay.mkdir()
     models = list(load_top_settings([MTC / "configs"])["models"])
     models.insert(models.index("initialize_households") + 1, "lot_connectivity_check")
-    (overlay / "settings.yaml").write_text(yaml.safe_dump(
-        {"inherit_settings": True, "households_sample_size": 500, "models": models}, sort_keys=False),
+    (overlay / "settings_region.yaml").write_text(yaml.safe_dump(
+        {"inherit_settings": "settings.yaml", "households_sample_size": 500, "models": models}, sort_keys=False),
         encoding="utf-8")
     res = _run_cli("verify", "-w", MTC, "-c", overlay, "-c", "configs", "-c", AS_1X, "-d", "data", "-e", ext,
-                   "-o", tmp_path / "verify")
+                   "-s", "settings_region.yaml", "-o", tmp_path / "verify")
     assert "Steps checked (asim_core_steps against 1.x's code): lot_connectivity_check" in res.stdout, res.stderr
     if correct:
         assert res.returncode == 0 and "the steps give 1.x's results" in res.stdout, res.stdout

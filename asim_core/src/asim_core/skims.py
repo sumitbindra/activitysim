@@ -509,13 +509,11 @@ def prepare_skims_from_settings(
     # Otherwise the original zone numbers are used, matched through the OMX lookup.
     recoded = land_use_zones_recoded(configs_dirs)
     zone_system = int(los.get("zone_system", 1))
-    if zone_system == 2 and recoded:
-        raise NotImplementedError("two-zone models with renumbered zones (recode_columns) are not supported yet")
     if zone_system not in (1, 2):
         raise NotImplementedError(f"zone_system {zone_system} is not supported yet")
     store = prepare_skims(paths, cache_dir, reuse=reuse, zone_ids=None if recoded else "omx", periods=periods,
                           tag=tag)
-    return _for_zone_system(store, los, data_dirs)
+    return _for_zone_system(store, los, configs_dirs, data_dirs)
 
 
 def wants_skim_cache(configs_dirs: Sequence[str | Path]) -> bool:
@@ -548,14 +546,16 @@ def open_skims(path: str | Path, configs_dirs: Sequence[str | Path], data_dirs: 
     """
     from .spec.legacy import read_settings
 
-    return _for_zone_system(SkimStore(path), read_settings(configs_dirs, "network_los.yaml"), data_dirs)
+    los = read_settings(configs_dirs, "network_los.yaml")
+    return _for_zone_system(SkimStore(path), los, configs_dirs, data_dirs)
 
 
-def _for_zone_system(store: SkimStore, los: dict, data_dirs: Sequence[str | Path]):
+def _for_zone_system(store: SkimStore, los: dict, configs_dirs: Sequence[str | Path],
+                     data_dirs: Sequence[str | Path]):
     if int(los.get("zone_system", 1)) == 2:  # lookups by MAZ on the TAZ skims, and the MAZ-to-MAZ tables
-        from .two_zone import two_zone_skims
+        from .two_zone import two_zone_skims, zone_numbers
 
-        return two_zone_skims(store, los, data_dirs)
+        return two_zone_skims(store, los, data_dirs, zone_numbers(configs_dirs, data_dirs))
     return store
 
 
@@ -584,8 +584,6 @@ def skim_setup_problems(configs_dirs: Sequence[str | Path], data_dirs: Sequence[
     zone_system = int(los.get("zone_system", 1))
     if zone_system not in (1, 2):
         problems.append(f"zone_system {zone_system} is not supported yet")
-    if zone_system == 2 and land_use_zones_recoded(configs_dirs):
-        problems.append("two-zone models with renumbered zones (recode_columns) are not supported yet")
     try:
         omx_files_from_settings(configs_dirs, data_dirs)
     except (NotImplementedError, ValueError, FileNotFoundError) as err:

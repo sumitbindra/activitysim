@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 
 from asim_core.component import Component
 from asim_core.runner import Runner, StartupCheckError
@@ -253,6 +254,38 @@ def test_steps_1x_syncs_across_processes_are_not_bridged_in_worker_processes(tmp
     res = _run_cli("check", "-w", MTC, "-c", one, *model[2:])
     assert res.returncode == 0, res.stdout
     assert "1.x (bridge)" in res.stdout
+
+
+def test_another_settings_file_as_1x(tmp_path):
+    """1.x's ``-s``: the run's settings from another file, and all it inherits from (settings.yaml by name, in
+    more than one configs folder), in asim_core's steps and in those run with 1.x's code."""
+    _asim1()
+    overlay = tmp_path / "configs"
+    overlay.mkdir()
+    (overlay / "settings.yaml").write_text("inherit_settings: True\nhouseholds_sample_size: 50\n", encoding="utf-8")
+    (overlay / "settings_short.yaml").write_text(yaml.safe_dump({
+        "inherit_settings": "settings.yaml", "rng_base_seed": 7,
+        "models": ["initialize_landuse", "initialize_households", "compute_accessibility", "school_location",
+                   "workplace_location", "auto_ownership_simulate", "write_tables"],
+        "output_tables": {"prefix": "short_", "action": "include", "tables": ["households", "persons"]}}),
+        encoding="utf-8")
+    common = ["-c", overlay, "-c", "configs", "-c", AS_1X, "-d", "data", "-s", "settings_short"]  # (1.x adds .yaml)
+    check = _run_cli("check", "-w", MTC, *common, "--no-input-checks")
+    assert check.returncode == 0 and "7 steps: 7 in asim_core" in check.stdout, check.stdout + check.stderr
+    for name, more in [("ours", ()), ("bridged", ("--bridge", "auto_ownership_simulate"))]:
+        res = _run_cli("run", "-w", MTC, *common, *more, "-o", tmp_path / name)
+        assert res.returncode == 0, res.stderr[-3000:]
+    theirs = subprocess.run([sys.executable, "-m", "activitysim", "run", *map(str, common), "-o",
+                             str(tmp_path / "asim1")], cwd=MTC, capture_output=True, text=True)
+    assert theirs.returncode == 0, theirs.stderr[-3000:]
+    for table in ("households", "persons"):
+        want = (tmp_path / "asim1" / f"short_{table}.csv").read_bytes()
+        assert len(want.splitlines()) > 50
+        for name in ("ours", "bridged"):
+            assert (tmp_path / name / f"short_{table}.csv").read_bytes() == want, (name, table)
+    res = _run_cli("run", "-w", MTC, "-c", overlay, "-s", "settings_none.yaml", "-o", tmp_path / "none")
+    assert res.returncode != 0 and "settings file 'settings_none.yaml' not found" in res.stderr
+    assert "Traceback" not in res.stderr
 
 
 def test_every_steps_formula_problems_are_reported_together(tmp_path):
