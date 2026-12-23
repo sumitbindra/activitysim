@@ -58,6 +58,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 35 | School escorting uses `np.NaN`, which NumPy 2.0 removed: it runs only where another package (pandera, in some versions) puts the name back | Bug | Reproduced (MTC extended, 287,500 households, Windows, NumPy 2.4: every worker stops in school escorting; on Linux with pandera 0.30.1 it runs) | Not reported |
 | 36 | With `memory_profile` on, a single-process run that fails never exits: 1.x stops the memory profiler's process only after a run succeeds, and Python waits for that process at exit | Bug | Reproduced (MTC, 100 households, a misspelled step: error logged after 6 seconds, still running at 180; SANDAG example, which ships with the setting on: still running 1 h 42 min after its error); two-line fix tested | Not reported |
 | 37 | MTC extended's trip mode choice counts every trip as escorting a school child (`len(''.split('_'))` is 1), so no trip can be drive-alone | Model specification | Reproduced (MTC extended example as shipped, 100 households: 0 drive-alone trips of 541; MTC extended's settings on the full MTC zones, 50,000 households: drive alone 0% of trips against 39.2% with the line corrected, TNC and taxi 26.5% against 6.2%) | Fix drafted ([sumitbindra/activitysim#13](https://github.com/sumitbindra/activitysim/pull/13)); not reported |
+| 38 | Trip matrices of two-zone models with renumbered zones (`recode_pipeline_columns: True`): the renumbered TAZs are looked up among the original numbers, so trips are left out, often all of them | Bug | Reproduced (SANDAG two-zone example, whose settings renumber zones, and PSRC with zones renumbered: 0 of 115 matrices written; PSRC with its TAZs numbered 1 to 27: every matrix lacks the first TAZ's trips and is shifted by one row, with nothing in the log). A one-line change tested: all 115 matrices right | Not reported |
 
 ---
 
@@ -1797,6 +1798,72 @@ the corrected line, a test of it, and the example's expected outputs updated
 (at the test's 10 households, 7 trips' logsums change and no trip's mode
 does). With ActivitySim on the example as shipped (100 households), drive-alone
 trips go from 0 to 3 of 541.
+
+---
+
+## 38. Trip matrices of two-zone models with renumbered zones lack trips, often all of them
+
+**Evidence: reproduced.** With `recode_pipeline_columns: True` and the
+two-zone examples' `recode_columns`, the run's zones are numbered from 0: a
+trip's `origin` and `destination` are MAZ positions, and the land use's `TAZ`
+is a position in `land_use_taz`. `write_trip_matrices`
+(`abm/models/trip_matrices.py`, lines 214 to 231) then builds the list of TAZs
+from `network_los.get_tazs(state)`, which gives the *original* TAZ numbers,
+and `write_matrices` looks the trips' renumbered TAZs up in it. What comes out
+depends on the original numbers:
+
+- **No number in both lists**: every table is skipped, with a warning for
+  each ("No valid OD pairs for table ... in domain; skipping."). The run ends
+  normally.
+- **Numbers in both lists**: only the trips between those zones are kept, in
+  the rows of the wrong zones, and nothing is logged. With TAZs numbered 1, 2,
+  3 and so on, every trip from or to the first TAZ is missing, and row 1
+  holds the second TAZ's trips. The file's zone mapping is shifted along with
+  the rows, and lists the last TAZ twice.
+
+Seen, against the same run with `recode_pipeline_columns: False` (400
+households; the other output tables are the same, zone for zone):
+
+| Model | TAZ numbers | Matrices written | Trips in them |
+|---|---|---|---|
+| PSRC example, renumbering on | 331 to 358 | 0 of 115 | 0 of 102,647 |
+| SANDAG two-zone example (its settings turn renumbering on) | 3093 to 3849 | 0 of 115 | 0 of 385,153 |
+| PSRC example, its TAZs numbered 1 to 27, renumbering on | 1 to 27 | 115 of 115, every one shifted by a row | 100,825 of 102,647 |
+
+Renumbering is off by default. One-zone models are not affected: there the
+list of zones is the land use's own.
+
+To see it, from `activitysim/examples/placeholder_psrc`, with a folder
+`recode` holding a `settings.yaml` of these lines:
+
+```yaml
+inherit_settings: True
+recode_pipeline_columns: True
+households_sample_size: 400
+```
+
+```bash
+mkdir -p output
+python -m activitysim run -c recode -c configs -d data -o output
+grep -c "No valid OD pairs" output/activitysim.log
+```
+
+**Suggested change.** Where `land_use_taz` has `_original_TAZ`, use its own
+index (the run's TAZ numbers) as the list, and the original numbers as the
+labels:
+
+```
+zone_index = land_use_taz["_original_TAZ"].rename("TAZ")
+```
+
+in place of the `pd.Series(...)` of lines 223 to 231. With it, PSRC's 115
+matrices are those of the run with the original numbers, zone by zone.
+
+One more case, from reading the code: `to_domain_vals` takes a trip's zones
+to be TAZs already when all of them are in the list of TAZs. With both
+numbered from 0, a small set of trips whose MAZ numbers are all below the
+number of TAZs would be written by MAZ. asim_core always goes from MAZ to TAZ
+here.
 
 ---
 
