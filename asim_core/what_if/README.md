@@ -136,6 +136,8 @@ while it runs. In a model with small zones (MAZ), it looks up the larger ones (T
 
 ## The report
 
+The top says how many runs there are, and how many of the model's households each one had. Then:
+
 - **Worth a look**: for each input, the outputs that at least double or halve, or end with nearly
   everyone or no one; those that turn around part way (rise, then fall); and inputs that changed
   nothing. Groups with less than 1% of the total are left out of this list.

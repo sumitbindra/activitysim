@@ -382,7 +382,19 @@ const w=tip.offsetWidth,x=Math.min(e.clientX+12,innerWidth-w-8);tip.style.left=x
 """
 
 
-def html(scope: Scope, plan: pd.DataFrame, results: pd.DataFrame, found: Findings | None = None) -> str:
+def households(runs: list[int | None], whole: int | None) -> str:
+    """How many households each run had, of how many the model has."""
+    if None in runs or not runs:
+        return "The model doesn't write its households table, so how many households each run had isn't known."
+    each = " to ".join(f"{n:,}" for n in sorted({min(runs), max(runs)}))
+    if not whole:
+        return f"Each run had {each} households."
+    return f"Each run had {'all' if min(runs) == whole else f'{each} of'} the model's {whole:,} households."
+
+
+def html(
+    scope: Scope, plan: pd.DataFrame, results: pd.DataFrame, found: Findings | None = None, sample: str = ""
+) -> str:
     outputs = [c for c in results if c not in ("folder", "problem")]
     facts = _facts(scope, plan, results, outputs)
     kinds = plan.kind.value_counts()
@@ -400,7 +412,7 @@ def html(scope: Scope, plan: pd.DataFrame, results: pd.DataFrame, found: Finding
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>{escape(scope.name)}</title><style>{CSS}</style></head><body><main><h1>{escape(scope.name)}</h1>"
-        f"{f'<p>{escape(scope.desc)}</p>' if scope.desc else ''}<p class='sub'>{len(plan)} runs of the model: {made}. "
+        f"{f'<p>{escape(scope.desc)}</p>' if scope.desc else ''}<p class='sub'>{len(plan)} runs of the model: {made}. {sample} "
         f"This report shows what the model does with these inputs. Whether that is right is for the reader to judge.</p>"
         f"{look}{_answers(found)}{_meta_model(scope, plan, results, outputs, found)}{_grid(scope, plan, results, outputs)}{_together(plan, results, outputs)}{_what_changes(scope)}{_runs(scope, plan, results, outputs)}"
         f'</main><div id="tip" hidden></div><script>{JS}</script></body></html>'

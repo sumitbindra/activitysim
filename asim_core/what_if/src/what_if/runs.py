@@ -90,8 +90,8 @@ class Runner:
         done, wanted = folder / "outputs.json", {k: o["address"] for k, o in scope.outputs.items()}
         if done.is_file():
             earlier = json.loads(done.read_text(encoding="utf-8"))
-            if earlier["addresses"] == wanted:
-                return self.finish(n, folder, "done earlier", earlier["values"], earlier["choices"], ran=False)
+            if earlier["addresses"] == wanted and "households" in earlier:
+                return self.finish(n, folder, "done earlier", earlier, ran=False)
         files = RunFiles(scope.command, folder)
         if done.is_file() and (folder / "out").is_dir():  # its tables were kept, so only the outputs are new
             files.data = [Path(d) for d in earlier["data"]]
@@ -106,23 +106,22 @@ class Runner:
             if problem := self.model(files, folder):
                 return self.finish(n, folder, problem)
         try:
-            values = measures.measure(scope.outputs, folder / "out", files)
-            choices = measures.choices(folder / "out")
+            record = {
+                "addresses": wanted,
+                "values": measures.measure(scope.outputs, folder / "out", files),
+                "choices": measures.choices(folder / "out"),
+                "households": measures.households(folder / "out"),
+                "data": [str(d) for d in files.data],
+            }
         except ScopeError as e:
             if n == 0:
                 raise
             return self.finish(n, folder, str(e))
-        done.write_text(
-            json.dumps(
-                {"addresses": wanted, "values": values, "choices": choices, "data": [str(d) for d in files.data]},
-                indent=1,
-            ),
-            encoding="utf-8",
-        )
+        done.write_text(json.dumps(record, indent=1), encoding="utf-8")
         if not scope.runs["keep_outputs"]:
             for part in [folder / "out", *folder.glob("data_*")]:  # its tables, and its copies of skims
                 shutil.rmtree(part)
-        return self.finish(n, folder, minutes(time.time() - began), values, choices)
+        return self.finish(n, folder, minutes(time.time() - began), record)
 
     def model(self, files: RunFiles, folder: Path) -> str:
         """Run the model, and say what went wrong if something did."""
@@ -139,14 +138,18 @@ class Runner:
         said = [x for x in (folder / "run.log").read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()]
         return f"it stopped with an error: {said[-1].strip()[:300] if said else code} ({folder / 'run.log'})"
 
-    def finish(
-        self, n: int, folder: Path, text: str, values: dict | None = None, choices: str = "", ran: bool = True
-    ) -> dict:
-        r = self.plan.loc[n]
+    def finish(self, n: int, folder: Path, text: str, record: dict | None = None, ran: bool = True) -> dict:
+        r, record = self.plan.loc[n], record or {}
         which = {"today": "as it is today", "together": "all inputs varied", "check": "to check the meta-model"}.get(
             r.kind
         ) or f"{r.input} = {r[r.input]}"
         # one write for the whole line, so that lines of runs that end together don't mix
         print(f"run {n} of {self.total - 1}: {which}: {text}\n", end="", file=sys.stderr, flush=True)
-        problem = "" if values else text
-        return {"folder": folder.name, "outputs": values or {}, "problem": problem, "choices": choices, "ran": ran}
+        return {
+            "folder": folder.name,
+            "outputs": record.get("values", {}),
+            "problem": "" if record.get("values") else text,
+            "choices": record.get("choices", ""),
+            "households": record.get("households"),
+            "ran": ran,
+        }

@@ -519,7 +519,7 @@ def test_run_and_run_again(model):
     ]  # 10 households: the first settings.yaml
     page = (out / "report.html").read_text(encoding="utf-8")
     assert "Test &lt;model&gt;" in page and f"{failed.sum()} of {len(r)} runs failed" in page
-    assert "<b>seed</b> made no difference to any output" in page
+    assert "<b>seed</b> made no difference to any output" in page and "Each run had 10 households." in page
     assert digests(model) == before
     assert not (out / "runs" / r.folder[0] / "out").exists()
 
@@ -566,6 +566,30 @@ def test_new_outputs_from_kept_tables(model):
     r = pd.read_csv(model / "s_runs/results.csv")
     assert r["most cars"].tolist() == pytest.approx(r.cars.tolist())
     assert r.minutes.tolist() == [2, 1, 3]  # in each run's own skims
+
+
+def test_how_many_households(model):
+    assert report.households([9, 10, 9], 40) == "Each run had 9 to 10 of the model's 40 households."
+    assert report.households([40, 40], 40) == "Each run had all the model's 40 households."
+    assert "isn't known" in report.households([None, None], 40)
+
+    settings = model / "configs/settings.yaml"
+    table = "input_table_list:\n  - {tablename: households, filename: homes.csv}\n"
+    settings.write_text(settings.read_text().replace("input_table_list:\n", table))
+    (model / "data/homes.csv").write_text("id\n" + "\n".join(map(str, range(40))))
+    text = scope_text(runs={"one_at_a_time": 2, "keep_outputs": True})
+    text["inputs"] = {"cost": text["inputs"]["cost"]}
+    path, page = save(model, text), model / "s_runs/report.html"
+    assert what_if("run", path).returncode == 0
+    assert "Each run had 10 of the model's 40 households." in page.read_text(encoding="utf-8")
+
+    # runs from before this was noted: from the tables they kept, without the model
+    (model / "model.py").write_text("raise SystemExit('must not run')")
+    for f in (model / "s_runs/runs").glob("*/outputs.json"):
+        f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text()).items() if k != "households"}))
+    page.unlink()
+    assert what_if("run", path).returncode == 0
+    assert "Each run had 10 of the model's 40 households." in page.read_text(encoding="utf-8")
 
 
 def test_model_that_does_not_run(model):

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import changes, check, entries, explore, notebook, report, runs
+from . import changes, check, entries, explore, measures, notebook, report, runs
 from .scope import Scope, ScopeError, plan, read
 
 
@@ -105,7 +105,12 @@ def _run(scope: Scope, folder: Path, file: Path) -> int:
             found = explore.findings(meta_model, todo, results)
             notebook.write(folder / "explore.ipynb", scope, file)
     todo.join(results).to_csv(folder / "results.csv")
-    (folder / "report.html").write_text(report.html(scope, todo, results, found), encoding="utf-8")
+    c = scope.command
+    sample = report.households(
+        [d["households"] for d in runner.done if not d["problem"]],
+        measures.all_households(changes.Files(c.configs, c.data, c.settings_file)),
+    )
+    (folder / "report.html").write_text(report.html(scope, todo, results, found, sample), encoding="utf-8")
     for name in ("report.html", "results.csv", *(["explore.ipynb"] if found else [])):
         print(folder / name)
     return 1 if (results.problem != "").any() else 0

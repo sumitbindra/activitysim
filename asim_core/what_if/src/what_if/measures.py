@@ -133,6 +133,20 @@ def choices(output: Path) -> str:
     return hashlib.sha256(b"".join(parts)).hexdigest() if parts else ""
 
 
+def households(output: Path) -> int | None:
+    """How many households a run had, if it wrote its table of them."""
+    path = _table_files(output).get("households")
+    return len(_read(path, set())) if path else None
+
+
+def all_households(files: Files) -> int | None:
+    """How many households the model has before it takes a sample, if its settings name a file of them."""
+    tables = files.settings_of(files.settings_file).get("input_table_list") or []
+    name = next((t.get("filename") for t in tables if t.get("tablename") == "households"), None)
+    path = next((d / name for d in files.data if (d / name).is_file()), None) if name else None
+    return len(_read(path, set())) if path else None
+
+
 def measure(outputs: dict[str, dict], output: Path, files: Files) -> dict[str, float]:
     """Every output's value for one run."""
     found, tables, skim, values = _table_files(output), {}, Skims(files), {}
