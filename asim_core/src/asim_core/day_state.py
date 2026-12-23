@@ -152,6 +152,7 @@ class DayState:
     vehicles: Vehicles | None = None  # VEHICLES: the household cars' settings (household_vehicle_tracking*)
     minutes_per_stop: float | dict | None = None  # MINUTES_PER_STOP: stop frequency offers what fits (stop_counts)
     schedules: pd.DataFrame | None = None  # LATE_TRIPS_LEAVE_LATER: 1.x's scheduling options (leave_later)
+    moves_late_trips: str | None = None  # LATE_TRIPS_LEAVE_LATER: after this step (leave_later.last_step)
     counts: dict = field(default_factory=dict)  # step -> what happened (options offered, fallbacks)
 
     def note(self, step: str, **counts):
@@ -168,8 +169,9 @@ class DayState:
 
 def load(configs_dirs) -> DayState | None:
     """The day state, or None (no ``day_state.yaml``, or everything in it off)."""
+    from .leave_later import last_step
     from .skims import time_periods_from_settings
-    from .spec.legacy import find_config_file, read_settings
+    from .spec.legacy import find_config_file, load_top_settings, read_settings
 
     global PERIOD, HOURS
     s = day_state_settings.read(configs_dirs)
@@ -183,6 +185,9 @@ def load(configs_dirs) -> DayState | None:
                     minutes_per_stop=s.MINUTES_PER_STOP,
                     schedules=pd.read_csv(find_config_file([Path(d) for d in configs_dirs],
                                                            "tour_departure_and_duration_alternatives.csv"))
+                    if s.LATE_TRIPS_LEAVE_LATER else None,
+                    # from the whole models list: a run in stretches, or a multiprocess group, has a part of it
+                    moves_late_trips=last_step(load_top_settings(configs_dirs).get("models") or [])
                     if s.LATE_TRIPS_LEAVE_LATER else None)
 
 

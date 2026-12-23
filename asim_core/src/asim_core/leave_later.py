@@ -23,16 +23,16 @@ from . import day_state
 from .day_state import BIG, DayState, day_sequence
 from .store import Store
 
-# the steps that set trips' hours or modes: the last of them in a run is where late trips are moved
+# the steps that set trips' hours or modes: the last of them in the models list is where late trips are moved
 STEPS = {"trip_scheduling", "trip_scheduling_choice", "trip_departure_choice", "trip_mode_choice",
          "household_vehicle_tracking_trips"}
 TRIPS = ["person_id", "tour_id", "outbound", "trip_num", "depart", "origin", "destination", "trip_mode"]
 TOURS = ["person_id", "tour_category", "start", "end", "duration", "tdd", "parent_tour_id"]
 
 
-def last_step(steps) -> int | None:
-    """Where in the run's steps late trips are moved (None: it has no trip steps)."""
-    return max((i for i, step in enumerate(steps) if step in STEPS), default=None)
+def last_step(models) -> str | None:
+    """The step of the models list after which late trips are moved (None: it has no trip steps)."""
+    return next((step for step in reversed(models) if step in STEPS), None)
 
 
 def leave_later(ctx, day: DayState, store: Store) -> tuple[dict, dict]:

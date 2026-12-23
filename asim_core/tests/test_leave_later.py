@@ -13,7 +13,7 @@ import yaml
 
 from asim_core import day_state
 from asim_core.day_state import DayState, TravelTimes
-from asim_core.day_state_settings import parse
+from asim_core.day_state_settings import CAR_STEPS, parse
 from asim_core.leave_later import first_hours, last_step, leave_later
 from asim_core.skims import TimePeriods
 from asim_core.store import Store, Table
@@ -30,8 +30,9 @@ def test_off_unless_set():
 
 
 def test_late_trips_are_moved_after_the_last_trip_step():
-    assert last_step(["trip_scheduling", "trip_mode_choice", "write_tables"]) == 1
-    assert last_step(["trip_mode_choice", "trip_scheduling", "household_vehicle_tracking_trips", "write_tables"]) == 2
+    assert last_step(["trip_scheduling", "trip_mode_choice", "write_tables"]) == "trip_mode_choice"
+    assert (last_step(["trip_mode_choice", "trip_scheduling", "household_vehicle_tracking_trips", "write_tables"])
+            == "household_vehicle_tracking_trips")
     assert last_step(["initialize_landuse", "write_tables"]) is None
 
 
@@ -182,3 +183,44 @@ def test_a_run_changes_only_times(runs):
     assert (trips_now.depart >= trips.depart).all()
     hours = trips_now.groupby("tour_id").depart.agg(["min", "max"]).reindex(tours_now.index)
     assert (hours["min"] == tours_now.start).all() and (hours["max"] == tours_now.end).all()
+
+
+def test_a_calibration_gives_the_same_day(tmp_path):
+    """MWCOG's example with everything in its day_state.yaml on, run in one stretch, and again step by step as a
+    calibration does, whose coefficients are held: the same day. Late trips move once, after the last trip step."""
+    models = yaml.safe_load((MWCOG / "configs" / "settings.yaml").read_text(encoding="utf-8"))["models"]
+    for step, after in CAR_STEPS.items():
+        models.insert(models.index(after) + 1, step)
+    held = {"auto_ownership_simulate": ("auto_ownership_coeffs.csv", "coef_cars1_asc"),
+            "trip_mode_choice": ("trip_mode_choice_coefficients.csv", "coef_bike_ASC_walk_eatout")}
+
+    def run(name):
+        w = tmp_path / name
+        w.mkdir()
+        (w / "settings.yaml").write_text(yaml.safe_dump({
+            "inherit_settings": True, "households_sample_size": 1500, "multiprocess": False, "models": models},
+            sort_keys=False), encoding="utf-8")
+        (w / "day_state.yaml").write_bytes(DAY_STATE.read_bytes())
+        if name == "calibrated":
+            for step, (file, coefficient) in held.items():
+                (w / file).write_bytes((MWCOG / "configs" / file).read_bytes())
+                (w / f"{step}_targets.csv").write_text(
+                    "description,coefficient,model_value,target_value,hold_fast,min,max,damping,method,tolerance\n"
+                    f"held,{coefficient},len(households),1,TRUE,,,1,log_ratio,0.1\n", encoding="utf-8")
+            (w / "calibration.yaml").write_text(yaml.safe_dump({
+                "enable": True, "run": {"calibrate_models": list(held)},
+                "model_settings": {step: {"calibration_spec": f"{step}_targets.csv", "submodel_max_iterations": 2}
+                                   for step in held}}), encoding="utf-8")
+        done = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(w), "-c", str(w), "-c",
+                               str(MWCOG / "configs"), "-d", str(MWCOG / "data"), "-o", str(w / "out")],
+                              capture_output=True, text=True)
+        assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
+        return w / "out", done.stdout + done.stderr
+
+    with ThreadPoolExecutor(2) as pool:
+        (whole, _), (calibrated, log) = pool.map(run, ("whole", "calibrated"))
+    assert log.count("late trips leave later") == 1 and "household_vehicle_tracking_trips: late trips" in log
+    for file in ("final_households.csv", "final_persons.csv", "final_tours.csv", "final_trips.csv"):
+        assert (whole / file).read_bytes() == (calibrated / file).read_bytes(), file
+    checks = [pd.read_csv(out / "asim_core" / "day_checks.csv") for out in (whole, calibrated)]
+    pd.testing.assert_frame_equal(*checks)
