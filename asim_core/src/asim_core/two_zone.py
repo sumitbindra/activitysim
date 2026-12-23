@@ -14,6 +14,12 @@ the pair's distance (``blend_distance_skim_name``, else the skim itself) over
 that distance, at most 1. As in 1.x, the setting is read per skim name: a
 single number (1.x stores it as ``DEFAULT``) blends no skim.
 
+Where the settings renumber zones from 0 (``recode_columns``, with
+``recode_pipeline_columns: True``), the ``maz`` file and the MAZ-to-MAZ
+tables, which list original numbers, get the numbers the land use's MAZs and
+the TAZs have in the run (``ZoneNumbers``), as 1.x's ``network_los`` does; a
+TAZ's new number is its row in the skims.
+
 ``TwoZoneSkims`` gives a step's lookups by MAZ through ``values_at`` (which
 ``StepContext.skim`` uses), so steps look skims up as in one-zone models.
 Zone positions are MAZ positions; ``zone_pairs`` are MAZ pairs. Each set of
@@ -28,6 +34,7 @@ import copy
 import warnings
 import weakref
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -196,10 +203,87 @@ def _read(path: Path) -> pd.DataFrame:
         return pd.read_csv(path, comment="#", encoding="cp1252")
 
 
-def two_zone_skims(taz: SkimStore, los: dict, data_dirs: Sequence[str | Path]) -> TwoZoneSkims:
-    """The two-zone skims of network_los.yaml's settings (``maz``, ``maz_to_maz.tables``), as 1.x loads them."""
+@dataclass(frozen=True)
+class ZoneNumbers:
+    """
+    Zones renumbered from 0: the original numbers of the land use's MAZs, and of the TAZs, in ascending
+    order; a zone's place in them is its number in the run. ``tazs`` is None where only MAZs are renumbered.
+    """
+
+    mazs: np.ndarray
+    tazs: np.ndarray | None
+
+    @staticmethod
+    def of(values, originals: np.ndarray | None, what: str):
+        """The run's numbers of original zone numbers (1.x's ``recode_based_on_table``)."""
+        if originals is None:
+            return values
+        values = np.asarray(values)
+        if originals[-1] - originals[0] == len(originals) - 1:  # consecutive: 1.x subtracts the first
+            return values - originals[0]
+        at = pd.Index(originals).get_indexer(values)
+        if (at < 0).any():
+            raise ValueError(f"{what}: zones that aren't in the model's zone tables, so they can't be renumbered "
+                             f"(recode_columns): {np.unique(values[at < 0])[:5].tolist()}")
+        return at.astype(np.int64)
+
+
+def zone_numbers(configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | Path]) -> ZoneNumbers | None:
+    """
+    A two-zone model's renumbered zones, from its land use and ``land_use_taz`` tables; None where the
+    settings keep the original numbers. Without a ``land_use_taz`` table, 1.x makes one of the TAZs in the
+    land use, numbered from 0.
+    """
+    from .inputs.reader import input_tables_from_settings, read_frame
+    from .skims import land_use_zones_recoded
+
+    if not land_use_zones_recoded(configs_dirs):
+        return None
+    specs = {spec.tablename: spec for spec in input_tables_from_settings(configs_dirs)}
+    land_use, _ = read_frame(specs["land_use"], data_dirs)
+    mazs = np.unique(land_use[specs["land_use"].id_column])
+    spec = specs.get("land_use_taz")
+    if spec is None:
+        if "TAZ" not in land_use:
+            raise ValueError("a two-zone model's land use needs a TAZ column")
+        return ZoneNumbers(mazs, np.unique(land_use["TAZ"]))
+    column = spec.id_column or "TAZ"
+    if (spec.recode_columns or {}).get(column) != "zero-based":
+        return ZoneNumbers(mazs, None)
+    return ZoneNumbers(mazs, np.unique(read_frame(spec, data_dirs)[0][column]))
+
+
+def maz_table(los: dict, data_dirs: Sequence[str | Path], numbers: ZoneNumbers | None = None) -> pd.DataFrame:
+    """network_los.yaml's ``maz`` file: each MAZ and its TAZ, by MAZ, with the run's zone numbers (1.x's
+    ``maz_taz_df``)."""
+    maz = _read(_data_file(los["maz"], [Path(d) for d in data_dirs]))[["MAZ", "TAZ"]].sort_values(by="MAZ")
+    if numbers is not None:
+        maz["MAZ"] = ZoneNumbers.of(maz["MAZ"], numbers.mazs, f"{los['maz']}, MAZ")
+        maz["TAZ"] = ZoneNumbers.of(maz["TAZ"], numbers.tazs, f"{los['maz']}, TAZ")
+    return maz
+
+
+def _check_taz_rows(taz: SkimStore, tazs: np.ndarray) -> None:
+    """Renumbered TAZs are the skims' rows: there must be as many, in the same order (where the skims list
+    their zones)."""
+    if len(tazs) != taz.shape[1]:  # (1.x stops then too)
+        raise ValueError(f"the model has {len(tazs):,} TAZs and the skims {taz.shape[1]:,}: TAZs renumbered from 0 "
+                         "(recode_columns) must be the skims' rows. List every TAZ of the skims in land_use_taz")
+    listed = taz.omx_zone_numbers
+    if listed is not None and not np.array_equal(listed, tazs):
+        row = int(np.flatnonzero(listed != tazs)[0])
+        raise ValueError(f"TAZs renumbered from 0 (recode_columns) must be the skims' rows, but row {row} of the "
+                         f"skims is TAZ {listed[row]}, and TAZ number {row} is {tazs[row]}")
+
+
+def two_zone_skims(taz: SkimStore, los: dict, data_dirs: Sequence[str | Path],
+                   numbers: ZoneNumbers | None = None) -> TwoZoneSkims:
+    """The two-zone skims of network_los.yaml's settings (``maz``, ``maz_to_maz.tables``), as 1.x loads them;
+    ``numbers``: the zones' numbers where the run renumbers them (``zone_numbers``)."""
     data_dirs = [Path(d) for d in data_dirs]
-    maz = _read(_data_file(los["maz"], data_dirs))[["MAZ", "TAZ"]].sort_values(by="MAZ")
+    if numbers is not None and numbers.tazs is not None:
+        _check_taz_rows(taz, numbers.tazs)
+    maz = maz_table(los, data_dirs, numbers)
     tables = (los.get("maz_to_maz") or {}).get("tables") or []
     tables = [tables] if isinstance(tables, str) else list(tables)
     blend = (los.get("maz_to_maz") or {}).get("max_blend_distance") or {}
@@ -210,6 +294,9 @@ def two_zone_skims(taz: SkimStore, los: dict, data_dirs: Sequence[str | Path]) -
     joined = None
     for name in tables:  # as 1.x: each table's values as the skims' type, joined on the MAZ pair
         df = _read(_data_file(name, data_dirs))
+        if numbers is not None:
+            for column in ("OMAZ", "DMAZ"):
+                df[column] = ZoneNumbers.of(df[column], numbers.mazs, f"{name}, {column}")
         df.index = pd.Index(df.OMAZ.astype(np.int64) * ceiling + df.DMAZ.astype(np.int64), name="i")
         if not df.index.is_unique:
             raise ValueError(f"{name}: MAZ pairs listed more than once")
