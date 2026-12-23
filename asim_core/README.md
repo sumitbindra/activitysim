@@ -86,7 +86,8 @@ asim_core run -w path/to/model -c configs -d data -o output -e extensions
 first. The settings are your
 model's own: `models`, `households_sample_size`, `rng_base_seed`,
 `multiprocess`, `num_processes` and `multiprocess_steps`. `-m N` sets the
-number of processes, as 1.x's does; `--households_sample_size N` the sample.
+number of processes, as 1.x's does; `--households_sample_size N` the sample;
+`-s settings_mp.yaml` takes the settings from another file, as 1.x's `-s` does.
 Settings that only tune 1.x (chunking, sharrow and its cache) are accepted
 and ignored.
 
@@ -176,14 +177,19 @@ same folders and settings; see `tests/README.md` for examples. Against 1.x
 with sharrow on, results are close but not identical: sharrow computes in
 32-bit floats.
 
+One output is meant to differ. In a two-zone model whose settings renumber
+the zones (`recode_pipeline_columns: True`), 1.x looks trips up by the wrong
+zone numbers when it writes the trip matrices, so trips are left out, or land
+in other zones' cells. asim_core writes them by the right zones: the same
+matrices as with the original numbers.
+
 ## 5. Not supported yet
 
 `override_hh_ids`, annotations of tours and trips outside mode choice,
-Parquet skim files, two-zone models with renumbered zones, three-zone
-(TAP) systems, starting a run from asim_core's own saved state
-(`--resume`), estimation, and peak-memory measurement on macOS. The loader
-names any unsupported setting it finds instead of running a partial model,
-and `asim_core check` lists them before a run.
+Parquet skim files, three-zone (TAP) systems, starting a run from asim_core's
+own saved state (`--resume`), estimation, and peak-memory measurement on
+macOS. The loader names any unsupported setting it finds instead of running a
+partial model, and `asim_core check` lists them before a run.
 
 ## Layout
 
