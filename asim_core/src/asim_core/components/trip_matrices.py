@@ -20,9 +20,10 @@ a table's trips are taken from their MAZs to their TAZs unless all of its
 zones already are TAZ IDs (1.x's test, kept as it is). Where the settings
 renumber zones from 0, the TAZs are land_use_taz's, in its order, and the
 files' zone mapping gives their original numbers; 1.x looks the renumbered
-TAZs up among the original numbers there, which leaves the matrices out or
-puts trips in other TAZs' cells. There, a trip's origin and destination are
-always MAZs: renumbered MAZs can all be among the TAZs' numbers too.
+TAZs up among the original numbers there, which leaves out trips (all of
+them, where no number is in both) and shifts the rows. There, a trip's
+origin and destination are always MAZs: renumbered MAZs can all be among the
+TAZs' numbers too.
 
 With parking location choice in the model list, auto trips that parked
 elsewhere count from and to where the car is parked (1.x: the trip's
