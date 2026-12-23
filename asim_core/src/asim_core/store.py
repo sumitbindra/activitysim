@@ -234,6 +234,12 @@ class Store:
     def has_column(self, table: str, column: str) -> bool:
         return table in self.tables and column in self.tables[table]
 
+    def copy(self) -> Store:
+        """The same tables with the same columns (not copied): what is added to, replaced in or dropped
+        from either store or its tables leaves the other as it is."""
+        return Store(Table(t.name, t.index, t.index_name, {c: t[c] for c in t.column_names})
+                     for t in self.tables.values())
+
     def columns(self) -> dict[str, set[str]]:
         return {name: set(t.column_names) for name, t in self.tables.items()}
 

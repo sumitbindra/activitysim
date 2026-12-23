@@ -29,6 +29,7 @@ ignored: asim_core doesn't chunk, and runs without sharrow.
 from __future__ import annotations
 
 import argparse
+import gc
 import inspect
 import logging
 import os
@@ -193,6 +194,10 @@ def verify_model(args) -> int:
         model_args += ["--bridge", s]
     output = Path(args.output) if Path(args.output).is_absolute() else working / args.output
     models = list(_read_settings_file(args, configs).get("models") or [])
+    if _calibration(configs, models) != (None, []):
+        print("asim_core verify: calibration.yaml is on, so the first run would change the model for the second: "
+              "leave its folder out, or say enable: False in it", file=sys.stderr)
+        return 2
     try:
         result = verify_steps(model_args, output, steps=args.steps, ext=ext, models=models)
     except (ValueError, RuntimeError) as err:
@@ -256,7 +261,6 @@ def _plan(args, configs, data_dirs, ext, output_dir):
     """The settings, the models list, and the steps: asim_core's, and 1.x's code through the bridge."""
     from .bridge import BridgeSpec
     from .day_state_settings import SettingsError
-    from .model import build_steps
     from .spec.legacy import load_top_settings
 
     settings = load_top_settings(configs)
@@ -272,11 +276,29 @@ def _plan(args, configs, data_dirs, ext, output_dir):
         households_sample_size=households)
     not_built: dict[str, str] = {}
     try:
-        components = {c.name: c for c in build_steps(configs, data_dirs, households, not_built, bridge=spec,
-                                                     models=models, ext=ext, data_model_dirs=_data_model(args))}
+        components = _build(args, configs, data_dirs, households, spec, models, ext, not_built)
     except SettingsError as err:
         raise SystemExit(f"asim_core: {err}") from None
     return settings, models, households, spec, components, not_built
+
+
+def _build(args, configs, data_dirs, households, spec, steps, ext, not_built=None) -> dict:
+    """These steps, by name, from the model's files as they are now."""
+    from .model import build_steps
+
+    return {c.name: c for c in build_steps(configs, data_dirs, households, not_built, only=set(steps), bridge=spec,
+                                           models=steps, ext=ext, data_model_dirs=_data_model(args))}
+
+
+def _calibration(configs, models, output_dir=None) -> tuple:
+    """The run's calibration (calibration.yaml), or None, and what is wrong with it."""
+    from .calibration import calibration_problems, read_calibration_settings
+
+    try:
+        config = read_calibration_settings(configs)
+    except ValueError as err:
+        return None, [str(err)]
+    return config, [] if config is None else calibration_problems(config, configs, models, output_dir)
 
 
 def _day_state(configs, components, models) -> tuple[list[str], list[str]]:
@@ -382,6 +404,13 @@ def _check_model(args, settings_dir: Path) -> int:
     lines += ["", "Each household's day (day_state.yaml):", *(f"  {p}" for p in problems or ["no problems"]),
               *(f"  note: {n}" for n in notes)]
     status = max(status, int(bool(problems)))
+    calibration, wrong = _calibration(configs, models)
+    if wrong:
+        lines.append("\nCalibration (calibration.yaml): " + "\n  ".join(["it can't run:", *wrong]))
+        status = 1
+    elif calibration is not None:
+        lines.append("\nCalibration (calibration.yaml) is on: a run changes the coefficients of "
+                     + ", ".join(calibration.run.calibrate_models) + " in the configs folders")
     startup, status_startup = _startup_check(models, components)
     lines += startup
     status = max(status, status_startup)
@@ -513,8 +542,7 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
     from . import log
     from .bridge import asim1_available
     from .day_state import load as load_day_state
-    from .profiler import Profiler
-    from .runner import Runner
+    from .model_run import ModelRun
     from .seams import Engine
     from .skims import prepare_skims_from_settings, remove_skim_cache, wants_skim_cache
     from .store import Store
@@ -542,6 +570,9 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
         if not asim1_available():
             raise SystemExit("asim_core: steps " + ", ".join(bridged) + " need ActivitySim 1.x's own code, but "
                              "ActivitySim isn't installed here (uv pip install activitysim, or the region's build)")
+    calibration, wrong = _calibration(configs, models, output_dir)
+    if wrong:
+        raise SystemExit("asim_core: the calibration can't run:\n  " + "\n  ".join(wrong))
     skims_t0 = time.perf_counter()
     skims = prepare_skims_from_settings(configs, data_dirs, output_dir)
     skims_s = time.perf_counter() - skims_t0
@@ -551,85 +582,71 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
     skip_settings = {"skip_failed_choices": bool(settings.get("skip_failed_choices", True)),
                      "fraction_of_failed_choices_allowed": float(settings.get("fraction_of_failed_choices_allowed",
                                                                               0.001))}
-    engine = Engine()
-    profiler = Profiler(split_memory=True)
-    run_dir = output_dir / "asim_core"
-    store = Store()
-    multiprocess = bool(settings.get("multiprocess")) or args.multiprocess not in (False, None)
-    run_t0 = time.perf_counter()
-    if multiprocess:
-        from .multiprocess import ModelFiles, plan_groups, run_in_groups
+    groups = files = None
+    if bool(settings.get("multiprocess")) or args.multiprocess not in (False, None):
+        from .multiprocess import ModelFiles, plan_groups
 
         groups = plan_groups(settings, models)
         if args.multiprocess not in (False, None, -1):
             for g in groups:  # 1.x's -m N: every group's processes
                 g.num_processes = args.multiprocess
-        model = ModelFiles(tuple(str(c) for c in configs), tuple(str(d) for d in data_dirs), str(skims.path),
+        files = ModelFiles(tuple(str(c) for c in configs), tuple(str(d) for d in data_dirs), str(skims.path),
                            (), base_seed, households, bridge=spec, ext=tuple(ext),
                            data_model=tuple(str(d) for d in _data_model(args)), **skip_settings)
-        store, history, timings = run_in_groups(groups, components, model, store, run_dir, skims, engine,
-                                                profiler, args.threads_per_process, save_outputs=False,
-                                                output_dir=output_dir)
+    # 1.x's trace_od: [origin, destination] traces that pair in compute_accessibility; asim_core writes the
+    # origin's every destination, with each formula's value (asim_core/trace/compute_accessibility.*)
+    trace_od = settings.get("trace_od")
+    model = ModelRun(models, lambda steps: _build(args, configs, data_dirs, households, spec, steps, ext),
+                     components, output_dir / "asim_core", output_dir, skims=skims, engine=Engine(),
+                     base_seed=base_seed, trace_ids={"accessibility": [int(trace_od[0])]} if trace_od else None,
+                     groups=groups, model_files=files, threads_per_process=args.threads_per_process,
+                     day_state=lambda: load_day_state(configs), **skip_settings)
+    run_t0 = time.perf_counter()
+    if calibration is not None:
+        from .calibration import run_calibration
+
+        end = run_calibration(calibration, model, configs, spec)
     else:
-        # 1.x's trace_od: [origin, destination] traces that pair in compute_accessibility; asim_core writes the
-        # origin's every destination, with each formula's value (asim_core/trace/compute_accessibility.*)
-        trace_od = settings.get("trace_od")
-        trace_ids = {"accessibility": [int(trace_od[0])]} if trace_od else None
-        runner = Runner([components[s] for s in models], run_dir, base_seed=base_seed, save_outputs=False,
-                        trace_ids=trace_ids,
-                        engine=engine, skims=skims, output_dir=output_dir, **skip_settings,
-                        day_state=load_day_state(configs))
-        runner.run(models, store, profiler, start_note="every step from the input files")
-        if runner.skipped.ids:  # as 1.x's run summary
-            logger.warning("run: %s", runner.skipped.summary())
-        timings = None
-    _write_timing_log(output_dir, profiler, timings, skims_s)
+        end = model.run(models)
+    store = Store() if end is None else end.store
+    if end is not None and end.skipped is not None and end.skipped.ids:  # as 1.x's run summary
+        logger.warning("run: %s", end.skipped.summary())
+    _write_timing_log(output_dir, model.timings, skims_s if groups is not None else None)
     _write_fallbacks(output_dir)
     done = (time.perf_counter() - run_t0, log.tables_rows(
         store, [t for t in ("households", "persons", "tours", "trips") if t in store]) or "no tables")
     if not wants_skim_cache(configs):  # as 1.x, which leaves a skim cache only where network_los.yaml asks
         cache = skims.path
-        skims = store = engine = runner = None  # (what holds the cache open)
+        skims = store = end = model = None  # (what holds the cache open)
+        gc.collect()  # (a calibration's formulas and skims refer to each other)
         if remove_skim_cache(cache):
             logger.info("run: skim cache removed (network_los.yaml asks 1.x for none)")
     logger.info("run: done in %.1f s (%s)", *done)
     return 0
 
 
-def _write_timing_log(output_dir: Path, profiler, timings, skims_s: float = 0.0) -> None:
+def _write_timing_log(output_dir: Path, timings, skims_s: float | None = None) -> None:
     """
     1.x's timing_log.csv (process_name, model_name, seconds, minutes, notes),
     added to as 1.x adds to it, so each run's rows follow the last run's. In
     one process, each step by MainProcess. In a multiprocess run, as 1.x's:
-    first MainProcess's mp_setup_skims (here, the skims made ready), then
-    each group's steps by the group's name (1.x: by its first process, e.g.
-    mp_initialize); a step run in processes, by its slowest process.
+    first MainProcess's mp_setup_skims (here, the skims made ready:
+    ``skims_s``), then each group's steps by the group's name (1.x: by its
+    first process, e.g. mp_initialize); a step run in processes, by its
+    slowest process.
     """
     import csv
 
-    if timings is None:
-        rows = [("MainProcess", r.step, r.wall_s) for r in profiler.records]
-    else:
-        rows = [("MainProcess", "mp_setup_skims", skims_s)]
-        owner = {step: t["group"] for t in timings for step in t.get("steps") or ()}
-        for t in timings:
-            if t.get("process_steps"):
-                per_step: dict[str, float] = {}
-                for steps in t["process_steps"]:
-                    for s in steps:
-                        per_step[s["step"]] = max(per_step.get(s["step"], 0.0), s["wall_s"] or 0.0)
-                rows += [(t["group"], step, secs) for step, secs in per_step.items()]
-            else:
-                rows += [(t["group"], r.step, r.wall_s) for r in profiler.records if owner.get(r.step) == t["group"]]
     from . import log
 
+    rows = [] if skims_s is None else [("MainProcess", "mp_setup_skims", skims_s)]
     path = log.log_file_path(output_dir, "timing_log.csv")
     new = not path.exists() or path.stat().st_size == 0
     with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         if new:
             w.writerow(["process_name", "model_name", "seconds", "minutes", "notes"])
-        for proc, step, secs in rows:
+        for proc, step, secs in [*rows, *timings]:
             w.writerow([proc, step, round(secs, 1), round(secs / 60, 1), ""])
 
 

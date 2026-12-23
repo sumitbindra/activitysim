@@ -190,7 +190,48 @@ zone numbers when it writes the trip matrices, so trips are left out, often
 all of them (38 in the [1.x findings](../asim1_findings/README.md)). asim_core
 writes the same matrices as with the original numbers.
 
-## 5. Not supported yet
+## 5. Calibrate a model
+
+A run whose configs hold a `calibration.yaml` with `enable: True` calibrates
+the model first, as 1.x's does (a version after 1.6; its
+[calibration guide](../docs/users-guide/calibration.rst) describes the
+files). A calibrated step runs until the model's values are within the
+tolerance of the targets in its `calibration_spec`, or as often as asked,
+with its coefficients moved after each run; then the rest of the model runs.
+Nothing else changes: the same `calibration.yaml`, targets and helper modules,
+the same command, and the same coefficients, records and reports
+(`output/calibration/`).
+
+```bash
+asim_core run -c calibrate -c configs -d data -o output
+```
+
+**A calibration changes the model's own files**: each coefficients file is
+written back to the configs folder it was read from. To keep the model as it
+is, put copies of the coefficients files to be calibrated in a folder of
+their own, named before `configs`, as here in `calibrate`.
+
+`asim_core check` finds what would stop a calibration before anything runs: a
+misspelt setting, a target for a coefficient no formula uses, a step that
+isn't in the models list. A run that stopped goes on with the round it was in
+when it is started again; one that is done runs nothing more until
+`global_iterations` asks for more rounds.
+
+What to know next to 1.x:
+
+- **Repeated runs in one process.** Run in one process, 1.x keeps the
+  schedules of the round (or the run of the step) before, so steps that read
+  people's schedules see them already full (39 in the
+  [1.x findings](../asim1_findings/README.md)). asim_core starts each from the
+  schedules as they were, as 1.x does in several processes.
+- **Helper modules** see the run's tables, `skim_dict`, `np` and `pd` as in
+  1.x. One that uses 1.x's own `state` or `network_los` needs 1.x in the
+  environment.
+- **The plots** need matplotlib (the `calibration` extra); without it a run
+  says so and leaves them out.
+- `resume_after` isn't supported.
+
+## 6. Not supported yet
 
 `override_hh_ids`, annotations of tours and trips outside mode choice,
 Parquet skim files, three-zone (TAP) systems, starting a run from asim_core's
@@ -218,6 +259,7 @@ asked for.
 | `src/asim_core/logit.py`, `random.py`, `seams.py` | Utilities, probabilities and choices with 1.x's arithmetic; 1.x's random number streams; the registry of these pieces (`seams.py`). |
 | `src/asim_core/components/` | The model steps. |
 | `src/asim_core/cli.py`, `runner.py`, `multiprocess.py`, `bridge.py`, `extension.py` | The run command, running steps in order or in processes, 1.x's code for the steps asim_core doesn't have, and a region's own steps. |
+| `src/asim_core/model_run.py`, `calibration/` | Running a stretch of the steps from any point of a run, and calibration, which is built on it. |
 | `example_extensions/` | Example models' own steps written for asim_core (SANDAG's, SEMCOG's). |
 | `harness/` | Scripts that run 1.x and compare its outputs with asim_core's (these import 1.x). |
 | `tests/` | The tests (`tests/README.md`). |

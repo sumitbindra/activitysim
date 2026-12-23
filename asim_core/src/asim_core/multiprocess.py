@@ -464,7 +464,8 @@ def group_record(name: str, store: Store) -> StepRecord:
 def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, store: Store, out_dir: Path,
                   skims=None, engine=None, profiler: Profiler | None = None,
                   threads_per_process: int | None = None, save_outputs: bool = True,
-                  on_group=None, output_dir: Path | None = None) -> tuple[Store, list[StepRecord], list[dict]]:
+                  on_group=None, output_dir: Path | None = None, history: Sequence[StepRecord] | None = None,
+                  declared: frozenset[str] | None = None) -> tuple[Store, list[StepRecord], list[dict]]:
     """
     Run a model's groups in order, as 1.x's multiprocess run does; returns
     the final store, the checkpoints (as 1.x names them in multiprocess runs:
@@ -474,7 +475,9 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
     ``save_outputs``: the main process's steps save the columns they write
     (``Runner``); ``on_group(group, timing)``: called as each group starts
     (timing None) and ends. ``output_dir``: where the steps write their files
-    (default: ``<out_dir>/run/output``).
+    (default: ``<out_dir>/run/output``). When the groups are a stretch of a
+    longer run (``model_run.py``): ``history``, the checkpoints before them,
+    and ``declared``, the skims the whole model declares.
     """
     from .day_state import load as load_day_state
     from .runner import Runner
@@ -485,9 +488,10 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
     profiler = profiler or Profiler(split_memory=True)
     use_system_arrow_allocator()  # this process merges the workers' tables (see the function)
     # 1.x's first multiprocess checkpoint; the first group runs in a new process
-    history: list[StepRecord] = [StepRecord("init", datetime.now(), {}, group_end=True)]
+    history = list(history) if history else [StepRecord("init", datetime.now(), {}, group_end=True)]
     timings = []
-    declared = whole_model_skims(groups, components, store, skims, out_dir)
+    if declared is None:
+        declared = whole_model_skims(groups, components, store, skims, out_dir)
     prepared = False
     for g in groups:
         if on_group is not None:

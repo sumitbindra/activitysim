@@ -33,7 +33,7 @@ from .asim1 import Asim1State
 from .compare import ColumnComparison, compare_column
 from . import log
 from .component import SKIMS, Component, ContractError, MissingInputError, StepContext, StepRecord, Tracer
-from .leave_later import last_step, leave_later
+from .leave_later import leave_later
 from .profiler import Profiler
 from .seams import Engine
 from .store import Store, Table, write_frame
@@ -247,7 +247,6 @@ class Runner:
         self.history = list(history)
         logger.info("run: %d step%s%s", len(plan), "" if len(plan) == 1 else "s", f" ({start_note})" if start_note else "")
         run_t0 = time.perf_counter()
-        moves_late_trips = last_step([step for step, _ in plan]) if self.day and self.day.schedules is not None else None
 
         for i, (step, mode) in enumerate(plan):
             logger.info("%s: started (step %d of %d)%s", step, i + 1, len(plan),
@@ -262,7 +261,7 @@ class Runner:
 
                             written = list(dict.fromkeys(written + drop_skipped(store, self.skipped)))
                             logger.warning("%s: %s so far in this process", step, self.skipped.summary())
-                        if i == moves_late_trips:
+                        if self.day is not None and step == self.day.moves_late_trips:
                             written = list(dict.fromkeys(written + self._leave_later(step, store)))
                     else:
                         report.carried_over += self._replay_step(step, store, computed_cols)
