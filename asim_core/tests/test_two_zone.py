@@ -210,6 +210,76 @@ def test_a_single_blend_distance_blends_nothing_as_1x(two_zone, tmp_path):
         np.testing.assert_array_equal(skims.values_at("BIKE_TIME", pairs), plain.values_at("BIKE_TIME", pairs))
 
 
+def write_model(folder, taz_table=True, recode=True, first_maz=0):
+    """A two-zone model's settings and files: TAZs 10, 20, 30 and MAZs 101... (or, with ``first_maz``,
+    numbered one after the other), renumbered from 0 if ``recode``. Returns the MAZs' original numbers."""
+    configs, data = folder / "configs", folder / "data"
+    configs.mkdir(parents=True), data.mkdir()
+    mazs = {m: (first_maz + i if first_maz else m) for i, m in enumerate(MAZ_TAZ)}
+    rng = np.random.default_rng(5)
+    write_omx(data / "taz.omx", {"DIST": rng.random((3, 3)), "WALK": rng.random((3, 3))}, lookup=TAZ)
+    # the files in another order than the zones' numbers
+    lu = pd.DataFrame({"MAZ": list(mazs.values()), "TAZ": list(MAZ_TAZ.values())}).iloc[::-1]
+    lu.to_csv(data / "land_use.csv", index=False)
+    lu.to_csv(data / "maz.csv", index=False)
+    pd.DataFrame({"TAZ": TAZ[::-1]}).to_csv(data / "taz.csv", index=False)
+    pd.DataFrame({"OMAZ": [mazs[101], mazs[301], mazs[202]], "DMAZ": [mazs[102], mazs[201], mazs[203]],
+                  "WALK": [0.25, 1.7, 0.5]}).to_csv(data / "walk.csv", index=False)
+    (configs / "network_los.yaml").write_text(
+        "zone_system: 2\ntaz_skims: taz.omx\nmaz: maz.csv\nmaz_to_maz:\n  tables: [walk.csv]\n")
+    (configs / "settings.yaml").write_text(
+        f"recode_pipeline_columns: {recode}\ninput_table_list:\n"
+        "  - tablename: land_use\n    filename: land_use.csv\n    rename_columns: {MAZ: zone_id}\n"
+        "    recode_columns: {zone_id: zero-based" + (", TAZ: land_use_taz.TAZ" if taz_table else "") + "}\n"
+        + ("  - tablename: land_use_taz\n    filename: taz.csv\n    index_col: TAZ\n"
+           "    recode_columns: {TAZ: zero-based}\n" if taz_table else ""))
+    return configs, data, np.array(list(mazs.values()))
+
+
+@pytest.mark.parametrize("taz_table", [True, False])  # False: 1.x makes land_use_taz from the land use
+@pytest.mark.parametrize("first_maz", [0, 7])
+def test_renumbered_zones_have_the_values_of_the_original_ones(tmp_path, taz_table, first_maz):
+    """recode_columns with recode_pipeline_columns: MAZs and TAZs are 0, 1, 2... in the run, and every pair
+    of zones has the values it has with the original numbers."""
+    from asim_core.skims import open_skims, prepare_skims_from_settings
+
+    configs, data, mazs = write_model(tmp_path / "plain", taz_table, recode=False, first_maz=first_maz)
+    plain = prepare_skims_from_settings([configs], [data], tmp_path / "plain")
+    configs, data, _ = write_model(tmp_path / "new", taz_table, first_maz=first_maz)
+    new = prepare_skims_from_settings([configs], [data], tmp_path / "new")
+    assert new.zone_ids.tolist() == [0, 1, 2, 3, 4, 5]
+    assert new.taz_of(np.arange(6)).tolist() == [0, 0, 1, 1, 1, 2]
+    assert plain.taz_of(mazs).tolist() == list(MAZ_TAZ.values())
+    o, d = (a.ravel() for a in np.meshgrid(np.arange(6), np.arange(6)))
+    for store in (new, open_skims(new.path, [configs], [data])):  # (opened again: as worker processes do)
+        for name in ("DIST", "WALK"):
+            old = plain.values_at(name, ZonePairs(plain.positions(mazs[o]), plain.positions(mazs[d]), 6))
+            np.testing.assert_array_equal(
+                store.values_at(name, ZonePairs(store.positions(o), store.positions(d), 6)), old)
+
+
+def test_renumbered_tazs_must_be_the_skims_rows(tmp_path):
+    from asim_core.skims import prepare_skims_from_settings, skim_setup_problems
+
+    configs, data, _ = write_model(tmp_path)
+    assert not skim_setup_problems([configs], [data])
+    (data / "taz.csv").write_text("TAZ\n10\n20\n")  # a TAZ of the skims missing
+    with pytest.raises(ValueError, match="2 TAZs and the skims 3"):
+        prepare_skims_from_settings([configs], [data], tmp_path)
+    (data / "taz.csv").write_text("TAZ\n10\n20\n25\n")  # another TAZ in its place
+    with pytest.raises(ValueError, match="row 2 of the skims is TAZ 30, and TAZ number 2 is 25"):
+        prepare_skims_from_settings([configs], [data], tmp_path)
+
+
+def test_zones_outside_the_zone_tables_are_named(tmp_path):
+    from asim_core.skims import prepare_skims_from_settings
+
+    configs, data, _ = write_model(tmp_path)
+    (data / "walk.csv").write_text("OMAZ,DMAZ,WALK\n101,999,0.5\n")
+    with pytest.raises(ValueError, match=r"walk.csv, DMAZ: zones that aren't in the model's.*\[999\]"):
+        prepare_skims_from_settings([configs], [data], tmp_path)
+
+
 def test_psrc_example_as_1x(tmp_path):
     """1.x's PSRC example (two zones): land_use_taz read from its own file (taz.csv), the land use's TAZ
     column, and maz_to_maz.max_blend_distance of 0 (no blending). Every step in asim_core, none with 1.x's
@@ -235,3 +305,45 @@ def test_psrc_example_as_1x(tmp_path):
     rows = compare_output_files(tmp_path / "asim_core", tmp_path / "asim1")
     different = [r for r in rows if r[1] != "exact"]
     assert len(rows) >= 16 and not different, different
+
+
+def test_psrc_example_with_renumbered_zones(tmp_path):
+    """The PSRC example with recode_pipeline_columns: True (it lists the recode_columns): every output table
+    is 1.x's. 1.x leaves its trip matrices empty then; asim_core's are those of the run with the original zone
+    numbers, by the same TAZs."""
+    pytest.importorskip("activitysim.core.workflow", reason="needs ActivitySim 1.x")
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from asim_core.omx import read_omx
+    from asim_core.output_compare import compare_output_files
+
+    psrc = Path(__file__).resolve().parents[2] / "activitysim" / "examples" / "placeholder_psrc"
+    runs = {}
+    for name, program, recode in [("ours", "asim_core", True), ("theirs", "activitysim", True),
+                                  ("original", "asim_core", False)]:
+        overlay = tmp_path / f"configs_{name}"
+        overlay.mkdir()
+        (overlay / "settings.yaml").write_text(
+            f"inherit_settings: True\nrecode_pipeline_columns: {recode}\nhouseholds_sample_size: 100\n")
+        runs[name] = subprocess.Popen(
+            [sys.executable, "-m", program, "run", "-c", str(overlay), "-c", "configs", "-d", "data",
+             "-o", str(tmp_path / name)], cwd=psrc, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        (tmp_path / name).mkdir()
+    for name, run in runs.items():
+        _, err = run.communicate()
+        assert run.returncode == 0, (name, err[-3000:])
+    rows = compare_output_files(tmp_path / "ours", tmp_path / "theirs")
+    different = [r for r in rows if r[1] != "exact" and not r[0].endswith(".omx")]
+    assert len(rows) >= 16 and not different, different
+    files = sorted(p.name for p in (tmp_path / "ours").glob("trips_*.omx"))
+    assert len(files) == 5
+    for name in files:
+        (new, new_zones, _), (old, old_zones, _) = read_omx(tmp_path / "ours" / name), read_omx(
+            tmp_path / "original" / name)
+        assert sorted(new) == sorted(old) and new
+        a, b = np.argsort(new_zones["TAZ"]), np.argsort(old_zones["TAZ"])
+        assert new_zones["TAZ"][a].tolist() == old_zones["TAZ"][b].tolist()
+        for m in new:
+            np.testing.assert_array_equal(new[m][np.ix_(a, a)], old[m][np.ix_(b, b)], err_msg=m)
