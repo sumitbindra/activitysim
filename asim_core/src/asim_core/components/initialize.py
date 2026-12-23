@@ -90,7 +90,8 @@ def _spec(specs: Sequence[InputTable], name: str) -> InputTable:
 
 def _read(specs, names: set[str], data_dirs, csv_reader: str, recode: bool) -> dict[str, pd.DataFrame]:
     """Input tables as 1.x's read_input_table gives them (recodes applied, in table order).
-    A table recoded from another (households' zones from land use) reads that one too."""
+    A table recoded from another (households' zones from land use, whose own TAZs may be recoded from
+    land_use_taz) reads that one too."""
     frames, wanted = _read_frames(specs, names, data_dirs, csv_reader, recode)
     return to_pandas(frames, wanted, recode=recode)
 
@@ -99,11 +100,13 @@ def _read_frames(specs, names: set[str], data_dirs, csv_reader: str, recode: boo
     """The files as read (renamed, kept columns), before recodes and IDs; and their specs."""
     wanted = [s for s in specs if s.tablename in names]
     if recode:
-        for s in list(wanted):
-            for how in (s.recode_columns or {}).values():
+        waiting = list(wanted)
+        while waiting:
+            for how in (waiting.pop(0).recode_columns or {}).values():
                 parent = how.split(".")[0] if how != "zero-based" else None
                 if parent and parent not in {w.tablename for w in wanted}:
                     wanted.insert(0, _spec(specs, parent))
+                    waiting.append(wanted[0])
     like_asim1 = CSV_READERS[csv_reader]
     return {s.tablename: read_frame(s, data_dirs, like_asim1)[0] for s in wanted}, wanted
 
@@ -174,6 +177,9 @@ def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
         taz_columns = table_columns(_spec(specs, "land_use_taz"), data_dirs, recode=recode)
     else:
         taz_columns = ["_original_TAZ"] if recode else []
+    # its zones renumbered from land_use_taz, 1.x reads that first (so its outputs list it first)
+    taz_first = taz_from_file and recode and any(
+        how.startswith("land_use_taz.") for how in (_spec(specs, "land_use").recode_columns or {}).values())
     if two_zone and "TAZ" not in _columns(columns, annotations, "land_use"):
         raise ValueError("a two-zone model's land use needs a TAZ column")
     resolved: dict = {}
@@ -189,6 +195,8 @@ def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
         out = {"land_use": _columns(columns, annotations, "land_use")}
         if two_zone and "land_use_taz" not in available:
             out["land_use_taz"] = taz_columns
+            if taz_first:
+                out = {"land_use_taz": taz_columns, **out}
         if "accessibility" not in available:
             out["accessibility"] = []
         return out
@@ -202,14 +210,19 @@ def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
         lu = tables["land_use"]
         if not lu.index.is_monotonic_increasing:  # 1.x sorts land use by zone
             lu = lu.sort_index()
+        out: dict = {}
+        if make_taz and taz_from_file:  # 1.x's land_use_taz table function, from the file
+            taz = tables["land_use_taz"]
+            taz = Table.from_pandas("land_use_taz", taz if taz.index.is_monotonic_increasing else taz.sort_index())
+            if taz_first:
+                ctx.create_table(taz)
+                out["land_use_taz"] = taz
         ctx.create_table(Table.from_pandas("land_use", lu))
         made: dict = {}
         annotate.run(ctx, bound, made)
-        out = {"land_use": _final(lu, "land_use", made.get("land_use", {}))}
-        if make_taz and taz_from_file:  # 1.x's land_use_taz table function, from the file
-            taz = tables["land_use_taz"]
-            out["land_use_taz"] = Table.from_pandas(
-                "land_use_taz", taz if taz.index.is_monotonic_increasing else taz.sort_index())
+        out["land_use"] = _final(lu, "land_use", made.get("land_use", {}))
+        if make_taz and taz_from_file:
+            out["land_use_taz"] = taz
         elif make_taz:  # 1.x's land_use_taz table function: the TAZs the land use has
             tazs = np.unique(lu["_original_TAZ"] if recode and "_original_TAZ" in lu else lu["TAZ"])
             out["land_use_taz"] = (Table("land_use_taz", np.arange(len(tazs)), "TAZ", {"_original_TAZ": tazs})

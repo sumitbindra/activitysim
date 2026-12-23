@@ -198,3 +198,44 @@ def test_columns_made_a_few_at_a_time_give_the_same_matrices(tmp_path, monkeypat
         assert list(out["each"][f]) == list(out["one"][f]) and len(out["each"][f]) == count
         for name, data in out["one"][f].items():
             assert data.any() and out["each"][f][name].tobytes() == data.tobytes(), (f, name)
+
+
+@pytest.mark.parametrize("taz_recode", ["land_use_taz.TAZ", "zero-based", None])
+def test_matrices_of_renumbered_two_zone_models_are_by_original_taz(tmp_path, taz_recode):
+    """Zones renumbered from 0 in a two-zone model: the matrices are by TAZ, in land_use_taz's order, with the
+    original TAZ numbers as the zone mapping. Here every trip's MAZ (0 to 2) is a TAZ's number too, and is
+    still taken to its TAZ. Where the land use keeps its original TAZ numbers, the matrices are by those."""
+    import yaml
+
+    from asim_core.runner import Runner
+    from asim_core.store import Store, Table
+
+    recode = {"zone_id": "zero-based", **({"TAZ": taz_recode} if taz_recode else {})}
+    settings = {
+        "settings.yaml": {"recode_pipeline_columns": True, "input_table_list": [
+            {"tablename": "land_use", "filename": "land_use.csv", "recode_columns": recode}]},
+        "network_los.yaml": {"zone_system": 2, "skim_time_periods": {"periods": [0, 24], "labels": ["AM"]}},
+        "write_trip_matrices.yaml": {"MATRICES": [{"file_name": "trips.omx", "tables": [
+            {"name": "WALK", "data_field": "walk"}, {"name": "BACK", "data_field": "walk",
+                                                     "origin": "destination", "destination": "origin"}]}]}}
+    for name, content in settings.items():
+        (tmp_path / name).write_text(yaml.safe_dump(content), encoding="utf-8")
+    tazs = np.array([1, 2, 7, 9])  # (TAZ 1 is number 0, TAZ 2 number 1...)
+    taz_of = np.array([3, 0, 1, 2, 2])  # each MAZ's TAZ, by number
+    n = 4
+    store = Store([
+        Table("land_use", np.arange(5), "zone_id", {"TAZ": taz_of if taz_recode else tazs[taz_of],
+                                                    "_original_zone_id": np.arange(5) + 101}),
+        Table("land_use_taz", np.arange(4), "TAZ", {"_original_TAZ": tazs}),
+        Table("households", np.array([1, 2]), "household_id", {"sample_rate": np.array([0.5, 0.5])}),
+        Table("trips", np.arange(n), "trip_id", {
+            "household_id": np.array([1, 1, 2, 2]), "depart": np.array([8, 9, 8, 9]),
+            "origin": np.array([0, 1, 0, 2]), "destination": np.array([1, 2, 1, 0]), "walk": np.ones(n)})])
+    Runner([tm.write_trip_matrices([tmp_path])], tmp_path / "run", save_outputs=False,
+           output_dir=tmp_path).run(["write_trip_matrices"], store)
+    matrices, mappings, _ = read_omx(tmp_path / "trips.omx")
+    labels = mappings["TAZ"].tolist()
+    assert sorted(labels) == [1, 2, 7, 9] and (labels == [1, 2, 7, 9] or taz_recode is None)
+    cells = {(labels[o], labels[d]): v for (o, d), v in np.ndenumerate(matrices["WALK"]) if v}
+    assert cells == {(9, 1): 4.0, (1, 2): 2.0, (2, 9): 2.0}
+    np.testing.assert_array_equal(matrices["BACK"], matrices["WALK"].T)
