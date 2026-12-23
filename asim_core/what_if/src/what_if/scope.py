@@ -2,11 +2,13 @@
 
 Its ``scope``, ``inputs`` and ``outputs`` sections are TMIP-EMAT's scope file (YAML). EMAT
 leaves ``address`` to each model; here it says where in the ActivitySim model an input is
-(changes.py) or how an output is worked out (measures.py). ``model`` and ``runs`` are this
-tool's own, and EMAT ignores them.
+(changes.py) or how an output is worked out (measures.py). ``model``, ``runs`` and
+``what_leads_to`` are this tool's own, and EMAT ignores them.
 """
 
+import operator
 import os
+import re
 import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,10 +17,13 @@ import numpy as np
 import pandas as pd
 import yaml
 
-SECTIONS = {"scope", "model", "runs", "random_seed", "inputs", "outputs"}
-INPUT_KEYS = {"ptype", "desc", "dtype", "default", "min", "max", "values", "address", "shortname"}
+SECTIONS = {"scope", "model", "runs", "random_seed", "inputs", "outputs", "what_leads_to"}
+INPUT_KEYS = {"ptype", "desc", "dtype", "default", "min", "max", "dist", "corr", "values", "address", "shortname"}
 OUTPUT_KEYS = {"kind", "desc", "address", "shortname"}
-RUNS = {"one_at_a_time": 4, "together": 0, "at_once": 1, "keep_outputs": False}
+# together: None is 10 for each input, EMAT's usual number
+RUNS = {"one_at_a_time": 4, "together": None, "checks": 6, "at_once": 1, "keep_outputs": False}
+OWN = {"run", "kind", "input", "folder", "problem"}  # columns of results.csv that aren't an input or output
+SIDES = {"<=": operator.le, ">=": operator.ge, "<": operator.lt, ">": operator.gt}
 
 
 class ScopeError(Exception):
@@ -36,6 +41,8 @@ class Input:
     max: float | None = None
     values: list = field(default_factory=list)  # for dtype cat and bool
     default: object = None  # today's value: read from the model (changes.py)
+    dist: object = None  # EMAT's: which values are more likely
+    corr: dict = field(default_factory=dict)  # EMAT's: other inputs this one goes up (or down) with
 
     def levels(self, n: int) -> list:
         """n values from lowest to highest, or every value of a cat or bool."""
@@ -43,14 +50,23 @@ class Input:
             return list(self.values)
         return self._round(np.linspace(self.min, self.max, n))
 
-    def sample(self, share: np.ndarray) -> list:
-        """The value at each share (0 to 1) of the way through the range."""
-        if self.values:
-            return [self.values[min(int(s * len(self.values)), len(self.values) - 1)] for s in share]
-        return self._round(self.min + share * (self.max - self.min))
-
     def _round(self, v) -> list:
         return [int(x) for x in np.rint(v)] if self.dtype == "int" else [float(f"{x:.6g}") for x in v]
+
+
+@dataclass
+class Question:
+    """A result to find the causes of, such as ``transit tours < 0.25``."""
+
+    output: str
+    side: str
+    limit: float
+
+    def __str__(self) -> str:
+        return f"{self.output} {self.side} {self.limit:g}"
+
+    def yes(self, values) -> pd.Series:
+        return SIDES[self.side](values, self.limit)
 
 
 @dataclass
@@ -63,6 +79,7 @@ class Scope:
     seed: int
     inputs: list[Input]
     outputs: dict[str, dict]  # name: {address, desc}
+    questions: list[Question] = field(default_factory=list)
 
 
 @dataclass
@@ -73,6 +90,7 @@ class Command:
     configs: list[Path]
     data: list[Path]
     folder: Path  # where it runs
+    settings_file: str = "settings.yaml"
 
     @classmethod
     def parse(cls, line: str, folder: Path) -> "Command":
@@ -101,11 +119,20 @@ class Command:
         for p in c + d:
             if not p.is_dir():
                 raise ScopeError(f"model: command: there is no folder {p}")
-        return cls(start, c, d, folder)
+        return cls(start, c, d, folder, _option(start, "-s", "--settings_file") or "settings.yaml")
 
     def line(self, configs: list[Path], data: list[Path], output: Path) -> list[str]:
         folders = [w for k, ps in (("-c", configs), ("-d", data)) for p in ps for w in (k, str(p))]
         return [*self.start, *folders, "-o", str(output)]
+
+
+def _option(words: list[str], *names: str) -> str | None:
+    """The value of an option on the command line, or None without it."""
+    for w, after in zip(words, [*words[1:], ""]):
+        name, _, value = w.partition("=")
+        if name in names:
+            return value or after
+    return None
 
 
 def _known(where: str, given, allowed: set) -> dict:
@@ -143,14 +170,53 @@ def _input(name: str, given) -> Input:
             or not numbers[0] < numbers[1]
         ):
             raise ScopeError(f"{where}: needs min and max, two numbers with min below max")
+    corr = g.get("corr") or {}
+    if not isinstance(corr, dict) or not all(isinstance(r, (int, float)) and -1 <= r <= 1 for r in corr.values()):
+        raise ScopeError(f"{where}: corr is other inputs' names, each with a number from -1 to 1")
     return Input(
-        name, ptype, dtype, address, str(g.get("desc") or ""), g.get("min"), g.get("max"), values, g.get("default")
+        name,
+        ptype,
+        dtype,
+        address,
+        str(g.get("desc") or ""),
+        g.get("min"),
+        g.get("max"),
+        values,
+        g.get("default"),
+        g.get("dist"),
+        corr,
     )
 
 
+def _question(given, outputs: dict) -> Question:
+    if isinstance(given, dict) and len(given) == 1:  # "tours by mode: WALK > 0.5" without quotes, as YAML reads it
+        given = ": ".join(map(str, *given.items()))
+    parts = re.fullmatch(r"(.+?)\s*(<=|>=|<|>)\s*([-+.\deE]+)", str(given).strip())
+    try:
+        q = Question(parts[1], parts[2], float(parts[3]))
+    except (TypeError, ValueError):
+        raise ScopeError(f"what_leads_to: {given}: expected an output, < or >, and a number") from None
+    if not any(q.output == o or q.output.startswith(f"{o}: ") for o in outputs):
+        raise ScopeError(f"what_leads_to: {given}: there is no output {q.output} (there are: {', '.join(outputs)})")
+    return q
+
+
+def load_yaml(path: Path) -> dict:
+    """What a YAML file has, or in one line what is wrong with it and where."""
+    try:
+        return yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as e:
+        at = getattr(e, "problem_mark", None)
+        raise ScopeError(
+            f"{path}{f', line {at.line + 1}' if at else ''}: not valid YAML: {getattr(e, 'problem', None) or e}"
+        ) from None
+
+
 def read(path: Path) -> Scope:
-    text = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    text = load_yaml(path)
     text = _known(str(path), text, SECTIONS)
+    if "inputs" in text and not text["inputs"]:
+        raise ScopeError(f"{path} has no inputs yet. To find one by a word: what_if add {path} parking")
     for k in ("scope", "model", "inputs", "outputs"):
         if not text.get(k):
             raise ScopeError(f"{path}: the section '{k}' is missing or empty")
@@ -161,12 +227,14 @@ def read(path: Path) -> Scope:
     if not model.get("command"):
         raise ScopeError("model: needs command, the line you run the model with")
     runs = {**RUNS, **_known("runs", text.get("runs") or {}, set(RUNS))}
-    for k in ("one_at_a_time", "together", "at_once"):
+    for k in ("one_at_a_time", "together", "checks", "at_once"):
+        if runs[k] is None and k == "together":
+            continue
         if not isinstance(runs[k], int) or runs[k] < (1 if k == "at_once" else 0):
             raise ScopeError(f"runs: {k} must be a whole number")
     if runs["one_at_a_time"] == 1:
         raise ScopeError("runs: one_at_a_time must be 0 (none), or 2 or more, so that it covers min and max")
-    if not runs["one_at_a_time"] and not runs["together"]:
+    if runs["one_at_a_time"] == runs["together"] == 0:
         raise ScopeError("runs: one_at_a_time and together are both 0, so there is nothing to run")
     outputs = {}
     for name, given in text["outputs"].items():
@@ -177,6 +245,11 @@ def read(path: Path) -> Scope:
     inputs = [_input(str(n), g) for n, g in text["inputs"].items()]
     if both := {i.name for i in inputs} & set(outputs):
         raise ScopeError(f"the same name is an input and an output: {', '.join(sorted(both))}")
+    if taken := OWN & ({i.name for i in inputs} | set(outputs)):
+        raise ScopeError(f"{', '.join(sorted(taken))}: results.csv has a column with that name, so give it another")
+    for i in inputs:
+        if unknown := set(i.corr) - {j.name for j in inputs if j is not i}:
+            raise ScopeError(f"inputs: {i.name}: corr: there is no other input {', '.join(map(str, sorted(unknown)))}")
     return Scope(
         str(head.get("name") or Path(path).stem),
         str(head.get("desc") or ""),
@@ -186,48 +259,19 @@ def read(path: Path) -> Scope:
         int(text.get("random_seed", 1234)),
         inputs,
         outputs,
+        [_question(q, outputs) for q in text.get("what_leads_to") or []],
     )
 
 
-def _hypercube(n: int, inputs: int, rng: np.random.Generator) -> np.ndarray:
-    """n runs' shares (0 to 1) of the way through each input's range: a Latin hypercube, in an order
-    that keeps the inputs apart (Iman and Conover, 1982). In a plain one, two inputs can happen to be
-    high in the same runs, and what one does then looks like the other's doing."""
-
-    def together(o: np.ndarray) -> float:
-        return np.abs(np.corrcoef(o, rowvar=False) - np.eye(inputs)).max()
-
-    order = best = np.column_stack([rng.permutation(n) for _ in range(inputs)])
-    if 1 < inputs < n - 1:
-        for _ in range(20):
-            links = np.corrcoef(order, rowvar=False) + 1e-6 * np.eye(inputs)  # not quite singular
-            apart = order @ np.linalg.inv(np.linalg.cholesky(links)).T
-            order = apart.argsort(axis=0).argsort(axis=0)
-            best = min(best, order, key=together)
-    return (best + rng.random((n, inputs))) / n
-
-
-def plan(scope: Scope) -> pd.DataFrame:
+def plan(scope: Scope, together: pd.DataFrame | None = None) -> pd.DataFrame:
     """Every run's inputs. Run 0 is the model as it is today; then each input at values from its
-    lowest to its highest with the others as today; then all of them varied at once, by Latin
-    hypercube (EMAT's default): n runs split each range into n equal steps and use each step once,
-    so few runs still cover every range."""
+    lowest to its highest with the others as today; then the runs with every input varied (explore.py)."""
     today = {i.name: i.default for i in scope.inputs}
     rows = [{"kind": "today", "input": "", **today}]
     for i in scope.inputs:
-        rows += [
-            {"kind": "one", "input": i.name, **today, i.name: v}
-            for v in (i.levels(scope.runs["one_at_a_time"]) if scope.runs["one_at_a_time"] else [])
-            if v != i.default
-        ]
-    if n := scope.runs["together"]:
-        shares = _hypercube(n, len(scope.inputs), np.random.default_rng(scope.seed))
-        columns = {i.name: i.sample(shares[:, k]) for k, i in enumerate(scope.inputs)}
-        rows += [{"kind": "together", "input": "", **{k: v[j] for k, v in columns.items()}} for j in range(n)]
-    seen, kept = set(), []
-    for r in rows:  # an int's levels can repeat
-        key = (r["kind"], r["input"], *(repr(r[i.name]) for i in scope.inputs))
-        if r["kind"] == "together" or key not in seen:
-            kept.append(r)
-        seen.add(key)
-    return pd.DataFrame(kept, columns=["kind", "input", *today]).astype(object).rename_axis("run")
+        values = i.levels(scope.runs["one_at_a_time"]) if scope.runs["one_at_a_time"] else []
+        # an int's levels can repeat
+        rows += [{"kind": "one", "input": i.name, **today, i.name: v} for v in dict.fromkeys(values) if v != i.default]
+    if together is not None:
+        rows += [{"kind": "together", "input": "", **r} for r in together.to_dict("records")]
+    return pd.DataFrame(rows, columns=["kind", "input", *today]).astype(object).rename_axis("run")

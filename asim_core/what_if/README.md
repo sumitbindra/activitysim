@@ -6,54 +6,86 @@ what it was estimated on. This shows that before a forecast depends on it.
 
 It shows what the model does. Whether that is right, and what to do next, is for the reader.
 
-It works with asim_core and with ActivitySim 1.x: it runs the command you already use, in its
+It works with ActivitySim 1.x and with asim_core: it runs the command you already use, in its
 own folders. The model's files never change.
+
+## Install
+
+In the environment that runs the model, from the repository's folder:
+
+```bash
+uv pip install -e "asim_core/what_if[emat]"
+```
+
+`[emat]` adds [TMIP-EMAT](https://tmip-emat.github.io/), which draws the runs with every input
+varied and works out what they mean. It brings about 150 packages. Without it, the runs that
+change one input at a time still work.
 
 ## Use it
 
-From the repository's folder:
+**1. Start a file**, with the line you run the model with:
 
 ```bash
-python asim_core/what_if new my_test.yaml
+what_if init my_test.yaml activitysim run -c configs -d data
 ```
 
-This asks for the command you run the model with, the inputs to vary and their ranges, and the
-outputs to report, and writes them to a file you can edit. Then:
+**2. Add what to vary**, by a word:
 
 ```bash
-python asim_core/what_if plan my_test.yaml
+what_if add my_test.yaml parking
 ```
 
-checks the file against the model and lists the runs, without running them.
+This lists what fits, with today's values. It looks in names and in what formulas say they are for,
+so *parking* finds the column `PRKCST`. Pick a number, give the lowest and highest, with today's value
+between them, and it is in the file. A constant that several files have is changed in all of them. Outputs are added the same way:
+`what_if add my_test.yaml trips`.
+
+**3. Look for mistakes** before the long runs:
 
 ```bash
-python asim_core/what_if run my_test.yaml
+what_if check my_test.yaml
 ```
 
-does the runs and writes `my_test_runs/report.html` and `results.csv`. If it stops part way, or
-you add inputs, ranges or runs, the same command does only what's left. If a file in the model's
-folders changed since, it does every run again. It can't see changes to the model's code: after
-those, give a new output folder with `-o`.
+This checks the file against the model, then runs the model at each input's lowest and highest with
+1,000 households (`--households` for another number, `--no-trial` for none). It says:
 
-To look for an input by a word in its name:
+- what is wrong in the file: a name, file or column that isn't there, or one the model doesn't read
+- which values stop the model, and with what error
+- inputs that change no tour or trip, or none of your outputs
+- constants that another file has a copy of, which would stay as it is
+- constants that the formulas don't use, because a coefficient for each purpose is used in their place
+- inputs that no formula uses
+- more processes at once than the machine has cores, and too few runs for the inputs
+
+**4. Do the runs**:
 
 ```bash
-python asim_core/what_if find my_test.yaml parking
+what_if run my_test.yaml
 ```
+
+This writes a folder, `my_test_runs`, with `report.html`, `results.csv` and `explore.ipynb`. If it
+stops part way, or you add inputs, ranges or runs, the same command does only what's left. If a file
+in the model's folders changed since, it does every run again. It can't see changes to the model's
+code: after those, give a new output folder with `-o`.
+
+If the model fails with one input changed, `run` stops before it varies them all, and the report has
+what was done so far.
 
 ## The file
 
-[examples/mwcog.yaml](examples/mwcog.yaml) is a complete one.
+[examples/mtc.yaml](examples/mtc.yaml) (ActivitySim 1.x) and [examples/mwcog.yaml](examples/mwcog.yaml)
+(asim_core) are complete ones.
 
 ```yaml
 scope:
     name: Parking and fuel
 model:
-    command: asim_core run -c configs -d data     # or activitysim run; folders are relative to this file
-    settings: {households_sample_size: 10000}     # optional: settings.yaml for these runs only
+    command: activitysim run -c configs -d data   # or asim_core run; folders are relative to this file
+    settings: {households_sample_size: 10000}     # optional: settings for these runs only
 runs:
     one_at_a_time: 4      # values to try for each input, with the others as they are today
-    together: 20          # runs with every input varied at once
+    together: 20          # runs with every input varied at once (without this line: 10 for each input)
+    checks: 6             # more runs, to check what those say
     at_once: 2            # runs at the same time: each needs the memory of one model run
     keep_outputs: False   # True keeps every run's tables, so outputs added later need no new runs
 inputs:
@@ -62,10 +94,19 @@ inputs:
         min: 0
         max: 3
         address: {file: land_use.csv, column: PRKCST}
+    driving cost:
+        ptype: uncertainty
+        min: 10
+        max: 40
+        dist: {name: pert, peak: 20}      # optional: values near 20 are more likely
+        corr: {parking cost: 0.5}         # optional: goes up when parking cost does (-1 to 1)
+        address: {file: constants.yaml, setting: costPerMile}
 outputs:
     drive-alone tours:
         kind: info
         address: (tours.tour_mode == "DRIVEALONE").mean()
+what_leads_to:            # optional: results to find the causes of
+    - drive-alone tours < 0.1
 ```
 
 An input's `address` says where it is in the model:
@@ -78,10 +119,11 @@ An input's `address` says where it is in the model:
 | Travel times, costs or fares | `{file: skims.omx, matrix: "WLK_TRN_WLK_IWAIT__*"}`; `*` is any text, and a list is fine | multiplied by it |
 
 `change: set`, `multiply`, `divide` or `add` says otherwise. A list of addresses changes them
-together, such as a cost that tour and trip mode choice each have.
+together.
 
 `dtype` can be `float`, `int`, `bool` or `cat`, with `values` for `cat`. `default` can be left
-out: it is what the model has today, and a different one is an error.
+out: it is what the model has today, and a different one is an error. `dist` and `corr` shape only the
+runs with every input varied.
 
 An output's `address` is a pandas expression over the model's output tables, as in ActivitySim's
 calibration files. One that gives several numbers, such as
@@ -94,21 +136,41 @@ run's skims. The columns have to be zone numbers of the .omx file.
 - **Worth a look**: for each input, the outputs that at least double or halve, or end with nearly
   everyone or no one; those that turn around part way (rise, then fall); and inputs that changed
   nothing. Groups with less than 1% of the total are left out of this list.
+- **What leads to the results you asked about**: for each line of `what_leads_to`, how often it
+  happens and which inputs, in which ranges, lead to it.
+- **The meta-model**: how much each input matters to each output, and how close the meta-model is to
+  the real one.
 - **One input at a time**: a chart for each input and output, on a shared scale in each row.
-- **All inputs varied at once**: how far each output can go, and which inputs it follows.
-  The runs are chosen so that no two inputs rise and fall together, which would make one's effect
-  look like the other's. That needs more runs than inputs: 5 for each input is a fair start.
+- **All inputs varied at once**: how far each output goes.
 - **Every run**, with its inputs, its outputs and any error.
+
+The sentences are fixed ones, filled in with the runs' numbers when a rule is met (`report.py`). No AI
+writes them, and nothing needs the internet. They say what happened, not why.
+
+`explore.ipynb` opens the same runs in EMAT's interactive viewer, in Jupyter.
+
+### The meta-model
+
+EMAT makes a meta-model from the runs with every input varied: a formula that gives nearly the
+model's outputs at once. Which inputs matter, and what leads to a result, come from thousands of its
+estimates, because a few dozen runs are too few: an input can seem to matter by chance.
+
+It can be wrong too. The report compares it with real runs it never saw, those that change one input
+and the `checks`, and says **weak** where it usually misses by more than 10% of an output's range.
+More runs `together` make it better. It says nothing about values outside the ranges.
+
+EMAT's draws can have two inputs high in the same runs by chance, and then one looks like the other.
+The tool takes the best of 300 draws, and says so if two inputs still move together.
 
 Runs use the same random numbers, so a difference comes from the inputs. A small sample of
 households still makes small shares jumpy.
 
-## TMIP-EMAT
+## TMIP-EMAT's own files
 
-The `scope`, `inputs` and `outputs` sections are [TMIP-EMAT](https://tmip-emat.github.io/)'s
-scope file, and the two kinds of runs are its univariate and Latin hypercube designs. EMAT leaves
-`address` to each model and ignores `model` and `runs`, so an agency that has EMAT can read the
-same file there. EMAT's `dist` and `corr` (uneven and linked ranges) aren't supported here.
+The `scope`, `inputs` and `outputs` sections are EMAT's scope file. EMAT leaves `address` to each
+model and ignores `model`, `runs` and `what_leads_to`, so EMAT can read the same file. Two things
+differ: without `dtype`, an input is a `float` here, and in EMAT a whole number if `min` and `max` are;
+and EMAT wants a `default` for each input.
 
 ## Limits
 

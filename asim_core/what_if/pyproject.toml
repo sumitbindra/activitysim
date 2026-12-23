@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "what-if"
+version = "0.1.0"
+description = "Runs an ActivitySim model many times with different inputs, and reports what its outputs do"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "BSD-3-Clause" }
+dependencies = ["numpy >= 2.0", "pandas >= 2.0, < 3", "pyarrow >= 14", "pyyaml >= 6.0", "tables >= 3.9"]
+
+[project.optional-dependencies]
+# TMIP-EMAT with support for ActivitySim's versions of Python and pandas; its own release needs Python 3.10
+emat = ["emat @ git+https://github.com/sumitbindra/tmip-emat@b99d0f97c02634054e397f7ece417102a2108b21"]
+
+[project.scripts]
+what_if = "what_if.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

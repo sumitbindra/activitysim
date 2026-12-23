@@ -12,12 +12,12 @@ from pathlib import Path
 
 import pandas as pd
 
-import measures
-from changes import RunFiles
-from scope import Scope, ScopeError
+from . import measures
+from .changes import RunFiles
+from .scope import Scope, ScopeError
 
 
-def _minutes(seconds: float) -> str:
+def minutes(seconds: float) -> str:
     return f"{seconds:.0f} s" if seconds < 90 else f"{seconds / 60:.0f} min"
 
 
@@ -30,8 +30,9 @@ def _clear(folder: Path) -> None:
 
 
 class Runner:
-    def __init__(self, scope: Scope, plan: pd.DataFrame, output: Path):
-        self.scope, self.plan, self.output = scope, plan, output
+    def __init__(self, scope: Scope, output: Path):
+        self.scope, self.output = scope, output
+        self.plan, self.done, self.total = pd.DataFrame(), [], 0
         self.locks: dict[str, threading.Lock] = {}
         # a file that changed since makes every run a new one
         folders = [*scope.command.configs, *scope.command.data]
@@ -42,26 +43,29 @@ class Runner:
             if p.is_file()
         ]
 
-    def run_all(self) -> pd.DataFrame:
-        """Run 0 first, alone: if the model doesn't work as it is, stop there."""
+    def run_all(self, plan: pd.DataFrame, total: int = 0) -> pd.DataFrame:
+        """Do the plan's runs that aren't done yet, and give every run's outputs. Run 0 goes first,
+        alone: if the model doesn't work as it is, stop there. The total counts runs that a later plan adds."""
+        self.plan, self.total = plan, max(total, len(plan))
         self.output.mkdir(parents=True, exist_ok=True)
-        began, at_once, others = time.time(), self.scope.runs["at_once"], len(self.plan) - 1
-        first = self.one(0)
-        if first["problem"]:
-            raise ScopeError(f"the model didn't run as it is today: {first['problem']}")
-        print(
-            f"{others} more, {at_once} at a time: about {_minutes((time.time() - began) * others / at_once)}, less any that are done"
-            if others and first["ran"]
-            else f"{others} more",
-            file=sys.stderr,
-        )
-        with ThreadPoolExecutor(at_once) as pool:
-            rest = list(pool.map(self.one, range(1, len(self.plan))))
-        done = [first, *rest]
-        results = measures.table(self.scope.outputs, [d["outputs"] for d in done])
-        results.insert(0, "problem", [d["problem"] for d in done])
-        results.insert(0, "folder", [d["folder"] for d in done])
+        if not self.done:
+            self.first(self.total - 1)
+        with ThreadPoolExecutor(self.scope.runs["at_once"]) as pool:
+            self.done += pool.map(self.one, range(len(self.done), len(plan)))
+        results = measures.table(self.scope.outputs, [d["outputs"] for d in self.done])
+        results.insert(0, "problem", [d["problem"] for d in self.done])
+        results.insert(0, "folder", [d["folder"] for d in self.done])
         return results.rename_axis("run")
+
+    def first(self, others: int) -> None:
+        began, at_once = time.time(), self.scope.runs["at_once"]
+        self.done = [self.one(0)]
+        if problem := self.done[0]["problem"]:
+            self.done = []
+            raise ScopeError(f"the model didn't run as it is today: {problem}")
+        if others and self.done[0]["ran"]:
+            left = minutes((time.time() - began) * others / at_once)
+            print(f"{others} more, {at_once} at a time: about {left}, less any that are done", file=sys.stderr)
 
     def one(self, n: int) -> dict:
         """Run n, or its outputs from an earlier time if the same run was done already."""
@@ -87,7 +91,7 @@ class Runner:
         if done.is_file():
             earlier = json.loads(done.read_text(encoding="utf-8"))
             if earlier["addresses"] == wanted:
-                return self.finish(n, folder, "done earlier", earlier["values"], ran=False)
+                return self.finish(n, folder, "done earlier", earlier["values"], earlier["choices"], ran=False)
         files = RunFiles(scope.command, folder)
         if done.is_file() and (folder / "out").is_dir():  # its tables were kept, so only the outputs are new
             files.data = [Path(d) for d in earlier["data"]]
@@ -103,18 +107,22 @@ class Runner:
                 return self.finish(n, folder, problem)
         try:
             values = measures.measure(scope.outputs, folder / "out", files)
+            choices = measures.choices(folder / "out")
         except ScopeError as e:
             if n == 0:
                 raise
             return self.finish(n, folder, str(e))
         done.write_text(
-            json.dumps({"addresses": wanted, "values": values, "data": [str(d) for d in files.data]}, indent=1),
+            json.dumps(
+                {"addresses": wanted, "values": values, "choices": choices, "data": [str(d) for d in files.data]},
+                indent=1,
+            ),
             encoding="utf-8",
         )
         if not scope.runs["keep_outputs"]:
             for part in [folder / "out", *folder.glob("data_*")]:  # its tables, and its copies of skims
                 shutil.rmtree(part)
-        return self.finish(n, folder, _minutes(time.time() - began), values)
+        return self.finish(n, folder, minutes(time.time() - began), values, choices)
 
     def model(self, files: RunFiles, folder: Path) -> str:
         """Run the model, and say what went wrong if something did."""
@@ -131,9 +139,14 @@ class Runner:
         said = [x for x in (folder / "run.log").read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()]
         return f"it stopped with an error: {said[-1].strip()[:300] if said else code} ({folder / 'run.log'})"
 
-    def finish(self, n: int, folder: Path, text: str, values: dict | None = None, ran: bool = True) -> dict:
+    def finish(
+        self, n: int, folder: Path, text: str, values: dict | None = None, choices: str = "", ran: bool = True
+    ) -> dict:
         r = self.plan.loc[n]
-        which = {"today": "as it is today", "together": "all inputs varied"}.get(r.kind) or f"{r.input} = {r[r.input]}"
+        which = {"today": "as it is today", "together": "all inputs varied", "check": "to check the meta-model"}.get(
+            r.kind
+        ) or f"{r.input} = {r[r.input]}"
         # one write for the whole line, so that lines of runs that end together don't mix
-        print(f"run {n} of {len(self.plan) - 1}: {which}: {text}\n", end="", file=sys.stderr, flush=True)
-        return {"folder": folder.name, "outputs": values or {}, "problem": "" if values else text, "ran": ran}
+        print(f"run {n} of {self.total - 1}: {which}: {text}\n", end="", file=sys.stderr, flush=True)
+        problem = "" if values else text
+        return {"folder": folder.name, "outputs": values or {}, "problem": problem, "choices": choices, "ran": ran}

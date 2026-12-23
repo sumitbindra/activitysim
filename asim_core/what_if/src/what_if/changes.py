@@ -13,6 +13,7 @@ a run gets its own folders, with links to the files that stay the same.
 """
 
 import csv
+import difflib
 import fnmatch
 import os
 import shutil
@@ -22,7 +23,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from scope import Command, Input, Scope, ScopeError
+from .scope import Command, Input, Scope, ScopeError, load_yaml
 
 KINDS = {
     "setting": {"file", "setting", "change"},
@@ -36,6 +37,8 @@ CHANGES = {
     "divide": lambda old, v: old / v,
     "add": lambda old, v: old + v,
 }
+SAMPLE = "households_sample_size"
+CACHES = ("network_cache_dir", "cache_dir")  # where a model can keep travel times for its next run
 NOTHING = {"multiply": 1, "divide": 1, "add": 0}  # the value that leaves the model as it is
 
 
@@ -63,7 +66,7 @@ def change_of(address: dict) -> str:
 
 def _setting(path: Path, dotted: str):
     """(the file's content, the part that holds the setting, its key), or None if it isn't there."""
-    content = part = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    content = part = load_yaml(path)
     *outer, last = str(dotted).split(".")
     for k in outer:
         part = part.get(k) if isinstance(part, dict) else None
@@ -118,8 +121,19 @@ def _matrices(f, wanted, where: str) -> list[str]:
     names, wanted = list(f.root.data._v_children), [wanted] if isinstance(wanted, str) else list(wanted)
     found = [[n for n in names if fnmatch.fnmatchcase(n, w)] for w in wanted]
     if missing := [w for w, n in zip(wanted, found) if not n]:
-        raise ScopeError(f"{where}: no matrix fits {', '.join(missing)}")
+        near = difflib.get_close_matches(missing[0].strip("*_"), names, 4, 0) or names[:4]
+        raise ScopeError(
+            f"{where}: no matrix fits {', '.join(missing)} (there are {len(names)}, such as {', '.join(near)})"
+        )
     return sorted({n for some in found for n in some})
+
+
+def readable(path: Path) -> bool:
+    """Whether a settings file is valid YAML: a folder can hold one that isn't, and that the model never reads."""
+    try:
+        return isinstance(load_yaml(path), dict)
+    except ScopeError:
+        return False
 
 
 def _tables():
@@ -145,7 +159,7 @@ class Files:
             if path.is_file():
                 if "setting" not in address or _setting(path, address["setting"]):
                     return path
-                if not (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("inherit_settings"):
+                if not load_yaml(path).get("inherit_settings"):
                     break  # the model reads this file and no further
         else:
             if path := next((d / name for d in self.data if (d / name).is_file()), None):
@@ -154,12 +168,25 @@ class Files:
             raise ScopeError(f"{where}: {name} has no setting {address['setting']}")
         raise ScopeError(f"{where}: no file {name} in {', '.join(map(str, [*self.configs, *self.data]))}")
 
+    def settings_of(self, name: str) -> dict:
+        """A settings file as the model puts it together from its folders: the first folder that has a setting wins."""
+        whole: dict = {}
+        for path in (c / name for c in self.configs):
+            if path.is_file():
+                part = load_yaml(path)
+                if included := part.get("include_settings"):
+                    part = {**self.settings_of(str(included)), **part}
+                whole = {**part, **whole}
+                if not part.get("inherit_settings"):
+                    break
+        return whole
+
     def reads(self, path: Path) -> bool:
         """Whether the model's settings name this data file: a folder can hold files it never reads."""
         if self._named is None:
             self._named = set()
-            for p in (p for c in self.configs for p in sorted(c.glob("*.yaml"))):
-                self._named |= {Path(s).name for s in _texts(yaml.safe_load(p.read_text(encoding="utf-8")))}
+            for p in filter(readable, (p for c in self.configs for p in sorted(c.glob("*.yaml")))):
+                self._named |= {Path(s).name for s in _texts(load_yaml(p))}
         return any(fnmatch.fnmatchcase(path.name, s) for s in self._named)
 
     def today(self, address: dict, where: str):
@@ -187,14 +214,22 @@ class Files:
             return _matrices(f, address["matrix"], where)
 
 
+def stuck_at_zero(address: dict, now) -> bool:
+    """Whether the input multiplies something that is 0 everywhere today, which leaves it 0."""
+    zero = (now.fillna(0) == 0).all() if isinstance(now, pd.Series) else isinstance(now, (int, float)) and now == 0
+    return bool(zero) and change_of(address) in ("multiply", "divide")
+
+
 def set_defaults(scope: Scope) -> None:
     """Check every address, and set each input's default to what the model has today."""
     files = Files(scope.command.configs, scope.command.data)
+    if SAMPLE in scope.settings and any(w.split("=")[0] == f"--{SAMPLE}" for w in scope.command.start):
+        raise ScopeError(f"model: {SAMPLE} is in the command and under settings: give it once")
     for i in scope.inputs:
         where, defaults = f"inputs: {i.name}", []
         for a in i.address:
             now = files.today(a, where)
-            if a["file"] == "settings.yaml" and str(a.get("setting")).split(".")[0] in scope.settings:
+            if a["file"] == scope.command.settings_file and str(a.get("setting")).split(".")[0] in scope.settings:
                 raise ScopeError(f"{where}: {a['setting']} is given under model: settings too, which would win")
             if change_of(a) == "set":
                 if not i.values and (isinstance(now, bool) or not isinstance(now, (int, float))):
@@ -216,7 +251,10 @@ def set_defaults(scope: Scope) -> None:
             )
         i.default = defaults[0]
         if not i.values and (i.max < i.default or i.min > i.default):
-            print(f"note: {i.name}: today's value, {i.default:g}, is outside {i.min:g} to {i.max:g}")
+            raise ScopeError(
+                f"{where}: today's value, {i.default:g}, is outside {i.min:g} to {i.max:g}. The range has to include it, "
+                "as every run is compared with today"
+            )
 
 
 def _link(source: Path, target: Path) -> None:
@@ -239,6 +277,7 @@ class RunFiles(Files):
     def __init__(self, command: Command, folder: Path):
         super().__init__(command.configs, command.data)
         self.folder, self.linked = folder, {}  # a link in this run's folders: the model's file
+        self.settings_file = command.settings_file
 
     def own(self, path: Path) -> Path:
         """This run's copy of one of the model's files."""
@@ -283,13 +322,24 @@ class RunFiles(Files):
                     for n in _matrices(f, a["matrix"], where):
                         m = f.root.data._v_children[n]
                         m[:] = change(m[:].astype(np.float64), value).astype(m.dtype)
+                self._own_cache()
+
+    def _own_cache(self) -> None:
+        """Without a shared cache folder, the model keeps travel times in the run's own output folder.
+        In a shared one it would find those of the run before, and use them in place of this run's."""
+        for name in ("network_los.yaml", self.settings_file):
+            for path in [c / name for c in self.configs if (c / name).is_file()]:
+                if any(k in load_yaml(path) for k in CACHES):
+                    path = self.own(path)
+                    kept = {k: v for k, v in load_yaml(path).items() if k not in CACHES}
+                    path.write_text(yaml.safe_dump(kept, sort_keys=False, allow_unicode=True), encoding="utf-8")
 
     def settings(self, extra: dict) -> None:
-        """Settings for these runs only, on top of the model's settings.yaml."""
+        """Settings for these runs only, on top of the model's own."""
         if extra:
             new = self.folder / "settings"
             new.mkdir(parents=True)
-            (new / "settings.yaml").write_text(
+            (new / self.settings_file).write_text(
                 yaml.safe_dump({"inherit_settings": True, **extra}, sort_keys=False), encoding="utf-8"
             )
             self.configs.insert(0, new)

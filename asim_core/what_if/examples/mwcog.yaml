@@ -1,5 +1,5 @@
 # What ActivitySim's MWCOG example (examples/prototype_mwcog) does when five inputs change.
-# From the repository's folder: python asim_core/what_if run asim_core/what_if/examples/mwcog.yaml
+# From the repository's folder: what_if run asim_core/what_if/examples/mwcog.yaml
 scope:
     name: MWCOG example, five inputs
     desc: >-
@@ -17,7 +17,8 @@ model:
 
 runs:
     one_at_a_time: 5
-    together: 25
+    together: 50
+    checks: 10
     at_once: 3
 random_seed: 1234
 
@@ -85,3 +86,7 @@ outputs:
         desc: Drive-alone trips, in midday distances
         address: >-
             skim("SOV_DIST__MD", trips.origin, trips.destination)[trips.trip_mode.str.startswith("DRIVEALONE")].sum() / len(persons)
+
+what_leads_to:
+    - cars per household > 1.5
+    - drive-alone tours < 0.05

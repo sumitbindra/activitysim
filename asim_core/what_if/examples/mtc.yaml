@@ -1,0 +1,72 @@
+# ActivitySim's MTC example (examples/prototype_mtc), run with ActivitySim 1.x. For asim_core, only the
+# command changes: asim_core run -c ../../tests/as_1x -c ...
+# From the repository's folder: what_if run asim_core/what_if/examples/mtc.yaml
+scope:
+    name: MTC example, four inputs
+    desc: >-
+        ActivitySim's small San Francisco example, with 1,000 households. It shows an input that is in two
+        files, one with values near today's more likely, and two that go up together.
+
+model:
+    command: >-
+        activitysim run
+        -c ../../../activitysim/examples/prototype_mtc/configs
+        -d ../../../activitysim/examples/prototype_mtc/data
+    settings:
+        households_sample_size: 1000
+
+runs:
+    one_at_a_time: 4
+    together: 40
+    checks: 6
+    at_once: 3
+random_seed: 1234
+
+inputs:
+    parking cost:
+        ptype: lever
+        desc: Times today's daily parking cost
+        min: 0
+        max: 3
+        address: {file: land_use.csv, column: PRKCST}
+    transit wait:
+        ptype: lever
+        desc: Times today's first and transfer waits
+        min: 0.25
+        max: 3
+        address: {file: skims.omx, matrix: ["*_IWAIT__*", "*_XWAIT__*"]}
+    driving cost per mile:
+        ptype: uncertainty
+        desc: Cents per mile, for fuel and upkeep
+        min: 10
+        max: 40
+        dist: {name: pert, peak: 20}
+        address:
+            - {file: tour_mode_choice.yaml, setting: CONSTANTS.costPerMile}
+            - {file: trip_mode_choice.yaml, setting: CONSTANTS.costPerMile}
+    income:
+        ptype: uncertainty
+        desc: Times today's household income
+        min: 0.8
+        max: 1.5
+        corr: {driving cost per mile: 0.6}
+        address: {file: households.csv, column: income}
+
+outputs:
+    cars per household:
+        kind: info
+        address: households.auto_ownership.mean()
+    tours per person:
+        kind: info
+        address: len(tours) / len(persons)
+    drive-alone tours:
+        kind: info
+        desc: Share of tours
+        address: tours.tour_mode.str.startswith("DRIVEALONE").mean()
+    transit tours:
+        kind: info
+        desc: Share of tours, walking or driving to transit
+        address: tours.tour_mode.str.contains("^(?:WALK|DRIVE)_").mean()
+
+what_leads_to:
+    - transit tours < 0.25

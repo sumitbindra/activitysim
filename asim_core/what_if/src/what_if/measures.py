@@ -7,14 +7,15 @@ numbers, such as ``tours.tour_mode.value_counts(normalize=True)``, becomes one o
 """
 
 import ast
+import hashlib
 import re
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from changes import Files, _tables
-from scope import ScopeError
+from .changes import Files, _tables
+from .scope import ScopeError
 
 ZERO_IF_MISSING = ("value_counts", "size", "count", "sum", "nunique")  # else a missing group has no value
 
@@ -64,15 +65,28 @@ def _words(expression: str) -> set[str]:
     return set(re.findall(r"\w+", expression))
 
 
-def _read(path: Path, words: set[str]) -> pd.DataFrame:
-    """The table's columns that an output names, and its first."""
+def _columns(path: Path) -> list[str]:
     if path.suffix == ".parquet":
         import pyarrow.parquet as pq
 
-        names = pq.read_schema(path).names
-        return pd.read_parquet(path, columns=[c for c in names if c in words] or names[:1])
-    names = list(pd.read_csv(path, nrows=0))
-    return pd.read_csv(path, usecols=[c for c in names if c in words] or names[:1], low_memory=False)
+        return pq.read_schema(path).names
+    return list(pd.read_csv(path, nrows=0))
+
+
+def _read(path: Path, words: set[str]) -> pd.DataFrame:
+    """The table's columns that an output names, or its first."""
+    names = _columns(path)
+    names = [c for c in names if c in words] or names[:1]
+    if path.suffix == ".parquet":
+        return pd.read_parquet(path, columns=names)
+    return pd.read_csv(path, usecols=names, low_memory=False)
+
+
+def choices(output: Path) -> str:
+    """A fingerprint of the tours and trips a run made: the same in two runs that made the same ones."""
+    files = _table_files(output)
+    parts = [files[t].read_bytes() for t in ("tours", "trips") if t in files]
+    return hashlib.sha256(b"".join(parts)).hexdigest() if parts else ""
 
 
 def measure(outputs: dict[str, dict], output: Path, files: Files) -> dict[str, float]:
@@ -91,9 +105,10 @@ def measure(outputs: dict[str, dict], output: Path, files: Files) -> dict[str, f
             v = eval(expression.strip(), {"np": np, "pd": pd, "skim": skim, **tables})  # the scope's author wrote it
         except Exception as e:
             short = sorted(k for k, p in found.items() if p.stem.startswith("final_") and not k.startswith("final_"))
+            has = [f"{t} has: {', '.join(_columns(found[t]))}" for t in sorted(used & set(found))]
             raise ScopeError(
-                f"outputs: {name}: {type(e).__name__}: {e}\n  in: {expression}\n"
-                f"  the model's tables: {', '.join(short or found)}"
+                f"outputs: {name}: {type(e).__name__}: {e}\n  in: {expression}\n  "
+                + "\n  ".join(has or [f"the model's tables: {', '.join(short or found)}"])
             ) from None
         if isinstance(v, pd.Series):
             values |= {f"{name}: {k}": float(x) for k, x in v.items()}

@@ -3,8 +3,12 @@
 The model here is a small stand-in script with ActivitySim's command line, so these take seconds.
 """
 
+import contextlib
 import dataclasses
 import hashlib
+import io
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -15,15 +19,14 @@ import pytest
 import yaml
 
 FOLDER = Path(__file__).parents[1] / "what_if"
-sys.path.insert(0, str(FOLDER))
+sys.path.insert(0, str(FOLDER / "src"))
 
-import ask  # noqa: E402
-import changes  # noqa: E402
-import measures  # noqa: E402
-import report  # noqa: E402
-import scope as scopes  # noqa: E402
+from what_if import changes, check, entries, explore, measures, report  # noqa: E402
+from what_if import scope as scopes  # noqa: E402
+from what_if.__main__ import main  # noqa: E402
 
 tables = pytest.importorskip("tables")
+needs_emat = pytest.mark.skipif(not explore.installed(), reason="needs TMIP-EMAT")
 
 # cars rise with jobs, fall with the cost, and depend on the skims and one coefficient; more than 14 stops it
 MODEL = """
@@ -45,14 +48,15 @@ if cars > 14: sys.exit("too many cars")
 n = settings["households_sample_size"]
 out = pathlib.Path(a.o)
 pd.DataFrame({"household_id": range(n), "cars": cars, "kind": ["a"] * (n - 1) + ["b" if cost < 20 else "a"]}).to_csv(out / "final_households.csv", index=False)
+pd.DataFrame({"tour_id": range(3), "cost": cost, "wait": wait}).to_csv(out / "final_tours.csv", index=False)
 pd.DataFrame({"trip_id": [1, 2], "origin": [10, 20], "destination": [20, 30], "period": ["AM", "PM"]}).to_csv(out / "final_trips.csv", index=False)
 """
 
 
-def write_omx(path, zones=(10, 20, 30)):
+def write_omx(path, zones=(10, 20, 30), more=()):
     with tables.open_file(str(path), "w") as f:
         data, lookup = f.create_group("/", "data"), f.create_group("/", "lookup")
-        for n, k in (("WAIT__AM", 1.0), ("WAIT__PM", 2.0), ("FARE__AM", 5.0)):
+        for n, k in (("WAIT__AM", 1.0), ("WAIT__PM", 2.0), ("FARE__AM", 5.0), *((m, 1.0) for m in more)):
             f.create_carray(data, n, obj=np.array([[0, 1, 2], [3, 4, 5], [6, 7, 8]], "f4") * k)
         f.create_array(lookup, "TAZ", obj=np.array(zones))
 
@@ -71,6 +75,10 @@ def model(tmp_path):
     (tmp_path / "configs/cars_coefficients.csv").write_text(
         'coefficient_name,value,constrain\n# a note, with commas,,,\nb,0.5,F\n"c, d",1,F\n'
     )
+    (tmp_path / "configs/mode.csv").write_text(
+        "Label,Description,Expression,car\n#,cost section,,\nutil_fuel,Fuel price,@cost * odt_skims['WAIT'],b\n"
+        "util_old,Empty offices,@df.jobs + df.zone_id,b\n"
+    )
     (tmp_path / "data/land_use.csv").write_text("TAZ,jobs,code\n10,100,007\n20,50,008\n30,,009\n")
     (tmp_path / "data/spare.csv").write_text("TAZ,jobs\n10,1\n")
     write_omx(tmp_path / "data/skims.omx")
@@ -81,7 +89,7 @@ def scope_text(**more):
     text = {
         "scope": {"name": "Test <model>", "desc": "a test"},
         "model": {"command": f"{sys.executable} model.py run -c over -c configs -d data"},
-        "runs": {"one_at_a_time": 3, "together": 6, "at_once": 2},
+        "runs": {"one_at_a_time": 3, "together": 0, "at_once": 2},
         "inputs": {
             "cost": {
                 "ptype": "uncertainty",
@@ -101,10 +109,10 @@ def scope_text(**more):
         },
         "outputs": {
             "cars": {"kind": "info", "address": "households.cars.mean()"},
-            "kind": {"kind": "info", "address": "households.kind.value_counts(normalize=True)"},
+            "sort": {"kind": "info", "address": "households.kind.value_counts(normalize=True)"},
         },
     }
-    return {**text, **more}
+    return {**text, **more, "runs": {**text["runs"], **more.get("runs", {})}}
 
 
 def save(model, text, name="s.yaml"):
@@ -128,8 +136,16 @@ def digests(model):
     }
 
 
-def what_if(*args, stdin=None):
-    return subprocess.run([sys.executable, str(FOLDER), *map(str, args)], capture_output=True, text=True, input=stdin)
+def what_if(*args, stdin=""):
+    """The command line, in this process: starting EMAT anew each time would take most of the time."""
+    out, err, before = io.StringIO(), io.StringIO(), sys.stdin
+    sys.stdin = io.StringIO(stdin)
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main([str(a) for a in args])
+    finally:
+        sys.stdin = before
+    return subprocess.CompletedProcess(args, code, out.getvalue(), err.getvalue())
 
 
 # --- the scope file ------------------------------------------------------------------------------
@@ -138,7 +154,8 @@ def what_if(*args, stdin=None):
 @pytest.mark.parametrize(
     "change, says",
     [
-        ({"inputs": {}}, "'inputs' is missing or empty"),
+        ({"inputs": None}, "has no inputs yet"),
+        ({"outputs": {}}, "'outputs' is missing or empty"),
         ({"extra": 1}, "unknown extra"),
         ({"model": {"command": "x run -c nowhere"}}, "no folder"),
         ({"model": {"settings": {}, "command": ""}}, "needs command"),
@@ -147,6 +164,10 @@ def what_if(*args, stdin=None):
         ({"runs": {"together": "many"}}, "whole number"),
         ({"outputs": {"cars": {"kind": "info"}}}, "needs an address"),
         ({"outputs": {"cost": {"address": "1"}}}, "an input and an output"),
+        ({"outputs": {"kind": {"address": "1"}}}, "give it another"),
+        ({"what_leads_to": ["cars"]}, "an output, < or >, and a number"),
+        ({"what_leads_to": ["cars > many"]}, "an output, < or >, and a number"),
+        ({"what_leads_to": ["car > 3"]}, "no output car .there are: cars, sort"),
     ],
 )
 def test_mistakes_in_the_file(model, change, says):
@@ -159,7 +180,8 @@ def test_mistakes_in_the_file(model, change, says):
     [
         ({"ptype": "x"}, "ptype must be"),
         ({"min": 30, "max": 10}, "min below max"),
-        ({"dist": "pert"}, "unknown dist"),
+        ({"corr": {"jobs": 2}}, "from -1 to 1"),
+        ({"corr": {"rain": 0.5}}, "no other input rain"),
         ({"dtype": "cat"}, "needs values"),
         ({"default": 7}, "default is 7, but the model has 18.5"),
         ({"address": {"setting": "CONSTANTS.cost"}}, "starts with file"),
@@ -175,7 +197,11 @@ def test_mistakes_in_the_file(model, change, says):
         ({"address": {"file": "land_use.csv", "column": "jobs", "change": "set"}}, "not set"),
         ({"address": {"file": "spare.csv", "column": "jobs"}}, "doesn't read it"),
         ({"address": {"file": "settings.yaml", "setting": "households_sample_size"}}, "under model: settings too"),
-        ({"address": {"file": "skims.omx", "matrix": "TIME__*"}}, "no matrix fits TIME"),
+        (
+            {"address": {"file": "skims.omx", "matrix": "WAITS__*"}},
+            "no matrix fits WAITS__. .there are 3, such as WAIT__",
+        ),
+        ({"min": 19}, "today's value, 18.5, is outside 19 to 30"),
         ({"address": {"file": "skims.omx", "matrix": "WAIT__*", "change": "add"}}, "multiplied or divided"),
         (
             {
@@ -193,6 +219,32 @@ def test_mistakes_in_an_input(model, given, says):
     text["model"]["settings"] = {"households_sample_size": 5}
     text["inputs"]["cost"] |= given
     with pytest.raises(scopes.ScopeError, match=says):
+        loaded(model, text)
+
+
+def test_a_file_that_is_not_yaml(model):
+    """The scope file: say where. One in the model's folder that the model never reads: leave it out."""
+    (model / "configs/template.yaml").write_text("filename: %hh_file%\n")
+    path = save(model, {**scope_text(), "inputs": {}})
+    assert what_if("add", path, "fuel", "--pick", "1").returncode == 0
+    assert check.warnings(scopes.read(path)) == []
+    path.write_text("scope:\n    name: x\n\toops: 1\n")
+    for did in (what_if("check", path), what_if("add", path, "fuel", "--pick", "1")):
+        assert did.returncode == 2 and "s.yaml, line 3: not valid YAML" in did.stderr
+
+
+def test_a_result_to_explain(model):
+    asked = ["cars > 3", "cars<=1.5e1", {"sort": "a > 0.5"}, "sort: b >= -1"]
+    s = scopes.read(save(model, scope_text(what_leads_to=asked)))
+    assert list(map(str, s.questions)) == ["cars > 3", "cars <= 15", "sort: a > 0.5", "sort: b >= -1"]
+    assert s.questions[1].yes(pd.Series([14, 15, 16])).tolist() == [True, True, False]
+
+
+def test_a_sample_given_twice(model):
+    text = scope_text()
+    text["model"] |= {"settings": {"households_sample_size": 5}}
+    text["model"]["command"] += " --households_sample_size 9"
+    with pytest.raises(scopes.ScopeError, match="give it once"):
         loaded(model, text)
 
 
@@ -224,33 +276,16 @@ def _made(folder, model):
 def test_plan(model):
     s = loaded(model, scope_text())
     assert [i.default for i in s.inputs] == [18.5, 1, 1]
-    p = scopes.plan(s)
+    p = scopes.plan(s, pd.DataFrame({"cost": [11.0, 12.0], "jobs": [1.0, 1.0], "seed": [1, 1]}))
     assert p.iloc[0].tolist() == ["today", "", 18.5, 1, 1]
     one = p[p.kind == "one"]
     assert one[one.input == "cost"].cost.tolist() == [10, 20, 30] and set(one[one.input == "cost"].jobs) == {1}
     assert one[one.input == "seed"].seed.tolist() == [3, 5]  # 1 is today's
-    both = p[p.kind == "together"]
-    # Latin hypercube: one run in each sixth of the range
-    assert sorted(((both.cost.astype(float) - 10) / 20 * 6).astype(int)) == list(range(6))
-    assert p.equals(scopes.plan(s))
-
-
-@pytest.mark.parametrize(
-    "n, inputs, most", [(25, 5, 0.1), (40, 10, 0.1), (10, 3, 0.2), (3, 2, 1), (4, 2, 1), (5, 8, 1), (1, 1, 1)]
-)
-def test_inputs_vary_apart(n, inputs, most):
-    """In the runs with everything varied, no two inputs go up and down together, or one's effect would look like the other's."""
-    for seed in range(20):
-        shares = scopes._hypercube(n, inputs, np.random.default_rng(seed))
-        assert (
-            np.sort((shares * n).astype(int), axis=0) == np.arange(n)[:, None]
-        ).all()  # each step of each range once
-        if most < 1:
-            assert np.abs(np.corrcoef(shares, rowvar=False) - np.eye(inputs)).max() < most
+    assert p[p.kind == "together"].cost.tolist() == [11, 12]
 
 
 def test_categories_and_yes_no(model):
-    text = scope_text(runs={"one_at_a_time": 4, "together": 4})
+    text = scope_text(runs={"one_at_a_time": 4})
     text["inputs"] = {
         "toll": {"ptype": "lever", "dtype": "bool", "address": {"file": "mode.yaml", "setting": "CONSTANTS.toll"}},
         "name": {
@@ -262,7 +297,6 @@ def test_categories_and_yes_no(model):
     }
     p = scopes.plan(loaded(model, text))
     assert p[p.kind == "one"][["toll", "name"]].values.tolist() == [[False, "x"], [True, "y"], [True, "z"]]
-    assert p[p.kind == "together"].toll.value_counts().to_dict() == {True: 2, False: 2}
 
 
 # --- changing the inputs -------------------------------------------------------------------------
@@ -285,7 +319,7 @@ def test_each_kind_of_change(model, tmp_path, monkeypatch, links):
             "max": 2,
             "address": {"file": "mode.yaml", "setting": "CONSTANTS.cost", "change": "multiply"},
         },
-        "b": {"ptype": "lever", "min": 1, "max": 2, "address": {"file": "cars_coefficients.csv", "row": "b"}},
+        "b": {"ptype": "lever", "min": 0, "max": 2, "address": {"file": "cars_coefficients.csv", "row": "b"}},
         "jobs": {
             "ptype": "lever",
             "min": 1,
@@ -370,7 +404,7 @@ def test_outputs_from_tables(model, tmp_path):
         {"trips each": 0.5, "mode: w": 2 / 3, "mode: c": 1 / 3, "wait": 1 + 5, "wait then": 1 + 10}
     )
     for bad, says in (
-        ("trips.speed.mean()", "speed"),
+        ("trips.speed.mean()", "(?s)speed.*trips has: trip_id, origin"),
         ("cars.x", "the model's tables: persons, trips"),
         ("trips.", "invalid syntax"),
         ("trips", "not a number"),
@@ -449,14 +483,18 @@ def test_what_stands_out():
 
 def test_outputs_with_no_value_in_some_runs():
     i = scopes.Input("a", "lever", "float", [], min=1, max=3, default=1)
-    s = scopes.Scope("x", "", None, {}, {"one_at_a_time": 3, "together": 6}, 1, [i], {})
-    plan = scopes.plan(s)
+    s = scopes.Scope("x", "", None, {}, {"one_at_a_time": 3}, 1, [i], {})
+    plan = scopes.plan(s, pd.DataFrame({"a": np.linspace(1, 3, 6)}))
     a = plan.a.astype(float)
     results = pd.DataFrame(
         {"problem": "", "up": a, "some": a.where(a.index % 2 == 0), "not today": a.where(a.index > 0), "never": np.nan}
     )
     page = report.html(s, plan, results)
-    assert "nan" not in page and page.count('class="nowline"') == 2 and page.count("+1.00") == 3
+    assert (
+        "nan" not in page
+        and page.count('class="nowline"') == 2
+        and "at least 10 good runs with every input varied, and there are 6" in page
+    )
 
 
 # --- all of it, from the command line --------------------------------------------------------------
@@ -475,7 +513,7 @@ def test_run_and_run_again(model):
     assert failed.any() and not failed.all() and not failed[0]
     assert r.cars[~failed].to_numpy() == pytest.approx(cars[~failed].to_numpy())
     assert r.problem[failed].str.contains("too many cars").all() and (r.problem[~failed] == "").all()
-    assert r["kind: b"][~failed].tolist() == [
+    assert r["sort: b"][~failed].tolist() == [
         0.1 if c < 20 else 0 for c in cost[~failed]
     ]  # 10 households: the first settings.yaml
     page = (out / "report.html").read_text(encoding="utf-8")
@@ -487,19 +525,18 @@ def test_run_and_run_again(model):
     # again: only the failed runs. With more values, only the new ones: 15 and 25 for cost, 0.875 and 1.625 for jobs, 2 and 4 for seed
     assert what_if("run", path).stderr.count("done earlier") == (~failed).sum()
     more = what_if("run", save(model, scope_text(runs={"one_at_a_time": 5})))
-    assert more.stderr.count("done earlier") == 1 + 3 + 2 + 2 and more.stderr.count("\nrun ") == 14
+    assert more.stderr.count("done earlier") == 1 + 3 + 2 + 2 and more.stderr.count("\nrun ") == 14, more.stderr
 
 
 def test_same_run_twice_and_a_changed_file(model):
-    text = scope_text(runs={"one_at_a_time": 2, "together": 6, "at_once": 4})
-    text["inputs"] = {
-        "toll": {"ptype": "lever", "dtype": "bool", "address": {"file": "mode.yaml", "setting": "CONSTANTS.toll"}}
-    }
+    text = scope_text(runs={"one_at_a_time": 2, "at_once": 4})
+    toll = {"ptype": "lever", "dtype": "bool", "address": {"file": "mode.yaml", "setting": "CONSTANTS.toll"}}
+    text["inputs"] = {"toll": toll, "the same toll": toll}
     path = save(model, text)
     ran = what_if("run", path)
     r = pd.read_csv(model / "s_runs/results.csv")
-    assert ran.returncode == 0 and len(r) == 8 and r.folder.nunique() == 2  # today is True; the rest repeat
-    assert ran.stderr.count("done earlier") == 6 and r.cars.nunique() == 1
+    assert ran.returncode == 0 and len(r) == 3 and r.folder.nunique() == 2  # today is True, then False twice
+    assert ran.stderr.count("done earlier") == 1 and r.cars.nunique() == 1
     assert {p.name for p in (model / "s_runs/runs" / r.folder[1]).iterdir()} == {
         "inputs.json",
         "outputs.json",
@@ -508,8 +545,8 @@ def test_same_run_twice_and_a_changed_file(model):
     }
     mode = model / "configs/mode.yaml"
     mode.write_text(mode.read_text().replace("18.5", "28.5"))
-    assert what_if("run", path).stderr.count("done earlier") == 6
-    assert pd.read_csv(model / "s_runs/results.csv").cars.tolist() == pytest.approx([r.cars[0] - 1] * 8)
+    assert what_if("run", path).stderr.count("done earlier") == 1
+    assert pd.read_csv(model / "s_runs/results.csv").cars.tolist() == pytest.approx([r.cars[0] - 1] * 3)
 
 
 def test_new_outputs_from_kept_tables(model):
@@ -543,85 +580,371 @@ def test_model_that_does_not_run(model):
     assert "no-such-program: No such file" in what_if("run", save(model, text)).stderr
 
 
+# --- finding inputs, and writing the file ----------------------------------------------------------
+
+
+def found(model, words):
+    m = entries.Model(scopes.read(save(model, scope_text())).command)
+    return [(x.address, x.now, x.why) for x in m.find(words)]
+
+
 def test_find(model):
-    c = scopes.read(save(model, scope_text())).command
-    assert ask.find(c, "cost") == [({"file": "mode.yaml", "setting": "CONSTANTS.cost"}, "18.5")]
-    assert ask.find(c, "JOBS") == [
-        ({"file": "land_use.csv", "column": "jobs"}, "average 75, from 50 to 100")
-    ]  # not spare.csv's
-    assert ask.find(c, "wait") == [({"file": "skims.omx", "matrix": "WAIT__*"}, "2 matrices")]
-    kinds = [changes.kind_of(a, "") for a, _ in ask.find(c, "a")]  # data first
-    assert kinds == ["column"] + ["matrix"] * 2 + ["setting"] * (len(kinds) - 3) and len(kinds) > 3
-    assert ask.find(c, "note") == []  # a comment in the file
-    assert ({"file": "cars_coefficients.csv", "row": "b"}, "0.5") in ask.find(c, "b")
+    cost = {"file": "mode.yaml", "setting": "CONSTANTS.cost"}
+    jobs = {"file": "land_use.csv", "column": "jobs"}
+    wait = {"file": "skims.omx", "matrix": "WAIT__*"}
+    assert found(model, "cost") == [(cost, "18.5", "")]
+    assert found(model, "JOBS") == [(jobs, "average 75, from 50 to 100", "")]  # not spare.csv's
+    assert found(model, "wait") == [(wait, "2 matrices", "")]
+    assert found(model, "note") == []  # a comment in the file
+    assert ({"file": "cars_coefficients.csv", "row": "b"}, "0.5", "") in found(model, "b")
+    # by what a formula is for: its constants, columns and matrices, but not a zone's number
+    assert found(model, "fuel price") == [(cost, "18.5", "Fuel price"), (wait, "2 matrices", "Fuel price")]
+    assert found(model, "empty offices") == [(jobs, "average 75, from 50 to 100", "Empty offices")]
+
+
+def test_find_what_several_files_have(model):
+    (model / "configs/trip.yaml").write_text("CONSTANTS:\n  cost: 18.5\n")
+    write_omx(model / "data/skims.omx", more=["LONG_WAIT__AM"])
+    m = entries.Model(scopes.read(save(model, scope_text())).command)
+    assert [(x.address["file"], x.files) for x in m.find("cost")] == [("mode.yaml", "mode.yaml, trip.yaml")]
+    assert [x.name for x in m.find("wait")] == ["*WAIT*", "LONG_WAIT__*", "WAIT__*"]
 
 
 @pytest.mark.parametrize(
-    "said, gives", [("1 3", [1, 3]), ("2-4,1", [2, 3, 4, 1]), ("", []), ("0", []), ("3 3", [3]), ("cost1\n9\n2", [2])]
+    "said, gives",
+    [("1 3", [1, 3]), ("2-4,1", [2, 3, 4, 1]), ("", []), ("0", []), ("3 3", [3]), ("cost1", None), ("9", None)],
 )
-def test_picking_from_a_list(monkeypatch, said, gives):
-    answers = iter(said.split("\n"))
-    monkeypatch.setattr("builtins.input", lambda _: next(answers))
-    assert ask._picks("Which", 5) == gives
+def test_picking_from_a_list(said, gives):
+    assert entries.picks(said, 5) == gives
 
 
-def test_new_asks_and_writes_a_file_that_runs(model):
-    said = (
-        "\n".join(
-            [
-                "x run -c nowhere",
-                f"{sys.executable} model.py run -c over -c configs -d data",  # the first has no such folder
-                "nothing like it",
-                "cost",
-                "cost1",
-                "2",
-                "1",
-                "fuel price",
-                "10",
-                "5",
-                "30",
-                "n",
-                "jobs",
-                "1",
-                "",
-                "",
-                "",
-                "y",
-                "",
-                "0",
-                "cars",
-                "households.cars.mean()",
-                "",
-                "2",
-                "0",
-                "2",
-                "My test",
-            ]
-        )
-        + "\n"
-    )
-    made = what_if("new", model / "new.yaml", stdin=said)
-    assert made.returncode == 0, made.stderr + made.stdout
-    text = yaml.safe_load((model / "new.yaml").read_text())
+def test_init_add_check_run(model):
+    """All four commands, with answers typed, on a file with the person's own comments."""
+    line = [sys.executable, "model.py", "run", "-c", "over", "-c", "configs", "-d", "data"]
+    path = model / "new.yaml"
+    assert what_if("init", path, "x", "run", "-c", "nowhere").returncode == 2 and not path.exists()
+    env = {**os.environ, "PYTHONPATH": str(FOLDER / "src")}
+    assert subprocess.run([sys.executable, "-m", "what_if", "init", str(path), *line], env=env).returncode == 0
+    assert what_if("init", path, *line).returncode == 2  # never over an existing file
+    assert "what_if add" in what_if("check", path).stderr  # no inputs yet
+    path.write_text(path.read_text() + "# my own note\n")
+    (model / "configs/trip.yaml").write_text("CONSTANTS:\n  cost: 18.5\n")
+
+    added = what_if("add", path, "fuel", stdin="cost1\n9\n1\nx\n10\n5\n10\n30\nfuel price\n")
+    assert added.returncode == 2 and "below the highest" in added.stderr  # 10 to 5
+    added = what_if("add", path, "fuel", stdin="cost1\n9\n1\nx\n10\n30\nfuel price\n")
+    assert added.returncode == 0, added.stderr + added.stdout
+    assert what_if("add", path, "jobs", "--pick", "1", "--max", "2.5").returncode == 0
+    assert "already" in what_if("add", path, "jobs", "--pick", "1").stderr
+    assert "include today's, 18.5" in what_if("add", path, "fuel", "--pick", "1", "--min", "20").stderr
+    assert what_if("add", path, "toll", "--pick", "1").returncode == 0
+    assert what_if("add", path, "nothing like it").returncode == 1
+    assert "Added the input WAIT:" in what_if("add", path, "wait", "--pick", "1").stdout
+    assert what_if("add", path, "cars number", "--pick", "1").returncode == 0  # an output
+
+    text = yaml.safe_load(path.read_text())
     assert text["inputs"] == {
         "fuel price": {
-            "ptype": "uncertainty",
-            "dtype": "float",
+            "ptype": "lever",
             "min": 10,
             "max": 30,
-            "address": {"file": "mode.yaml", "setting": "CONSTANTS.cost"},
+            "address": [
+                {"file": "mode.yaml", "setting": "CONSTANTS.cost"},
+                {"file": "trip.yaml", "setting": "CONSTANTS.cost"},
+            ],
         },
-        "jobs": {
-            "ptype": "lever",
-            "dtype": "float",
-            "min": 0.5,
-            "max": 2,
-            "address": {"file": "land_use.csv", "column": "jobs"},
-        },
+        "jobs": {"ptype": "lever", "min": 0.5, "max": 2.5, "address": {"file": "land_use.csv", "column": "jobs"}},
+        "toll": {"ptype": "lever", "dtype": "bool", "address": {"file": "mode.yaml", "setting": "CONSTANTS.toll"}},
+        "WAIT": {"ptype": "lever", "min": 0.5, "max": 2, "address": {"file": "skims.omx", "matrix": "WAIT__*"}},
     }
-    assert text["outputs"] == {"cars": {"kind": "info", "address": "households.cars.mean()"}}
-    assert what_if("run", model / "new.yaml").stderr.count("\nrun ") == 4
-    assert what_if("new", model / "new.yaml").returncode == 2  # never over an existing file
+    del text["inputs"]["WAIT"]
+    assert list(text["outputs"]) == [*entries.START, "households by number of cars"]
+    assert "# my own note" in path.read_text() and "# something policy sets" in path.read_text().replace("#   ", "# ")
+
+    text["outputs"] = {"cars": {"address": "households.cars.mean()"}}
+    text["runs"] = {"one_at_a_time": 2, "together": 0, "at_once": 2}
+    path.write_text(yaml.safe_dump(text))
+    checked = what_if("check", path)
+    assert checked.returncode == 1 and "failed: jobs = 2.5: it stopped with an error: too many cars" in checked.stdout
+    text["inputs"]["jobs"]["max"] = 1.5
+    path.write_text(yaml.safe_dump(text))
+    checked = what_if("check", path)
+    assert checked.returncode == 0, checked.stderr
+    assert "6 runs: 1 as it is today, 5 with one input changed" in checked.stdout
+    assert "toll: its lowest and highest gave the same tours and trips as today" in checked.stdout
+    assert what_if("run", path).stderr.count("\nrun ") == 6
+
+
+def test_adding_never_harms_the_file(model):
+    path = model / "f.yaml"
+    path.write_text(
+        "inputs:\n  a:\n    min: 1   # one\n  # b: later\n\n# outputs come next\noutputs:\n  o: {address: x}"
+    )
+    entries.insert(path, "inputs", entries._entry("c: d", {"min": 2, "address": [{"file": "f"}, {"file": "g"}]}))
+    assert path.read_text() == (
+        "inputs:\n  a:\n    min: 1   # one\n  'c: d':\n    min: 2\n    address:\n      - {file: f}\n      - {file: g}\n"
+        "  # b: later\n\n# outputs come next\noutputs:\n  o: {address: x}\n"
+    )
+    path.write_text("inputs: {a: {min: 1}}\n")
+    with pytest.raises(scopes.ScopeError, match="no line 'inputs:'"):
+        entries.insert(path, "inputs", entries._entry("c", {"min": 2}))
+    assert path.read_text() == "inputs: {a: {min: 1}}\n"
+
+
+# --- mistakes that check looks for --------------------------------------------------------------------
+
+
+def test_check_warns(model, monkeypatch):
+    (model / "configs/trip.yaml").write_text("CONSTANTS:\n  cost: 20\n  spare: 1\n")
+    (model / "configs/settings_mp.yaml").write_text(
+        "include_settings: settings.yaml\nmultiprocess: True\nmultiprocess_steps: [{name: a, num_processes: 9}]\n"
+    )
+    monkeypatch.setattr(check.os, "cpu_count", lambda: 4)
+    text = scope_text()
+    text["model"]["command"] += " -s settings_mp.yaml"
+    text["inputs"]["spare"] = {
+        "ptype": "lever",
+        "min": 0,
+        "max": 2,
+        "address": {"file": "trip.yaml", "setting": "CONSTANTS.spare"},
+    }
+    text["inputs"]["jobs"]["max"] = 5000
+    said = check.warnings(loaded(model, text))
+    assert len(said) == 4 and [w.split(":")[0] for w in said[:3]] == ["cost", "jobs", "spare"]
+    assert "CONSTANTS.cost is in trip.yaml too (today 20)" in said[0] and "5000 times today's value" in said[1]
+    assert "no formula in the model's files uses CONSTANTS.spare" in said[2]
+    assert "2 runs at once with 9 processes each is 18, and this machine has 4 cores" in said[3]
+    text["runs"]["at_once"] = 1
+    text["inputs"] = {"jobs": {**text["inputs"]["jobs"], "max": 2}}
+    assert check.warnings(loaded(model, text)) == []
+
+
+def test_an_input_that_is_0_everywhere(model):
+    land = model / "data/land_use.csv"
+    land.write_text("TAZ,jobs,code,fee\n10,100,007,0\n20,50,008,0\n30,,009,\n")
+    text = scope_text()
+    text["inputs"] = {
+        "fee": {"ptype": "lever", "min": 0, "max": 2, "address": {"file": "land_use.csv", "column": "fee"}}
+    }
+    assert "is 0 everywhere today, so multiplying it does nothing" in check.warnings(loaded(model, text))[0]
+    path = save(model, {**text, "inputs": None})
+    assert what_if("add", path, "fee", "--pick", "1", "--max", "5").returncode == 0
+    made = yaml.safe_load(path.read_text())["inputs"]["fee"]
+    assert made["address"]["change"] == "add" and (made["min"], made["max"]) == (0, 5)
+    s = scopes.read(path)
+    changes.set_defaults(s)
+    assert s.inputs[0].default == 0 and not any("0 everywhere" in w for w in check.warnings(s))
+
+
+def test_a_constant_that_coefficients_replace(model):
+    """A coefficient with a value for each purpose is used in place of the constant with its name."""
+    mode, trip = model / "configs/mode.yaml", model / "configs/trip.yaml"
+    trip.write_text(mode.read_text())
+    mode.write_text(mode.read_text() + "COEFFICIENTS: mode_coeffs.csv\nCOEFFICIENT_TEMPLATE: mode_template.csv\n")
+    (model / "configs/mode_coeffs.csv").write_text("coefficient_name,value\ncost_work,18.5\ncost_play,18.5\n")
+    (model / "configs/mode_template.csv").write_text(
+        "coefficient_name,work,play,eat\ncost,cost_work,cost_play,cost_play\n"
+    )
+    path = save(model, scope_text())
+    said = check.warnings(loaded(model, scope_text()))
+    assert len(said) == 2 and "don't use CONSTANTS.cost of mode.yaml" in said[0] and "cost_work, cost_play." in said[0]
+    assert "CONSTANTS.cost is in trip.yaml too" in said[1]
+    path = save(model, {**scope_text(), "inputs": {}})
+    assert what_if("add", path, "fuel", "--pick", "1", "--name", "cost").returncode == 0
+    text = yaml.safe_load(path.read_text())
+    places = [{"file": "mode_coeffs.csv", "row": "cost_work"}, {"file": "mode_coeffs.csv", "row": "cost_play"}]
+    assert text["inputs"]["cost"]["address"] == [*places, {"file": "trip.yaml", "setting": "CONSTANTS.cost"}]
+    assert check.warnings(loaded(model, text)) == []
+    text["inputs"]["cost"]["address"] = places[:1]
+    assert (
+        "cost_play" in (said := " ".join(check.warnings(loaded(model, text))))
+        and "CONSTANTS.cost is in trip.yaml" in said
+    )
+
+
+def test_trial_says_what_an_input_moves(model):
+    text = scope_text()
+    text["model"]["command"] += " --households_sample_size 9"
+    text["model"]["settings"] = {}
+    text["outputs"] = {"homes": {"address": "len(households)"}}
+    script = (model / "model.py").read_text()
+    (model / "model.py").write_text(
+        script.replace('p.add_argument("-o")', 'p.add_argument("-o"); p.add_argument("--households_sample_size")')
+    )
+    failed, said = check.trial(loaded(model, text), model / "trial", 7)
+    assert [f.split(":")[0] for f in failed] == ["jobs = 2.0"]
+    assert [w.split(":")[0] for w in said] == ["cost", "jobs", "seed"]
+    assert "none of your outputs" in said[0] and "may not use it" in said[2]
+    kept = next((model / "trial/runs").glob("*/outputs.json")).read_text()
+    assert json.loads(kept)["values"] == {"homes": 7}  # the trial's sample, not the command's
+
+
+def test_travel_times_kept_for_the_next_run(model, tmp_path):
+    """A run with other travel times never sees the shared folder that a model keeps them in."""
+    (model / "configs/network_los.yaml").write_text("read_skim_cache: True\nnetwork_cache_dir: shared\n")
+    (model / "over/settings.yaml").write_text("inherit_settings: True\nhouseholds_sample_size: 10\ncache_dir: shared\n")
+    text = scope_text()
+    text["inputs"] = {
+        "wait": {"ptype": "lever", "min": 1, "max": 2, "address": {"file": "skims.omx", "matrix": "WAIT__*"}}
+    }
+    s = loaded(model, text)
+    before = digests(model)
+    files = changes.RunFiles(s.command, tmp_path / "run")
+    files.apply(s.inputs[0], 2)
+    over, configs = files.configs
+    assert yaml.safe_load((configs / "network_los.yaml").read_text()) == {"read_skim_cache": True}
+    assert yaml.safe_load((over / "settings.yaml").read_text()) == {
+        "inherit_settings": True,
+        "households_sample_size": 10,
+    }
+    assert digests(model) == before
+
+
+# --- TMIP-EMAT ---------------------------------------------------------------------------------------
+
+
+def test_without_emat(model, monkeypatch):
+    monkeypatch.setattr(explore, "installed", lambda: False)
+    s = scopes.read(save(model, scope_text(runs={"together": None})))
+    assert explore.runs_together(s) == 0  # not asked for
+    s = scopes.read(save(model, scope_text(runs={"together": 6})))
+    with pytest.raises(scopes.ScopeError, match="To install it: uv pip install"):
+        explore.runs_together(s)
+
+
+def some_inputs(**links):
+    def one(name, **more):
+        return scopes.Input(name, "lever", "float", [], min=0, max=2, default=1, **more)
+
+    return [
+        one("a"),
+        one("b", corr=links),
+        one("c", dist={"name": "pert", "peak": 0.2}),
+        scopes.Input("n", "lever", "int", [], min=1, max=5, default=1),
+        scopes.Input("toll", "lever", "bool", [], values=[False, True], default=True),
+        scopes.Input("type", "uncertainty", "cat", [], values=["x", 2, "z"], default="x"),
+    ]
+
+
+def scope_of(inputs, *questions, together=30, one=3):
+    outputs = {o: {"address": o} for o in ("up", "far", "flat")}
+    asked = [scopes._question(q, outputs) for q in questions]
+    return scopes.Scope("x", "", None, {}, {"one_at_a_time": one, "together": together}, 1, inputs, outputs, asked)
+
+
+@needs_emat
+def test_draw(capsys):
+    s = scope_of(some_inputs(a=0.7))
+    d = explore.draw(s, 30)
+    assert list(d) == list("abcn") + ["toll", "type"] and d.equals(explore.draw(s, 30))
+    # a Latin hypercube: one run in each thirtieth of a range, though its ends are whole numbers
+    assert sorted((d.a / 2 * 30).astype(int)) == list(range(30))
+    assert set(d.n) == {1, 2, 3, 4, 5} and set(d.toll) == {True, False} and set(d.type) == {"x", 2, "z"}
+    assert d.c.median() < 0.75 < 1 < d.c.max()  # most near 0.2
+    links = explore._numbers(s, d).corr("spearman").to_numpy() - np.eye(6)
+    assert 0.5 < links[0, 1] < 0.9
+    links[0, 1] = links[1, 0] = 0
+    assert abs(links).max() < 0.25 and capsys.readouterr().err == ""
+    explore.draw(s, 4)
+    assert "more runs together would fix it" in capsys.readouterr().err
+    clash = some_inputs(a=0.9)
+    clash[2] = dataclasses.replace(clash[2], dist=None, corr={"a": 0.9, "b": -0.9})
+    with pytest.raises(scopes.ScopeError, match="can't all hold at once"):
+        explore.draw(scope_of(clash), 10)
+    odd = [dataclasses.replace(some_inputs()[0], dist="odd"), some_inputs()[1]]
+    with pytest.raises(scopes.ScopeError, match="TMIP-EMAT"):
+        explore.draw(scope_of(odd), 10)
+
+
+def made_up(plan):
+    """What a model would give: up rises with a, and more when type is 2; c, n and toll do nothing."""
+    x = plan.a.astype(float)
+    up = x + (plan.type == 2) * 0.5
+    results = pd.DataFrame({"folder": "", "problem": "", "up": up, "far": x**2 + plan.b.astype(float) / 5, "flat": 3.0})
+    return results.rename_axis("run")
+
+
+@needs_emat
+def test_findings():
+    s = scope_of(some_inputs(), "up > 1.8", "up > 9", "flat > 1", "far < 100", together=40)
+    plan = scopes.plan(s, explore.draw(s, 40))
+    results = made_up(plan)
+    results.loc[plan.index[-1], ["problem", "up", "far", "flat"]] = ["it broke", np.nan, np.nan, np.nan]
+    meta_model = explore.MetaModel(s, plan, results)
+    assert meta_model.usable and meta_model.outputs == ["up", "far"] and len(meta_model.runs) == 39
+    assert meta_model.estimate(a=2, type=2).up[0] == pytest.approx(2.5, abs=0.05)
+    checks = meta_model.checks(8)
+    assert len(checks) == 8 == len(checks.drop_duplicates()) and checks.equals(meta_model.checks(8))
+    assert (made_up(checks).up > 1.8).sum() == 4  # half where it says yes
+
+    found = explore.findings(meta_model, plan, results)
+    assert (
+        found.scores.loc["up"].nlargest(2).index.tolist() == ["a", "type"] and found.scores.loc["far"].idxmax() == "a"
+    )
+    assert not found.accuracy.weak.any() and found.accuracy.typical.max() < 0.05
+    up, never, same, always = found.answers
+    lows = {len(c.limits): c.limits[0] for c in up.causes}  # a alone, or less of it when type is 2
+    assert lows == {1: ("a", pytest.approx(1.8, abs=0.05), None), 2: ("a", pytest.approx(1.3, abs=0.05), None)}
+    assert "type is 2" in " ".join(map(str, up.causes))
+    assert (
+        up.covers > 0.95
+        and all(c.sure >= 0.9 for c in up.causes)
+        and {up.grid.index.name, up.grid.columns.name} == {"a", "type"}
+    )
+    assert all(ok == n for ok, n in up.right.values())
+    assert "never happens" in never.note and "nothing to explain" in same.note and "always happens" in always.note
+    page = report.html(s, plan, results, found)
+    assert "from the 39 runs with all inputs varied" in page and page.count("the model against the meta-model") == 2
+    assert "up above 1.8" in page and "and type is 2" in page and "nan" not in page
+
+
+@needs_emat
+def test_a_weak_meta_model_says_so():
+    """An output that jumps about has no pattern for 12 runs to show."""
+    s = scope_of(some_inputs()[:3], "up > 0.5", together=12, one=5)
+    plan = scopes.plan(s, explore.draw(s, 12))
+    results = made_up(plan.assign(type="x"))
+    results["up"] = np.random.default_rng(1).random(len(plan))
+    meta_model = explore.MetaModel(s, plan, results)
+    found = explore.findings(meta_model, plan, results)
+    assert found.accuracy.weak["up"] and not found.accuracy.weak["far"] and found.answers[0].weak
+    page = report.html(s, plan, results, found)
+    assert page.count("(weak)") == 1 and "take what follows as a hint only" in page
+    assert "It is weak for 1 of 2 outputs" in page and "tried on 13 real runs" in page
+    few = plan[plan.kind != "together"]
+    assert not explore.MetaModel(s, few, results.loc[few.index]).usable
+
+
+@needs_emat
+def test_an_input_that_stops_the_model(model):
+    """The runs with every input varied wait until the model runs at every input's lowest and highest."""
+    path = save(model, scope_text(runs={"one_at_a_time": 2, "together": 12, "at_once": 4}))
+    ran = what_if("run", path)
+    assert ran.returncode == 1 and "stopped before the 12 runs" in ran.stderr
+    assert "run 4 of 17: jobs = 2.0: it stopped" in ran.stderr and "doesn't run with jobs = 2.0. Give" in ran.stderr
+    assert len(pd.read_csv(model / "s_runs/results.csv")) == 6
+    assert "1 of 6 runs failed" in (model / "s_runs/report.html").read_text(encoding="utf-8")
+
+
+@needs_emat
+def test_run_with_emat(model, monkeypatch):
+    text = scope_text(runs={"one_at_a_time": 3, "together": 12, "checks": 4, "at_once": 4}, what_leads_to=["cars > 11"])
+    text["inputs"]["jobs"]["max"] = 1.2
+    path = save(model, text)
+    ran = what_if("run", path)
+    assert ran.returncode == 0, ran.stderr
+    out = model / "s_runs"
+    r = pd.read_csv(out / "results.csv", index_col="run")
+    assert r.kind.value_counts().to_dict() == {"together": 12, "one": 8, "check": 4, "today": 1}
+    assert (r.cars[r.kind == "check"] > 11).sum() == 2
+    page = (out / "report.html").read_text(encoding="utf-8")
+    assert "cars above 11" in page and "jobs is above" in page and "4 to check what those say" in page
+    assert what_if("run", path).stderr.count("done earlier") == len(r)  # the same draw and the same checks
+    cells = json.loads((out / "explore.ipynb").read_text())["cells"]
+    lines = "\n".join(c["source"] for c in cells if c["cell_type"] == "code" and "Visualizer(" not in c["source"])
+    monkeypatch.chdir(out)
+    exec(lines, there := {})
+    assert len(there["runs"]) == 12 and len(there["meta_model"].estimates) == explore.SPREAD
 
 
 def test_the_examples_fit_the_model_and_emat(tmp_path):
