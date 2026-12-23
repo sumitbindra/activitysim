@@ -17,7 +17,12 @@ IDs if it has them (``_original_zone_id``), else its zone IDs.
 Two-zone models (1.x: "maz trips written to taz matrices"): the matrices are
 by TAZ, the TAZs in the order they first appear in the land use (by MAZ);
 a table's trips are taken from their MAZs to their TAZs unless all of its
-zones already are TAZ IDs (1.x's test, kept as it is).
+zones already are TAZ IDs (1.x's test, kept as it is). Where the settings
+renumber zones from 0, the TAZs are land_use_taz's, in its order, and the
+files' zone mapping gives their original numbers; 1.x looks the renumbered
+TAZs up among the original numbers there, which leaves the matrices out or
+puts trips in other TAZs' cells. There, a trip's origin and destination are
+always MAZs: renumbered MAZs can all be among the TAZs' numbers too.
 
 With parking location choice in the model list, auto trips that parked
 elsewhere count from and to where the car is parked (1.x: the trip's
@@ -50,6 +55,7 @@ import numpy as np
 import pandas as pd
 
 from ..component import Component, MissingInputError, StepContext
+from ..inputs.reader import input_tables_from_settings
 from ..omx import OmxWriter, write_omx
 from ..spec.legacy import load_global_constants, load_top_settings, read_settings
 from ..spec.translate import INDEX, Translated, build_assignment_function, compile_function
@@ -85,6 +91,10 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
     if zone_system not in (1, 2):
         raise NotImplementedError(f"{settings_file}: not supported yet: three-zone systems")
     two_zone = zone_system == 2
+    # the land use's TAZ column renumbered from 0 too (1.x: land_use_taz has the original numbers)
+    renumbered = two_zone and bool(top.get("recode_pipeline_columns")) and any(
+        spec.tablename == "land_use" and "TAZ" in (spec.recode_columns or {})
+        for spec in input_tables_from_settings(configs_dirs))
     save_trips = bool(settings.get("SAVE_TRIPS_TABLE"))
     parking = None  # (the trips' parking zone column, the auto modes)
     if "parking_location" in (top.get("models") or []):
@@ -149,8 +159,10 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
             if "TAZ" not in available["land_use"]:
                 raise MissingInputError("land_use lacks TAZ (two-zone: each MAZ's TAZ)")
             needs["land_use"].add("TAZ")
-            if "_original_TAZ" in available.get("land_use_taz", set()):
-                raise NotImplementedError(f"{STEP}: land_use_taz's _original_TAZ is not supported yet")
+            if renumbered:
+                if "_original_TAZ" not in available.get("land_use_taz", set()):
+                    raise MissingInputError("land_use_taz lacks _original_TAZ (recode_columns: TAZ: zero-based)")
+                needs["land_use_taz"] = {"_original_TAZ"}
         missing = []
         for _, tables in matrices:
             for name, field, o, d in tables:
@@ -329,7 +341,13 @@ def write_trip_matrices(configs_dirs: Sequence[str | Path],
         maz_taz = None
         if two_zone:  # 1.x: TAZ matrices, the TAZs in the order the MAZs (by ID) give them
             maz_taz = pd.Series(np.asarray(plain(ctx.column("land_use", "TAZ"))), index=zones)
-            labels = pd.Index(pd.unique(maz_taz.sort_index().to_numpy()), name="TAZ")
+            if renumbered:
+                labels = pd.Series(np.asarray(plain(ctx.column("land_use_taz", "_original_TAZ"))),
+                                   index=ctx.ids("land_use_taz"), name="TAZ")
+                for c in {"origin", "destination"} & set(trips.columns):
+                    trips.set(c, trips.get(c).map(maz_taz))
+            else:
+                labels = pd.Index(pd.unique(maz_taz.sort_index().to_numpy()), name="TAZ")
         elif original in ctx.declared("land_use"):
             labels = pd.Series(np.asarray(plain(ctx.column("land_use", original))), index=zones, name=original)
         else:
