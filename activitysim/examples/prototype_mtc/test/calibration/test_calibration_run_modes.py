@@ -132,8 +132,11 @@ def _assert_equivalent(left_output: Path, right_output: Path):
     )
 
 
-def _run_reference(root: Path, name: str, multiprocess: bool) -> Path:
+def _run_reference(
+    root: Path, name: str, multiprocess: bool, global_iterations: int = 1
+) -> Path:
     configs, output = _prepare_run(root, name, multiprocess, failing=False)
+    _set_global_iterations(configs, global_iterations)
     _assert_success(_run(configs, output, multiprocess))
     return output
 
@@ -283,6 +286,20 @@ def multiprocess_increased_iterations_output(
 
 
 @pytest.fixture(scope="module")
+def single_two_iterations_output(run_root: Path) -> Path:
+    return _run_reference(
+        run_root, "single_two_iterations", multiprocess=False, global_iterations=2
+    )
+
+
+@pytest.fixture(scope="module")
+def multiprocess_two_iterations_output(run_root: Path) -> Path:
+    return _run_reference(
+        run_root, "multiprocess_two_iterations", multiprocess=True, global_iterations=2
+    )
+
+
+@pytest.fixture(scope="module")
 def single_rewound_output(run_root: Path) -> Path:
     return _run_rewound_attempt(run_root, "single_rewound", multiprocess=False)
 
@@ -328,6 +345,15 @@ def test_increased_global_iterations_continue_completed_run_in_all_modes(
         single_increased_iterations_output,
         multiprocess_increased_iterations_output,
     )
+
+
+def test_uninterrupted_global_iterations_are_equivalent(
+    single_two_iterations_output: Path,
+    multiprocess_two_iterations_output: Path,
+):
+    # In a single process, nothing kept in memory from the first global iteration
+    # (such as people's schedules) may affect the second.
+    _assert_equivalent(single_two_iterations_output, multiprocess_two_iterations_output)
 
 
 def test_rewinding_completed_calibrated_model_appends_attempt_in_all_modes(

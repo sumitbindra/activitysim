@@ -7,7 +7,14 @@ import pandas as pd
 import pytest
 
 from activitysim.core import mp_tasks
-from activitysim.core.calibration import component, multiprocess, orchestrator
+from activitysim.core import timetable as tt
+from activitysim.core import workflow
+from activitysim.core.calibration import (
+    component,
+    execution,
+    multiprocess,
+    orchestrator,
+)
 from activitysim.core.calibration.settings import (
     CalibrationComponentSettings,
     CalibrationConfig,
@@ -394,3 +401,34 @@ def test_csv_hold_flags_preserve_held_coefficients(tmp_path, flags):
     )
     for held, value in zip(expected, updated.value, strict=True):
         assert (value == 1.0) == held
+
+
+def test_restore_drops_the_cached_timetable(tmp_path):
+    """After a rewind, tours scheduled before it must not still fill the day."""
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "data").mkdir()
+    state = workflow.State.make_default(tmp_path)
+    persons = pd.DataFrame(index=pd.Index([1, 2], name="person_id"))
+    tdd_alts = pd.DataFrame({"start": [5, 8], "end": [7, 10]})
+    tdd_alts["duration"] = tdd_alts.end - tdd_alts.start
+    person_ids = pd.Series([1, 2])
+    tour_tdds = pd.Series([0, 1])
+
+    def timetable():
+        return tt.TimeTable(
+            state.get_dataframe("person_windows"), tdd_alts, "person_windows"
+        )
+
+    state.add_table("person_windows", tt.create_timetable_windows(persons, tdd_alts))
+    state.checkpoint.add("before_scheduling")
+    scheduled = timetable()
+    state.add_injectable("timetable", scheduled)
+    scheduled.assign(person_ids, tour_tdds)
+    scheduled.replace_table(state)
+    state.checkpoint.add("scheduling")
+    assert not scheduled.tour_available(person_ids, tour_tdds).any()
+
+    execution._restore_parent_state_from_pipeline(state, "before_scheduling")
+
+    assert "timetable" not in state
+    assert timetable().tour_available(person_ids, tour_tdds).all()
