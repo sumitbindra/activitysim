@@ -179,9 +179,9 @@ with sharrow on, results are close but not identical: sharrow computes in
 
 One output is meant to differ. In a two-zone model whose settings renumber
 the zones (`recode_pipeline_columns: True`), 1.x looks trips up by the wrong
-zone numbers when it writes the trip matrices, so trips are left out, or land
-in other zones' cells. asim_core writes them by the right zones: the same
-matrices as with the original numbers.
+zone numbers when it writes the trip matrices, so trips are left out, often
+all of them (38 in the [1.x findings](../asim1_findings/README.md)). asim_core
+writes the same matrices as with the original numbers.
 
 ## 5. Not supported yet
 
