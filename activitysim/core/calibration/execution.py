@@ -259,6 +259,12 @@ def _restore_parent_state_from_pipeline(
         state.checkpoint.close_store()
     state.checkpoint.restore(resume_after=checkpoint_name)
 
+    # The scheduling models read and update person_windows through this cached
+    # object, not the restored table. Without this it would still hold every tour
+    # scheduled before the rewind; it is rebuilt from the table when next used.
+    if "timetable" in state:
+        state.drop("timetable")
+
     _reregister_rng_channels(state, prior_rng_channels, prior_index_to_channel)
 
     # After restore, all tables are clean (status=False). Mark them dirty so

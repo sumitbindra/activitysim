@@ -41,6 +41,17 @@ A known limitation remains: because `skip_failed_choices` turns off overflow
 protection, valid but very low utilities can still underflow to zero
 probability with `float32` utilities, and the household is then skipped.
 
+### Single-Process Calibration Restores People's Schedules
+
+When calibration goes back to an earlier checkpoint, it now also drops the
+`timetable` object, which holds each person's scheduled hours. Previously a
+single-process calibration run kept the tours scheduled before the rewind, so
+a calibrated scheduling model, and every scheduling model from the second
+global iteration on, found less free time than there was. Multiprocess
+calibration runs were not affected, and the two now give the same coefficients
+and tours. Single-process calibrations that repeat a scheduling model should
+be run again.
+
 ### Python 3.11 or Newer Required
 
 ActivitySim now requires Python 3.11, 3.12 or 3.13. Python 3.10 is no longer
