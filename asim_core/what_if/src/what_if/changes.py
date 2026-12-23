@@ -249,6 +249,11 @@ def set_defaults(scope: Scope) -> None:
     files = Files(scope.command.configs, scope.command.data)
     if SAMPLE in scope.settings and any(w.split("=")[0] == f"--{SAMPLE}" for w in scope.command.start):
         raise ScopeError(f"model: {SAMPLE} is in the command and under settings: give it once")
+    if files.settings_of("calibration.yaml").get("enable"):
+        raise ScopeError(
+            "model: calibration.yaml is switched on (enable: True), so every run would calibrate the model again and "
+            "change its files: leave its folder out of the command, or set enable: False"
+        )
     for i in scope.inputs:
         where, defaults = f"inputs: {i.name}", []
         for a in i.address:

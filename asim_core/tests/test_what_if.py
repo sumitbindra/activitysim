@@ -850,6 +850,15 @@ def test_travel_times_kept_for_the_next_run(model, tmp_path):
     assert digests(model) == before
 
 
+def test_a_model_being_calibrated_is_refused(model):
+    """Every run would calibrate it again, and change its coefficients under the other runs."""
+    (model / "over/calibration.yaml").write_text("enable: False\nrun: {calibrate_models: [cars]}\n")
+    loaded(model, scope_text())
+    (model / "over/calibration.yaml").write_text("enable: True\nrun: {calibrate_models: [cars]}\n")
+    with pytest.raises(scopes.ScopeError, match="calibration.yaml is switched on"):
+        loaded(model, scope_text())
+
+
 def test_settings_files_that_name_another(model, tmp_path):
     """settings_mp.yaml, as regions run: it holds a few settings, and takes the rest from settings.yaml by name."""
     (model / "configs/settings_mp.yaml").write_text(

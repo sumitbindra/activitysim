@@ -175,8 +175,44 @@ model and ignores `model`, `runs` and `what_leads_to`, so EMAT can read the same
 differ: without `dtype`, an input is a `float` here, and in EMAT a whole number if `min` and `max` are;
 and EMAT wants a `default` for each input.
 
+## When a result looks wrong
+
+The report shows how strongly each output responds. If that isn't believable, the number behind it is
+in the model's files, and ActivitySim's own calibration brings today's level back afterwards. The
+model's own folders stay as they are:
+
+**1. Find the number.** `what_if add my_test.yaml density` lists the settings and coefficients whose
+names or formulas mention a word, with the file each is in and its value today.
+
+**2. Change it in a folder of its own.** Copy that one file to a new folder, `my_fix`, and change the
+number there.
+
+**3. Calibrate.** Changing a response also moves today's level. In another folder, `calibrate`, put a
+`calibration.yaml` and a file of targets (today's shares), and put a copy of the coefficients file it
+may change in `my_fix`. Then run the model once:
+
+```bash
+activitysim run -c my_fix -c calibrate -c configs -d data -o output
+```
+
+`asim_core run` takes the same line and gives the same coefficients. ActivitySim's calibration guide
+(`docs/users-guide/calibration.rst`; a version after 1.6) describes both files.
+
+**4. Test again**, with `-c my_fix` first in the scope file's command and without `-c calibrate`.
+Compare the two reports: today's level should be the same, and only the response different.
+
+- For today's shares as targets, run step 3 once with the model as it is and `hold_fast` True in every
+  row: nothing moves, and `output/calibration/calibration_iteration_records.csv` has them as
+  `model_value`.
+- Where the choices are in nests, as modes usually are, start with a `damping` of about 0.3. With 1,
+  each correction can overshoot, and the shares swing further from the targets with every run.
+- Calibration matches the targets it is given and nothing else. With shares by distance as targets, for
+  example, the average distance can still end up a little different.
+
 ## Limits
 
+- A model that has calibration switched on (`calibration.yaml` with `enable: True`) can't be tested, as
+  every run would calibrate it again. Leave that folder out of the command.
 - Zones, households and networks stay as they are: only numbers change. New travel times need
   new skims; here they can only be scaled.
 - A run that changes skims makes its own copy of the .omx file, and removes it when it ends.
