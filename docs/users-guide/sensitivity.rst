@@ -242,6 +242,19 @@ Reading the Report
 - **One input at a time** has a small chart for each input and output.
 - **All inputs varied at once** has the lowest and highest value of every output.
 
+These are parts of the report of the MWCOG example, which is explained under
+`Two Examples`_. The two tables have six of its eleven outputs.
+
+.. image:: ../images/sensitivity-report-top.png
+   :width: 600
+   :alt: The start of the report, with what stands out and what leads to more than one car per household
+
+.. image:: ../images/sensitivity-report-meta-model.png
+   :alt: How much each input matters for each output, and how close the meta-model is to the model
+
+.. image:: ../images/sensitivity-report-one-input.png
+   :alt: A small chart for each input and output. Cars per household go up as people and households do
+
 Everything is in ``output/sensitivity``:
 
 .. list-table::
