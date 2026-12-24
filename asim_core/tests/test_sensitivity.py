@@ -20,7 +20,7 @@ pytest.importorskip("tables", reason="needs the omx extra")
 
 from asim_core import cli
 from asim_core.omx import read_omx, write_omx
-from asim_core.sensitivity import design, execution, inputs, orchestrator, outputs, report
+from asim_core.sensitivity import design, execution, expect, formulas, inputs, orchestrator, outputs, report
 from asim_core.sensitivity.meta_model import MetaModel, findings, number
 from asim_core.sensitivity.settings import SensitivityConfig, read_sensitivity_settings
 
@@ -122,6 +122,15 @@ def model(tmp_path) -> inputs.Model:
         ({"what_leads_to": ["cars"]}, "expected an output"),
         ({"outputs": {"cost": {"address": "1"}}}, "an input and an output"),
         ({"outputs": {"kind": {"address": "1"}}}, "already"),
+        ({"expect": [{"when": "speed", "then": "cars", "goes": "up"}]}, "no input speed"),
+        ({"expect": [{"when": "cost", "then": "speed", "goes": "up"}]}, "no output speed"),
+        ({"expect": [{"when": "cost", "then": "cars", "goes": "sideways"}]}, "goes"),
+        ({"expect": [{"when": "cost", "then": "cars", "goes": "up", "elasticity": [2, 1]}]}, "lower one first"),
+        ({"expect": [{"when": "cost", "then": "cars", "goes": "down", "elasticity": [0.1, 1]}]}, "doesn't fit"),
+        (
+            {"expect": [{"when": "cost", "then": "cars", "goes": "up"}], "runs": {"one_at_a_time": 0}},
+            "one_at_a_time is 0",
+        ),
     ],
 )
 def test_mistakes_in_settings(changes, message):
@@ -660,6 +669,115 @@ def test_movement(values, what):
     assert report.movement(np.array(values, float)) == what
 
 
+# --- what should happen -----------------------------------------------------------
+
+
+def _expect(rows: list[dict], y) -> list[expect.Verdict]:
+    """The rules' results for an input from 10 to 40, 20 today, with ``y`` as the output."""
+    config = _config(
+        inputs={"cost": INPUTS["cost"]},
+        outputs={"y": {"address": "1"}},
+        runs={"one_at_a_time": 4, "together": 0},
+        expect=[{"when": "cost", "then": "y", **r} for r in rows],
+    )
+    config.inputs["cost"].default = 20.0
+    plan = design.one_at_a_time(config)
+    results = pd.DataFrame({"folder": "", "problem": "", "y": [float(y(c)) for c in plan.cost]}, index=plan.index)
+    return expect.judge(config, plan, results)
+
+
+@pytest.mark.parametrize(
+    ("y", "up", "down", "not_up"),
+    [
+        (lambda c: c, "as expected", "wrong way", "wrong way"),
+        (lambda c: -c, "wrong way", "as expected", "as expected"),
+        (lambda c: 100, "no response", "no response", "as expected"),
+        (lambda c: 100 + c / 100, "no response", "no response", "as expected"),  # 0.3% over the whole range
+        (lambda c: abs(c - 20), "both ways", "both ways", "both ways"),
+        (lambda c: np.nan, "not known", "not known", "not known"),
+    ],
+)
+def test_the_way_it_should_go(y, up, down, not_up):
+    found = _expect([{"goes": "up"}, {"goes": "down"}, {"goes": "not up"}], y)
+    assert [v.result for v in found] == [up, down, not_up]
+
+
+def test_the_size_is_measured_close_to_today():
+    # further away it is larger, as in real models
+    rule = {"goes": "down", "elasticity": [-0.35, -0.15]}
+    (fits,) = _expect([rule], lambda c: np.exp(-c / 100))
+    assert fits.holds and fits.size == pytest.approx(-0.02 / np.log(1.1)) and fits.size_fits
+    (weak,) = _expect([rule], lambda c: np.exp(-c / 1000))
+    assert weak.holds and weak.size_fits is False and "outside -0.35 to -0.15" in str(weak)
+    assert expect.table([fits, weak]).elasticity_from.tolist() == [-0.35, -0.35]
+
+
+def test_a_size_needs_a_run_close_to_today(model):
+    rule = {"then": "cars", "goes": "down", "elasticity": [-1, -0.1]}
+    config = _config(runs={"one_at_a_time": 2}, expect=[{"when": "cost", **rule}])
+    inputs.set_defaults(model, config)
+    plan = design.one_at_a_time(config)
+    assert plan[plan.input == "cost"].cost.tolist() == [10, 20.35, 40]
+    assert (plan.input == "density").sum() == 2  # the others have no more runs than before
+    some = {"cost": {**INPUTS["cost"], "min": 18, "max": 19}}
+    config = _config(inputs=some, expect=[{"when": "cost", **rule}])
+    with pytest.raises(RuntimeError, match="neither is in its range"):
+        inputs.set_defaults(model, config)
+
+
+def test_where_to_look(tmp_path):
+    """From a land use column, through what is worked out from it, to the coefficients of the step."""
+    configs, data = tmp_path / "configs", tmp_path / "data"
+    configs.mkdir()
+    data.mkdir()
+    tables = [{"tablename": "land_use", "filename": "zones.csv", "rename_columns": {"HH": "homes"}}]
+    settings = {
+        "settings.yaml": {"input_table_list": tables},
+        "auto_ownership.yaml": {"SPEC": "cars.csv", "COEFFICIENTS": "coeffs.csv", "LOGIT_TYPE": "MNL"},
+    }
+    for name, content in settings.items():
+        (configs / name).write_text(yaml.safe_dump(content))
+    (configs / "annotate.csv").write_text(
+        "Description,Target,Expression\n,density,homes / acres\n,crowded,density > 9\n"
+    )
+    (configs / "cars.csv").write_text(
+        "Label,Description,Expression,cars0,cars1\n"
+        "a,Crowded,crowded * workers,,coef_crowded\n"
+        "b,Very crowded,crowded * 2,,coef_crowded\n"
+        "c,Income,income,,coef_income\n"
+    )
+    (configs / "coeffs.csv").write_text("coefficient_name,value,constrain\ncoef_crowded,0.2,F\ncoef_income,0.5,F\n")
+    model = inputs.Model([configs], [data])
+    provides = [
+        ("initialize_households", {"households": {"income"}}),
+        ("auto_ownership_simulate", {"households": {"auto_ownership"}}),
+    ]
+
+    def look(column):
+        address = {"file": "zones.csv", "column": column}
+        i = _config(inputs={"a": {"ptype": "lever", "min": 1, "max": 3, "address": address}}).inputs["a"]
+        return formulas.look_at(model, "households.auto_ownership.mean()", i, provides)
+
+    (found,) = look("HH")
+    assert (found.step, found.file) == ("auto_ownership_simulate", "cars.csv")
+    assert found.coefficients == {"coef_crowded": (0.2, ["Crowded", "Very crowded"])}
+    (nothing,) = look("parking")
+    assert nothing.coefficients == {}
+
+
+def test_expected_responses_in_the_report():
+    rows = [{"goes": "not up", "source": "a <guide>"}, {"goes": "down", "elasticity": [-1, -0.1]}]
+    found = _expect(rows, lambda c: c)
+    for v in found:
+        v.look_at = [formulas.Look("cars_step", "cars.csv", {"coef_a": (0.2, ["Dense & busy"])})]
+    config, plan = _made_up_runs()
+    page = report.html(config, plan, _results(plan), None, [50], 100, found)
+    assert "0 of 2 responses are as expected" in page and "y doesn&#x27;t go up" in page
+    assert page.count("Where to look") == 1  # the same place for both
+    assert "coef_a" in page and "Dense &amp; busy" in page and "a &lt;guide&gt;" in page
+    assert "respond as expected" not in report.html(config, plan, _results(plan))
+
+
 def test_number():
     assert [number(v) for v in (0, 0.12345, 1234.5, "x", np.nan)] == [*("0", "0.123", "1,234", "x", "–")]
 
@@ -752,6 +870,47 @@ def test_from_start_to_finish(tmp_path):
     pd.testing.assert_frame_equal(again, results)
 
 
+def test_calibrated_first_then_tested(tmp_path):
+    """With both files on, the model is calibrated once, and every test is of the calibrated model."""
+    folder = tmp_path / "both"
+    configs = folder / "configs"
+    configs.mkdir(parents=True)
+    (folder / "output").mkdir()
+    coefficients = "auto_ownership_coefficients.csv"
+    (configs / coefficients).write_text((MTC / "configs" / coefficients).read_text())
+    target = "households.auto_ownership.eq(1).mean(),0.5,FALSE,-9,9,1,log_ratio,0.03"
+    (configs / "targets.csv").write_text(
+        "description,coefficient,model_value,target_value,hold_fast,min,max,damping,method,tolerance\n"
+        f"one car,coef_cars1_asc,{target}\n"
+    )
+    one_input = {**TWO_INPUTS, "inputs": {"one car": TWO_INPUTS["inputs"]["one car"]}}
+    one_input["inputs"]["one car"] = {**one_input["inputs"]["one car"], "min": -9, "max": 9}
+    step = "auto_ownership_simulate"
+    settings = {
+        "settings.yaml": FEW_STEPS,
+        "sensitivity.yaml": {
+            **one_input,
+            "outputs": {"one": {"address": "households.auto_ownership.eq(1).mean()"}},
+            "expect": [{"when": "one car", "then": "one", "goes": "up"}],
+        },
+        "calibration.yaml": {
+            "enable": True,
+            "run": {"calibrate_models": [step]},
+            "model_settings": {step: {"calibration_spec": "targets.csv", "submodel_max_iterations": 9}},
+        },
+    }
+    for name, content in settings.items():
+        (configs / name).write_text(yaml.safe_dump(content, sort_keys=False))
+    results, said = _results_of(_start("asim_core", folder), folder)
+    calibrated = pd.read_csv(configs / coefficients, index_col=0).value["coef_cars1_asc"]
+    assert results["one car"][0] == pytest.approx(calibrated, rel=1e-5)
+    assert calibrated != pd.read_csv(MTC / "configs" / coefficients, comment="#", index_col=0).value["coef_cars1_asc"]
+    assert results.one[0] == pytest.approx(0.5, abs=0.03)
+    assert said.count("calibration: done after") == 1 and "1 of 1 responses are as expected" in said
+    rules = pd.read_csv(folder / "output" / "sensitivity" / "expectations.csv")
+    assert rules.result.tolist() == ["as expected"]
+
+
 def test_results_are_1xs(tmp_path):
     """The same sensitivity.yaml gives the same runs, results and meta-model with both programs."""
     theirs = pytest.importorskip("activitysim.core.sensitivity.meta_model", reason="needs 1.x's sensitivity tests")
@@ -784,14 +943,16 @@ def test_check_says_what_the_tests_are(model, tmp_path, capsys):
     assert "can't run: sensitivity.yaml: typo" in capsys.readouterr().out
 
 
-def test_with_calibration_on_too(model, tmp_path):
-    (tmp_path / "configs" / "calibration.yaml").write_text(
-        yaml.safe_dump(
-            {"enable": True, "run": {"calibrate_models": ["a"]}, "model_settings": {"a": {"calibration_spec": "a.csv"}}}
-        )
-    )
-    with pytest.raises(RuntimeError, match="both enabled"):
-        orchestrator.check(model, _config())
+def test_with_calibration_on_too(model, tmp_path, capsys):
+    """The runs are of the calibrated model: they don't calibrate it again."""
+    configs = tmp_path / "configs"
+    (configs / "calibration.yaml").write_text("enable: True\n")
+    model, config = inputs.Model(model.configs, model.data), _config()
+    assert model.calibrates
+    orchestrator.check(model, config)
+    files = inputs.RunFiles(model, tmp_path / "run", tmp_path / "shared")
+    files.write(config, {name: i.default for name, i in config.inputs.items()})
+    assert yaml.safe_load((files.configs / "calibration.yaml").read_text()) == {"enable": False}
 
 
 def test_verify_refuses_a_model_with_sensitivity_tests(model, tmp_path, capsys):

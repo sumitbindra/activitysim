@@ -193,7 +193,7 @@ what the outputs did. The file names the inputs, their ranges and the outputs:
 enable: True
 
 inputs:
-  driving cost per mile:
+  auto operating cost:
     ptype: uncertainty
     min: 10
     max: 40
@@ -217,10 +217,32 @@ are `report.html` and `results.csv` in `output/sensitivity/`. The model's own
 files aren't changed, and the same command again does only the runs that are
 left.
 
+**Say how it should respond** (optional). A rule names an input, an output and
+the way the output should go when only that input goes up:
+
+```yaml
+expect:
+  - when: auto operating cost
+    then: drive-alone tours
+    goes: down                   # or up, not up, not down
+    elasticity: [-0.35, -0.15]   # optional, where there is evidence for a size
+    source: where the range is from
+```
+
+The report starts with what came of each rule, and `expectations.csv` has the
+same: `as expected`, `wrong way`, `both ways` or `no response` (a change of
+less than 1%). Where a rule fails, the report lists the coefficients between
+that input and that output, with their values. It finds them by name, through
+the annotate files and the utilities of the step that makes the output. An
+elasticity is measured with one more run, with the input 10% above today's.
+One outside the range is worth a look, but isn't a failure: it can have a good
+reason, such as very short trips.
+
 `src/asim_core/sensitivity/settings.py` describes every setting. 1.x's own
 sensitivity testing (proposed, not in a release yet) reads the same file, and
 makes the same runs, with the same results and report. What is different here:
 
+- **`expect`** isn't in 1.x's.
 - **Travel times** are converted from OMX once for all the runs that don't
   change them. A run that does change them converts its own.
 - `asim_core check` reads the file too, and finds a wrong address, a range
@@ -252,6 +274,12 @@ misspelt setting, a target for a coefficient no formula uses, a step that
 isn't in the models list. A run that stopped goes on with the round it was in
 when it is started again; one that is done runs nothing more until
 `global_iterations` asks for more rounds.
+
+**Test the calibrated model.** Calibration only looks at today, and a model
+that matches today can still respond the wrong way. With a `sensitivity.yaml`
+that is on too, the same command calibrates the model and then runs the
+sensitivity tests with the calibrated coefficients, so its `expect` rules say
+whether the two agree. (1.x's stops when both are on.)
 
 What to know next to 1.x:
 

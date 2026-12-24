@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pandas as pd
 
-from ..spec.legacy import read_settings
-from . import design, outputs, report
+from . import design, expect, outputs, report
 from .execution import Runner
+from .formulas import look_at
 from .inputs import Model, set_defaults, warnings
 from .meta_model import MetaModel, findings
 from .settings import SensitivityConfig
@@ -22,11 +22,6 @@ logger = logging.getLogger("asim_core")
 
 def check(model: Model, config: SensitivityConfig, processes: int = 1) -> list[str]:
     """Stop before the long runs if they couldn't work, and give what is worth a look."""
-    if read_settings(model.configs, "calibration.yaml", mandatory=False).get("enable"):
-        raise RuntimeError(
-            "calibration.yaml and sensitivity.yaml are both enabled. Every test would "
-            "calibrate the model again and change its files: set enable: False in one"
-        )
     written = model.top.get("output_tables") or {}
     if not written or written.get("h5_store") or written.get("file_type") == "h5":
         raise RuntimeError(
@@ -93,10 +88,34 @@ def _tests(model: Model, config: SensitivityConfig, folder: Path, runner: Runner
 
     plan.join(results).to_csv(folder / "results.csv")
     households = [d["households"] for d in runner.done if not d["problem"]]
-    page = report.html(config, plan, results, found, households, outputs.all_households(model))
+    verdicts = _expected(model, config, plan, results, folder)
+    page = report.html(config, plan, results, found, households, outputs.all_households(model), verdicts)
     (folder / "report.html").write_text(page, encoding="utf-8")
     logger.info(f"sensitivity tests: the report is {folder / 'report.html'}")
     return results
+
+
+def _expected(
+    model: Model, config: SensitivityConfig, plan: pd.DataFrame, results: pd.DataFrame, folder: Path
+) -> list[expect.Verdict]:
+    """Judge the rules under expect, and say in the log what came of them."""
+    if not config.expect:
+        return []
+    verdicts = expect.judge(config, plan, results)
+    failed = [v for v in verdicts if not v.holds]
+    if any(v.result != expect.NOT_KNOWN for v in failed):
+        from ..model import build_steps  # every step: only when there is something to look for
+
+        steps = [(c.name, c.provides) for c in build_steps(model.configs, model.data, models=model.top.get("models"))]
+        for v in failed:
+            address = config.outputs[v.rule.then.split(": ")[0]].address
+            v.look_at = look_at(model, address, config.inputs[v.rule.when], steps)
+    expect.table(verdicts).to_csv(folder / "expectations.csv", index=False)
+    logger.info(f"sensitivity tests: {len(verdicts) - len(failed)} of {len(verdicts)} responses are as expected")
+    for v in verdicts:
+        if not v.holds or v.size_fits is False:
+            logger.warning(f"sensitivity tests: {v}")
+    return verdicts
 
 
 def _longer(plan: pd.DataFrame, more: pd.DataFrame) -> pd.DataFrame:

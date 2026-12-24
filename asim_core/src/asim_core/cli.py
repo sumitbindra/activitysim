@@ -320,17 +320,26 @@ def _sensitivity(args, configs, data_dirs):
     return orchestrator, Model(configs, data_dirs, args.settings_file, config.settings), config
 
 
-def _run_sensitivity(args, configs, data_dirs, output_dir, start_dir) -> bool:
-    """Run the sensitivity tests in place of the model, if there are any."""
+def _run_sensitivity(args, configs, data_dirs, output_dir, start_dir, run) -> int:
+    """Run the model (``run``), or its sensitivity tests in its place. With calibration.yaml on too, the model
+    is calibrated first, and the tests are of the calibrated model."""
     try:
         tests = _sensitivity(args, configs, data_dirs)
-        if tests is None:
-            return False
-        orchestrator, model, config = tests
+        if tests is not None and tests[1].calibrates:  # what would stop them, before the long part
+            orchestrator, model, config = tests
+            orchestrator.check(model, config, _processes(args, model.top))
+    except RuntimeError as err:
+        raise SystemExit(f"asim_core: sensitivity tests: {err}") from err
+    if tests is None or tests[1].calibrates:
+        status = run()
+        if tests is None or status:
+            return status
+    try:
+        orchestrator, model, config = _sensitivity(args, configs, data_dirs)  # a calibration changed the model's files
         orchestrator.run_sensitivity_tests(model, config, args, output_dir, start_dir, _processes(args, model.top))
     except RuntimeError as err:
         raise SystemExit(f"asim_core: sensitivity tests: {err}") from err
-    return True
+    return 0
 
 
 def _processes(args, settings) -> int:
@@ -432,7 +441,8 @@ def _check_model(args, settings_dir: Path) -> int:
             orchestrator, model, config = tests
             said = orchestrator.check(model, config, _processes(args, model.top))
             lines.append(f"\nSensitivity tests (sensitivity.yaml) are on: up to {orchestrator.number_of_runs(config)} "
-                         "runs of the model" + "".join(f"\n  {s}" for s in said))
+                         f"runs of the {'calibrated ' if model.calibrates else ''}model"
+                         + "".join(f"\n  {s}" for s in said))
     except RuntimeError as err:
         lines.append(f"\nSensitivity tests (sensitivity.yaml) can't run: {err}")
         status = 1
@@ -552,9 +562,8 @@ def run_model(args) -> int:
     if log_file:
         log.open_file(log.log_file_path(output_dir, log_file["name"]), log_file)
     try:
-        if _run_sensitivity(args, folders, data_dirs, output_dir, start_dir):
-            return 0
-        return _run(args, working, configs, data_dirs, ext, output_dir)
+        return _run_sensitivity(args, folders, data_dirs, output_dir, start_dir,
+                                run=lambda: _run(args, working, configs, data_dirs, ext, output_dir))
     except SystemExit as stop:
         if isinstance(stop.code, str):
             logger.error("%s", stop.code)
