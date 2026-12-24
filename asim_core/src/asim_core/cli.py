@@ -110,7 +110,9 @@ def add_run_args(parser: argparse.ArgumentParser, multiprocess: bool = True) -> 
     parser.add_argument("--persist-sharrow-cache", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--data_model", action="append", metavar="PATH",
                         help="the data model folder, with input_checker's checks (default: data_model)")
-    parser.add_argument("-r", "--resume", metavar="STEP", help="resume after a step (not supported yet)")
+    parser.add_argument("-r", "--resume", metavar="STEP",
+                        help="resume after a step (_: the last one done), from the checkpoints an earlier run left "
+                             "in the output folder")
     parser.add_argument("-p", "--pipeline", metavar="FILE", help=argparse.SUPPRESS)
 
 
@@ -550,8 +552,6 @@ def run_model(args) -> int:
     from . import log
 
     logger = log.setup()
-    if args.resume:
-        raise SystemExit("asim_core: resuming after a step isn't supported yet")
     working, configs, data_dirs, ext = _model_paths(args)
     folders, start_dir = configs, os.getcwd()
     os.chdir(working)  # relative paths in the settings (e.g. network_cache_dir) as 1.x reads them
@@ -578,6 +578,7 @@ def run_model(args) -> int:
 def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
     from . import log
     from .bridge import asim1_available
+    from .checkpoints import Checkpoints
     from .model_run import ModelRun
     from .seams import Engine
     from .skims import prepare_skims_from_settings, remove_skim_cache, wants_skim_cache
@@ -627,17 +628,23 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
     # 1.x's trace_od: [origin, destination] traces that pair in compute_accessibility; asim_core writes the
     # origin's every destination, with each formula's value (asim_core/trace/compute_accessibility.*)
     trace_od = settings.get("trace_od")
+    checkpoints = Checkpoints(output_dir / "asim_core" / "checkpoints", settings.get("checkpoints", True))
     model = ModelRun(models, lambda steps: _build(args, configs, data_dirs, households, spec, steps, ext),
                      components, output_dir / "asim_core", output_dir, skims=skims, engine=Engine(),
                      base_seed=base_seed, trace_ids={"accessibility": [int(trace_od[0])]} if trace_od else None,
-                     groups=groups, model_files=files, threads_per_process=args.threads_per_process, **skip_settings)
+                     groups=groups, model_files=files, threads_per_process=args.threads_per_process,
+                     checkpoints=checkpoints, **skip_settings)
     run_t0 = time.perf_counter()
+    try:
+        after, start = _start(model, args.resume or settings.get("resume_after"), calibration)
+    except ValueError as err:
+        raise SystemExit(f"asim_core: {err}") from None
     if calibration is not None:
         from .calibration import run_calibration
 
-        end = run_calibration(calibration, model, configs, spec)
+        end = run_calibration(calibration, model, configs, spec, after, start)
     else:
-        end = model.run(models)
+        end = model.run(after, start)
     store = Store() if end is None else end.store
     if end is not None and end.skipped is not None and end.skipped.ids:  # as 1.x's run summary
         logger.warning("run: %s", end.skipped.summary())
@@ -653,6 +660,27 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
             logger.info("run: skim cache removed (network_los.yaml asks 1.x for none)")
     logger.info("run: done in %.1f s (%s)", *done)
     return 0
+
+
+def _start(model, resume_after: str | None, calibration) -> tuple[list[str], object]:
+    """The steps to run and the point to run them from: the whole list from the input files, or, as 1.x's
+    ``resume_after``, those after the step of a checkpoint."""
+    from . import log
+
+    if not resume_after:
+        model.checkpoints.start_over()
+        steps, point = model.models, None
+    else:
+        step, steps, point = model.resume(resume_after)
+        log.setup().info("run: resuming after %s: %s", step, log.tables_rows(point.store, list(point.store.tables)))
+        model.check_all()  # (the skims the whole model declares)
+        done = [s for s in calibration.run.calibrate_models if s not in steps] if calibration is not None else []
+        if done:
+            raise ValueError(f"can't resume after {step}: the calibration changes {', '.join(done)}, which "
+                             "is before it")
+    if calibration is not None:  # its steps run many times: it keeps its own place (calibration/loop.py)
+        model.checkpoints.steps = False
+    return steps, point
 
 
 def _write_timing_log(output_dir: Path, timings, skims_s: float | None = None) -> None:

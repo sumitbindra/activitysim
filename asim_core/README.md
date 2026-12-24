@@ -114,6 +114,18 @@ OMX files, as 1.x's `network_los.yaml` describes them. Where
 `write_skim_cache`), the file is kept and reused by the next run while the
 OMX files are unchanged; otherwise it is removed at the end of the run.
 
+**Start partway.** As in 1.x, a run keeps the tables after every step
+(`checkpoints` in `settings.yaml`: `True`, the default; `False`; or the steps
+to keep), and a later run with the same output folder can start after one of
+them: `-r STEP`, or `resume_after: STEP` in `settings.yaml`, with `_` for the
+last step done. It runs the steps after that one, with today's settings and
+coefficients, and gives what the whole run would have given, value for value.
+The steps before aren't run again, so a change to one of them has no effect.
+The checkpoints are in `asim_core/checkpoints` in the output folder; each
+holds only the columns its step added or changed. In a multiprocess run, the
+steps that run together in several processes leave one, after the last of
+them, unless `checkpoints` names a step between them.
+
 **Before a run**, to see which steps run in asim_core and which with 1.x's
 code, to check every step's formulas against the run's columns, and to check
 the input data and skims, all without running anything:
@@ -293,15 +305,17 @@ What to know next to 1.x:
   environment.
 - **The plots** need matplotlib (the `calibration` extra); without it a run
   says so and leaves them out.
-- `resume_after` isn't supported.
+- **`resume_after`** starts a calibration from a checkpoint of an earlier run
+  too, if none of the steps it changes come before it. The steps it runs
+  leave no checkpoints: it keeps its own place.
 
 ## 7. Not supported yet
 
 `override_hh_ids`, annotations of tours and trips outside mode choice,
-Parquet skim files, three-zone (TAP) systems, starting a run from asim_core's
-own saved state (`--resume`), estimation, and peak-memory measurement on
-macOS. The loader names any unsupported setting it finds instead of running a
-partial model, and `asim_core check` lists them before a run.
+Parquet skim files, three-zone (TAP) systems, estimation, and peak-memory
+measurement on macOS. The loader names any unsupported setting it finds
+instead of running a partial model, and `asim_core check` lists them before a
+run.
 
 ## Layout
 
@@ -315,6 +329,7 @@ partial model, and `asim_core check` lists them before a run.
 | `src/asim_core/components/` | The model steps. |
 | `src/asim_core/cli.py`, `runner.py`, `multiprocess.py`, `bridge.py`, `extension.py` | The run command, running steps in order or in processes, 1.x's code for the steps asim_core doesn't have, and a region's own steps. |
 | `src/asim_core/sensitivity/` | Sensitivity testing: which runs to make, each run's own files, the runs, the meta-model and the report. The same modules as 1.x's `core/sensitivity`. |
+| `src/asim_core/checkpoints.py` | The tables kept after each step, and starting a run from them. |
 | `src/asim_core/model_run.py`, `calibration/` | Running a stretch of the steps from any point of a run, and calibration, which is built on it. |
 | `example_extensions/` | Example models' own steps written for asim_core (SANDAG's, SEMCOG's). |
 | `harness/` | Scripts that run 1.x and compare its outputs with asim_core's (these import 1.x). |
