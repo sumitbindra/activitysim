@@ -1,6 +1,7 @@
 """The search for coefficients (search/): rules it out, or finds it, on a model small enough to know the answer."""
 
 import csv
+import json
 import sys
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import yaml
 from asim_core import cli
 from asim_core.search import read_search_settings
 from asim_core.search import orchestrator as search
-from asim_core.search.combinations import limits, try_out
+from asim_core.search.combinations import _Resets, limits, try_out
 from asim_core.search.narrowing import Narrowing
 from asim_core.search.settings import SearchConfig
 from asim_core.sensitivity.inputs import Model, set_defaults
@@ -99,7 +100,7 @@ def test_two_rules_find_two_coefficients(files, tmp_path):
         assert left["from"][name] < answer < left["to"][name]
         assert left["to"][name] / left["from"][name] < 1.4  # it began as a factor of 10
     versions = pd.read_csv(tmp_path / "versions.csv")
-    assert len(versions) >= 5 and versions.steps_from_the_models.is_monotonic_increasing
+    assert len(versions) >= 5 and versions.distance_from_the_models.is_monotonic_increasing
     assert sum(c.matches for c in tried) == len(tried) == 36
     # later rounds know where the constants go
     assert np.mean([c.resets for c in tried[24:]]) < np.mean([c.resets for c in tried[:12]])
@@ -139,6 +140,58 @@ def test_a_direction_without_a_size(files):
     assert not limit.holds(c.measured["bus trips with fare"]) and str(limit) == "above 0"
 
 
+def test_a_coefficient_can_change_sign(files, tmp_path):
+    """The model has a bus time that draws people in, so the rule can only be met below 0."""
+    (tmp_path / "c.csv").write_text("coefficient_name,value\ntime,0.5\ncost,-0.5\nbus_a,1\nbus_b,0.5\n")
+    raw = _raw(expect=[{"when": "bus time", "then": "bus trips", "goes": "down"}])
+    raw["coefficients"] = {"time": {"min": -2, "max": 2, "address": {"file": "c.csv", "row": "time", "change": "set"}},
+                           "cost": {**raw["coefficients"]["cost"], "min": 0.9, "max": 1.1}}
+    raw["changes"]["bus time"]["times"] = 2
+    # in Small, a time coefficient below 0 is one that draws people in
+    tried, left = _search(SearchConfig.model_validate(raw), files, tmp_path)
+    assert left["start_from"]["time"] == -2 and left["from"]["time"] == pytest.approx(0, abs=0.1)
+    assert left["to"]["time"] > 1.9 and "time x cost" not in left.index
+    fits = [c.coefficients["time"] > 0 for c in tried if c.measured["bus trips with bus time"] < 0]
+    assert fits and all(fits)
+    first = pd.read_csv(tmp_path / "versions.csv").iloc[0]  # how far from the model's, as shares of the ranges
+    assert first.distance_from_the_models == pytest.approx(np.hypot((first.time - 0.5) / 4,
+                                                                    np.log(first.cost) / np.log(1.1 / 0.9)))
+
+
+def test_the_size_of_a_response_is_between_today_and_the_change(files):
+    raw = _raw(expect=[_expect("fare", -0.5, 0.1)])
+    raw["changes"]["fare"]["times"] = 3
+    config = SearchConfig.model_validate(raw)
+    small = Small(config, files)
+    c = try_out(config, small, {"time": 1.0, "cost": 1.0}, {"bus": 0.0})
+    v = {"time": 1.0, "cost": 1.0, "fare": 1.0, "bus time": 1.0, **c.constants}
+    ratio = small.bus({**v, "fare": 3.0}).mean() / small.bus(v).mean()
+    assert c.measured["bus trips with fare"] == pytest.approx(np.log(ratio) / np.log(3))
+
+
+def test_shares_of_different_wholes_are_reset_in_groups():
+    """Two groups of people, each with its own three modes: the shares add up to more than 1."""
+    wanted = {"work bus": 0.3, "work walk": 0.2, "school bus": 0.5, "school walk": 0.4}
+    raw = _raw(expect=[_expect("fare", -0.5, 0.1)], outputs={n: {"address": "x"} for n in [*wanted, "bus trips"]},
+               today={n: {"value": v, "within": 0.001} for n, v in wanted.items()})
+    raw["constants"] = {f"{n} constant": {"moves": n, "group": n.split()[0], "address": {"file": "c.csv", "row": n}}
+                        for n in wanted}
+    config = SearchConfig.model_validate(raw)
+    constants, resets = {n: 0.0 for n in config.constants}, _Resets(config)
+    values = {}
+    for group in ("work", "school"):  # all shares the same to begin with
+        values |= {f"{group} bus": 1 / 3, f"{group} walk": 1 / 3}
+    constants = resets.next(constants, values)
+    for group in ("work", "school"):  # a logit model of people who are alike needs one step
+        u = {m: np.exp(constants[f"{group} {m} constant"]) for m in ("bus", "walk")}
+        for m in u:
+            assert u[m] / (1 + sum(u.values())) == pytest.approx(wanted[f"{group} {m}"], abs=1e-3)
+    for c in raw["constants"].values():
+        del c["group"]
+    with pytest.raises(ValueError, match="add up to 1 or more"):
+        SearchConfig.model_validate(raw)
+
+
 def test_no_combination_is_ruled_out_without_a_meta_model(files):
     config = SearchConfig.model_validate(_raw(expect=[_expect("fare", -0.5, 0.1)]))
     n = Narrowing(config, limits(config))
@@ -158,6 +211,8 @@ def test_a_pattern_stands_for_several_rows(files):
     ({}, "nothing to judge the coefficients by"),
     ({"coefficients": {}}, "at least one of coefficients"),
     ({"coefficients": {"time": {"min": 2, "max": 3, "address": {"file": "c.csv", "row": "time"}}}}, "include 1"),
+    ({"coefficients": {"time": {"min": -2, "max": 3, "address": {"file": "c.csv", "row": "time"}}}}, "change: set"),
+    ({"changes": {"fare": {"times": 1, "address": {"file": "m.yaml", "setting": "x"}}}}, "1 changes nothing"),
     ({"expect": [_expect("fares", -0.5, 0.1)]}, "there is no fares in changes"),
     ({"expect": [_expect("fare", -0.5, 0.1)], "today": {}}, "bus moves bus trips, which has no value in today"),
     ({"expect": [_expect("fare", -0.5, 0.1)], "today": {"bus trips": {"value": 12, "within": 1}}}, "has to be a share"),
@@ -202,11 +257,13 @@ def test_the_run_command_searches(tmp_path, monkeypatch):
         "coefficients": {"time": {"min": 0.5, "max": 2, "address": {"file": tour, "row": "coef_ivt_*"}}},
         "constants": {"walk": {"moves": "walk tours", "address": {"file": tour, "row": "walk_ASC_*"}}},
         "changes": {"cost of driving": {"address": [
-            {"file": f"{m}_mode_choice.yaml", "setting": "CONSTANTS.costPerMile"} for m in ("tour", "trip")]}},
-        "outputs": {"walk tours": {"address": 'tours.tour_mode.eq("WALK").mean()'},
+            {"file": f"{m}_mode_choice.yaml", "setting": "CONSTANTS.costPerMile"} for m in ("tour", "trip")]},
+                    "jobs": {"times": 2, "address": {"file": "land_use.csv", "column": "TOTEMP"}}},
+        "outputs": {"all jobs": {"address": "land_use.TOTEMP.sum()"},
+                    "walk tours": {"address": 'tours.tour_mode.eq("WALK").mean()'},
                     "car": {"address": 'trips.trip_mode.str.contains("DRIVEALONE|SHARED").mean()'}},
         "today": {"walk tours": {"value": 0.2, "within": 0.2}},
-        "expect": [{"when": "cost of driving", "then": "car", "goes": "not up"}]}
+        "expect": [{"when": w, "then": "car", "goes": "not up"} for w in ("cost of driving", "jobs")]}
     (configs / "search.yaml").write_text(yaml.safe_dump(spec))
     line = ["run", "-c", str(configs), "-c", str(MTC / "configs"), "-d", str(MTC / "data"), "-o", str(tmp_path / "out")]
     monkeypatch.setattr("sys.argv", ["asim_core", *line])
@@ -221,6 +278,9 @@ def test_the_run_command_searches(tmp_path, monkeypatch):
     assert float(written["coef_ivt_work"]) == pytest.approx(-0.0134 * first.time)
     log = (found / "runs" / first.folder / "run.log").read_text()
     assert "resuming after compute_accessibility" in log and "school_location: done" in log
+    # the first step reads the jobs, and it comes before the one that the runs start after
+    jobs = [json.loads(p.read_text())["values"]["all jobs"] for p in (found / "runs").rglob("outputs.json")]
+    assert set(np.array(jobs) / min(jobs)) == {1, 2} and len(list((found / "start").iterdir())) == 3
     before = {p: p.stat().st_mtime_ns for p in (found / "runs").rglob("outputs.json")}
     assert cli.main(line) == 0  # nothing left to do
     assert before == {p: p.stat().st_mtime_ns for p in (found / "runs").rglob("outputs.json")}

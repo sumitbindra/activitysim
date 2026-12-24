@@ -68,12 +68,14 @@ class _Resets:
 
     def __init__(self, config: SearchConfig):
         self.moves = {name: c.moves for name, c in config.constants.items()}
+        groups = np.array([c.group for c in config.constants.values()])
+        self.together = groups[:, None] == groups  # by constant, those whose shares are of the same whole
         self.wanted = self._levels({m: config.today[m].value for m in self.moves.values()})
         self.last: tuple[np.ndarray, np.ndarray] | None = None
 
     def _levels(self, values: dict[str, float]) -> np.ndarray:
         shares = np.maximum([values[m] for m in self.moves.values()], 1e-6)
-        return np.log(shares / max(1 - shares.sum(), 1e-6))
+        return np.log(shares / np.maximum(1 - self.together @ shares, 1e-6))
 
     def next(self, constants: dict[str, float], values: dict[str, float]) -> dict[str, float]:
         now, at = self._levels(values), np.array([constants[n] for n in self.moves])
@@ -85,6 +87,11 @@ class _Resets:
         self.last = at, now
         to = np.clip(at + (self.wanted - now) / effect, -FURTHEST, FURTHEST)
         return {n: round(float(v), 4) for n, v in zip(self.moves, to, strict=True)}
+
+
+def raised(config: SearchConfig, inputs: dict, name: str) -> float:
+    """The value of what a rule is about, once it is changed."""
+    return float(f"{inputs[name].default * config.changes[name].times:.6g}")
 
 
 def try_out(config: SearchConfig, runner: Runner, coefficients: dict, constants: dict) -> Combination:
@@ -105,15 +112,14 @@ def try_out(config: SearchConfig, runner: Runner, coefficients: dict, constants:
         c.constants = resets.next(c.constants, c.today)
     changed = {}
     for name in dict.fromkeys(e.when for e in config.expect):
-        run = runner.measure({**coefficients, **c.constants, **as_is, name: inputs[name].near_today()})
+        run = runner.measure({**coefficients, **c.constants, **as_is, name: raised(config, inputs, name)})
         if run["problem"]:
             c.problem = run["problem"]
             return c
         changed[name] = run["values"]
     for e in config.expect:
-        i = inputs[e.when]
         now, then = c.today.get(e.then, 0.0), changed[e.when].get(e.then, 0.0)
-        size = np.log(then / now) / np.log(i.near_today() / i.default) if now > 0 and then > 0 else np.nan
+        size = np.log(then / now) / np.log(config.changes[e.when].times) if now > 0 and then > 0 else np.nan
         c.measured[f"{e.then} with {e.when}"] = float(size)
     c.measured |= {limit.name: c.today[limit.name] for limit in limits(config) if limit.name not in c.measured}
     return c

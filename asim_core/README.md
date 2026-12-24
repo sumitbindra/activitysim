@@ -323,7 +323,7 @@ runs:
   rounds: 3
   combinations: 24                     # in each round; 8 for each coefficient if not given
   at_once: 3
-  start_after: compute_accessibility   # optional: a step before everything that changes
+  start_after: compute_accessibility   # optional: a step before all that the coefficients and constants change
 
 coefficients:                          # what to look for: times what the model has, from min to max
   travel time:
@@ -339,7 +339,7 @@ constants:                             # reset for every combination, so that it
 today:
   transit tours: {value: 0.091, within: 0.006}
 
-changes:                               # what the rules are about; each is raised by 10%
+changes:                               # what the rules are about; each is raised by 10%, or multiplied by `times`
   transit fare:
     address: {file: constants.yaml, setting: fare_factor}
 
@@ -367,6 +367,15 @@ tries what is left. The results are in `output/search/`:
   the model's own values first. The coefficient files of each are in
   `runs/<folder>/configs`.
 - `combinations.csv`: every combination that was run.
+
+Three things for other models than this one:
+
+- A coefficient that may have to change sign can't be multiplied. With
+  `change: set` in its address, `min` and `max` are the coefficient itself.
+- Constants whose outputs are shares of different wholes, such as households with
+  and without workers, need a `group` each.
+- A rule that has to hold for a large change, such as three times the people, has
+  `times: 3` under `changes`.
 
 A wide range that is left means that the rules don't say more than that: other
 evidence is needed to choose. After each round the log says how much each rule

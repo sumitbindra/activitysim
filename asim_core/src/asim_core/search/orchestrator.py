@@ -23,7 +23,7 @@ from ..sensitivity.execution import Runner
 from ..sensitivity.inputs import Model
 from ..sensitivity.orchestrator import check as check_tests
 from ..sensitivity.settings import SensitivityConfig
-from .combinations import Combination, Limit, limits, try_out
+from .combinations import Combination, Limit, limits, raised, try_out
 from .narrowing import SURE, Left, Narrowing
 from .settings import SearchConfig
 
@@ -34,6 +34,9 @@ def check(model: Model, config: SearchConfig) -> SensitivityConfig:
     """Stop before the long runs if they couldn't work; returns what the runs are."""
     inputs = config.as_inputs(model)
     check_tests(model, inputs)
+    for name in config.changes:
+        if raised(config, inputs.inputs, name) == inputs.inputs[name].default:
+            raise RuntimeError(f"changes: {name} is 0 today, so it can't be changed by multiplying it")
     if config.runs.start_after and config.runs.start_after not in model.top["models"]:
         raise RuntimeError(f"start_after: there is no {config.runs.start_after} in the model's steps")
     return inputs
@@ -54,7 +57,7 @@ def run_search(model: Model, config: SearchConfig, args: argparse.Namespace, out
     inputs = check(model, config)
     folder = output.resolve() / "search"
     folder.mkdir(parents=True, exist_ok=True)
-    runner = Runner(model, inputs, folder, args, start_dir, config.runs.start_after)
+    runner = Runner(model, inputs, folder, args, start_dir, config.runs.start_after, list(config.changes))
     try:
         return _rounds(config, runner, folder)
     finally:  # they are made again if there is more to run
@@ -64,6 +67,7 @@ def run_search(model: Model, config: SearchConfig, args: argparse.Namespace, out
 def _rounds(config: SearchConfig, runner: Runner, folder: Path) -> list[Combination]:
     asked = limits(config)
     narrowing, tried, left = Narrowing(config, asked), [], None
+    own = {name: runner.config.inputs[name].default for name in config.coefficients}
     for n in range(1, config.runs.rounds + 1):
         if left is None:
             wanted = narrowing.first(config.each_round)
@@ -83,7 +87,7 @@ def _rounds(config: SearchConfig, runner: Runner, folder: Path) -> list[Combinat
         left = narrowing.left()
         alone = ", ".join(f"{name} {_percent(share)}" for name, share in left.against.items())
         logger.info(f"search: round {n}: of the start, each of these alone rules out: {alone}")
-        _write(config, folder, asked, narrowing, tried, left)
+        _write(config, folder, asked, narrowing, tried, left, own)
         if not len(left.points):
             _nothing_fits(asked, tried)
             break
@@ -134,23 +138,24 @@ def _percent(share: float) -> str:
 
 
 def _in_words(narrowing: Narrowing, left: Left) -> str:
-    return "; ".join(f"{r.coefficient}: {r.from_:.2g} to {r.to:.2g} times what it is"
-                     for r in left_table(narrowing, left).iloc[: len(narrowing.ranges.names)].itertuples())
+    rows = left_table(narrowing, left).iloc[: len(narrowing.ranges.names)].itertuples()
+    return "; ".join(f"{r.coefficient}: {r.from_:.2g} to {r.to:.2g}{' times what it is' if factor else ''}"
+                     for r, factor in zip(rows, narrowing.ranges.factors, strict=True))
 
 
 def left_table(narrowing: Narrowing, left: Left) -> pd.DataFrame:
     """The range that is left of each coefficient (all but the outermost 1% of what is left at each end). And of
-    each two multiplied, and one divided by the other: rules often say more about those."""
+    each two that multiply, one times and one divided by the other: rules often say more about those."""
     r = narrowing.ranges
-    logs = pd.DataFrame(r.low + left.points * (r.high - r.low), columns=r.names)
-    start = pd.DataFrame(np.array(list(itertools.product(*zip(r.low, r.high, strict=True)))), columns=r.names)
-    rows = [(n, logs[n], start[n]) for n in r.names]
-    for a, b in itertools.combinations(r.names, 2):
-        rows += [(f"{a} x {b}", logs[a] + logs[b], start[a] + start[b]),
-                 (f"{a} / {b}", logs[a] - logs[b], start[a] - start[b])]
-    return pd.DataFrame([{"coefficient": name, "start_from": np.exp(s.min()), "start_to": np.exp(s.max()),
-                          "from_": np.exp(v.quantile(0.01)), "to": np.exp(v.quantile(0.99))}
-                         for name, v, s in rows])
+    values = pd.DataFrame(r.table(left.points), columns=r.names)
+    corners = np.array(list(itertools.product((0.0, 1.0), repeat=len(r.names))))
+    start = pd.DataFrame(r.table(corners), columns=r.names)
+    rows = [(n, values[n], start[n]) for n in r.names]
+    for a, b in itertools.combinations([n for n, factor in zip(r.names, r.factors, strict=True) if factor], 2):
+        rows += [(f"{a} x {b}", values[a] * values[b], start[a] * start[b]),
+                 (f"{a} / {b}", values[a] / values[b], start[a] / start[b])]
+    return pd.DataFrame([{"coefficient": name, "start_from": s.min(), "start_to": s.max(),
+                          "from_": v.quantile(0.01), "to": v.quantile(0.99)} for name, v, s in rows])
 
 
 def _nothing_fits(asked: list[Limit], tried: list[Combination]) -> None:
@@ -165,7 +170,8 @@ def _nothing_fits(asked: list[Limit], tried: list[Combination]) -> None:
 
 
 def _write(config: SearchConfig, folder: Path, asked: list[Limit], narrowing: Narrowing, tried: list[Combination],
-           left: Left) -> None:
+           left: Left, own: dict[str, float]) -> None:
+    """``own``: the coefficients that the model has."""
     table = pd.DataFrame([{**c.coefficients, **{f"{n} (added)": v for n, v in c.constants.items()},
                            "resets": c.resets, "matches_today": c.matches, "fits": _fits(asked, c), **c.measured,
                            **{f"today: {n}": v for n, v in c.today.items() if n not in c.measured},
@@ -174,6 +180,7 @@ def _write(config: SearchConfig, folder: Path, asked: list[Limit], narrowing: Na
     if len(left.points):
         left_table(narrowing, left).rename(columns={"from_": "from"}).to_csv(
             folder / "left.csv", index=False, float_format="%.4g")
-    away = np.sqrt((np.log(table[list(config.coefficients)].astype(float)) ** 2).sum(axis=1))
-    versions = table.assign(steps_from_the_models=away)[table.fits].sort_values("steps_from_the_models")
+    away = narrowing.ranges.shares([c.coefficients for c in tried]) - narrowing.ranges.shares([own])
+    versions = table.assign(distance_from_the_models=np.linalg.norm(away, axis=1))[table.fits]
+    versions = versions.sort_values("distance_from_the_models")
     versions.to_csv(folder / "versions.csv")

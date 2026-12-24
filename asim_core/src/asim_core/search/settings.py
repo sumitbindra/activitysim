@@ -14,7 +14,9 @@ from typing import Any
 
 from pydantic import Field, ValidationError, field_validator, model_validator
 
+from ..sensitivity.inputs import NOTHING
 from ..sensitivity.settings import (
+    NEAR,
     SensitivityAddress,
     SensitivityConfig,
     SensitivityExpectation,
@@ -44,8 +46,8 @@ class SearchRunSettings(_Settings):
     """Combinations at the same time. Each needs the memory of a normal run."""
 
     start_after: str | None = None
-    """A step that comes before everything that the search changes. The model runs up to
-    it once, and every run starts there."""
+    """A step that comes before everything that the coefficients and constants change. The
+    model runs up to it once, and once with each of the changes, and every run starts there."""
 
 
 class _Addressed(_Settings):
@@ -59,18 +61,38 @@ class _Addressed(_Settings):
 
 
 class SearchCoefficient(_Addressed):
-    """A coefficient to look for, or several that move together: what the model has is
-    multiplied by a number from min to max."""
+    """A coefficient to look for, or several that move together. What the model has is
+    multiplied by a number from min to max. With ``change: set`` in the address the number
+    is the coefficient itself, and with ``change: add`` it is added, so it can change sign."""
 
-    min: float = Field(gt=0)
+    min: float
     max: float
+
+    @property
+    def change(self) -> str:
+        return self.address[0].change
+
+    @property
+    def is_factor(self) -> bool:
+        """Half as much is then as large a step as twice as much."""
+        return self.change in ("multiply", "divide")
+
+    @field_validator("address", mode="before")
+    @classmethod
+    def multiplied_if_not_said(cls, v):
+        return [{"change": "multiply", **a} if isinstance(a, dict) else a for a in (v if isinstance(v, list) else [v])]
 
     @model_validator(mode="after")
     def check_range(self):
+        if len({a.change for a in self.address}) > 1:
+            raise ValueError("its addresses need the same change")
         if not self.min < self.max:
             raise ValueError("min must be below max")
-        if not self.min <= 1 <= self.max:
-            raise ValueError("the range has to include 1, the value the model has")
+        if self.is_factor and self.min <= 0:
+            raise ValueError("min must be above 0. For a coefficient that can change sign, give change: set")
+        own = NOTHING.get(self.change)  # for set, it is looked up in the model's file
+        if own is not None and not self.min <= own <= self.max:
+            raise ValueError(f"the range has to include {own:g}, the value the model has")
         return self
 
 
@@ -80,6 +102,24 @@ class SearchConstant(_Addressed):
 
     moves: str
     """The output: the share of a mode or group. It goes up with the constant."""
+
+    group: str = ""
+    """Shares of another whole than the others need a name here: the modes of work tours,
+    say, next to those of school tours."""
+
+
+class SearchChange(_Addressed):
+    """What a rule is about."""
+
+    times: float = Field(default=1 + NEAR, gt=0)
+    """What today's value is multiplied by. An elasticity is then between the two."""
+
+    @field_validator("times")
+    @classmethod
+    def check_times(cls, v):
+        if v == 1:
+            raise ValueError("1 changes nothing")
+        return v
 
 
 class SearchToday(_Settings):
@@ -103,8 +143,8 @@ class SearchConfig(_Settings):
     random_seed: int = 1234
     coefficients: dict[str, SearchCoefficient] = {}
     constants: dict[str, SearchConstant] = {}
-    changes: dict[str, _Addressed] = {}
-    """What the rules are about: each is raised by 10%, one at a time."""
+    changes: dict[str, SearchChange] = {}
+    """What the rules are about: each is made alone."""
 
     outputs: dict[str, SensitivityOutput] = {}
     today: dict[str, SearchToday] = {}
@@ -137,9 +177,11 @@ class SearchConfig(_Settings):
                 raise ValueError(f"two constants move {c.moves}: put their addresses in one")
             if not 0 < self.today[c.moves].value < 1:
                 raise ValueError(f"{name} moves {c.moves}, which has to be a share, between 0 and 1")
-        if sum(self.today[m].value for m in moved) >= 1:
-            raise ValueError("the shares that the constants move add up to 1 or more: leave one out, "
-                             "as the one that the others are measured against")
+        for group in {c.group for c in self.constants.values()}:
+            if sum(self.today[c.moves].value for c in self.constants.values() if c.group == group) >= 1:
+                raise ValueError(f"the shares that the constants{f' of {group}' if group else ''} move add up to 1 or "
+                                 "more: leave one out, as the one that the others are measured against, or give "
+                                 "shares of different wholes a group")
         for e in self.expect:
             if e.when not in self.changes:
                 raise ValueError(f"expect: there is no {e.when} in changes")
@@ -151,7 +193,7 @@ class SearchConfig(_Settings):
         """The same, as inputs and outputs of the sensitivity tests, whose runs these are."""
         inputs = {}
         for name, c in self.coefficients.items():
-            inputs[name] = _input(model, c, "multiply", min=c.min, max=c.max)
+            inputs[name] = _input(model, c, None, min=c.min, max=c.max)
         for name, c in self.constants.items():
             inputs[name] = _input(model, c, "add", min=-FURTHEST, max=FURTHEST)
         for name, c in self.changes.items():

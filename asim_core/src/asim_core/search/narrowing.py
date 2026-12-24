@@ -26,20 +26,29 @@ ENOUGH = 2_000  # with fewer points left, look again inside the box that they ar
 
 
 class Ranges:
-    """The coefficients' ranges, as 0 to 1. Halving a coefficient is as large a step as doubling it."""
+    """The coefficients' ranges, as 0 to 1. For one that multiplies what the model has, half as much is as large
+    a step as twice as much."""
 
     def __init__(self, config: SearchConfig):
         self.names = list(config.coefficients)
-        self.low = np.log([c.min for c in config.coefficients.values()])
-        self.high = np.log([c.max for c in config.coefficients.values()])
+        self.factors = np.array([c.is_factor for c in config.coefficients.values()])
+        self.low = self._even(np.array([[c.min for c in config.coefficients.values()]], dtype=float))[0]
+        self.high = self._even(np.array([[c.max for c in config.coefficients.values()]], dtype=float))[0]
+
+    def _even(self, values: np.ndarray) -> np.ndarray:
+        """On the scale on which the steps are equal."""
+        return np.where(self.factors, np.log(np.where(self.factors, values, 1.0)), values)
 
     def shares(self, coefficients: list[dict]) -> np.ndarray:
-        values = np.array([[c[n] for n in self.names] for c in coefficients]).reshape(-1, len(self.names))
-        return (np.log(values) - self.low) / (self.high - self.low)
+        values = np.array([[c[n] for n in self.names] for c in coefficients], dtype=float).reshape(-1, len(self.names))
+        return (self._even(values) - self.low) / (self.high - self.low)
+
+    def table(self, shares: np.ndarray) -> np.ndarray:
+        rows = self.low + shares * (self.high - self.low)
+        return np.where(self.factors, np.exp(np.where(self.factors, rows, 0.0)), rows)
 
     def values(self, shares: np.ndarray) -> list[dict]:
-        rows = np.exp(self.low + shares * (self.high - self.low))
-        return [{n: float(f"{v:.4g}") for n, v in zip(self.names, row, strict=True)} for row in rows]
+        return [{n: float(f"{v:.4g}") for n, v in zip(self.names, row, strict=True)} for row in self.table(shares)]
 
 
 @dataclass

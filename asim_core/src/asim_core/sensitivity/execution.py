@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -71,11 +72,12 @@ class Runner:
         args: argparse.Namespace,
         start_dir: str,
         start_after: str | None = None,
+        early: Sequence[str] = (),
     ):
-        """``start_after``: a step that no input changes anything before. The model runs up to
-        it once, and every run starts there."""
+        """``start_after``: a step that no input changes anything before, but those in ``early``.
+        The model runs up to it once for each of their values, and every run starts there."""
         self.model, self.config, self.folder = model, config, folder
-        self.start_after, self.started = start_after, False
+        self.start_after, self.early, self.starts = start_after, early, {}
         self.command, self.start_dir = same_command(args), start_dir
         # a file that changed since makes every run a new one
         files = [
@@ -179,7 +181,7 @@ class Runner:
             if not files.skims_changed:
                 self._share_travel_times(files)
             if self.start_after:
-                shutil.copytree(self._start(), files.output / CHECKPOINTS, dirs_exist_ok=True)
+                shutil.copytree(self._start(inputs), files.output / CHECKPOINTS, dirs_exist_ok=True)
             self._run_model(files)
             path.write_text("{}\n", "utf-8")
         values, households = outputs.measure(self.model, self.config.outputs, files.output, files.data)
@@ -190,19 +192,20 @@ class Runner:
             shutil.rmtree(files.data)
         return record, run_model
 
-    def _start(self) -> Path:
-        """The checkpoint that every run starts from. The first run makes it."""
-        files = RunFiles(self.model, self.folder / "start", self.shared)
+    def _start(self, inputs: dict) -> Path:
+        """The checkpoint that a run with these inputs starts from. The first one that needs it makes it."""
+        early = {name: inputs[name] if name in self.early else i.default for name, i in self.config.inputs.items()}
+        key = tuple(early.values())
         with self.sharing:
-            if not self.started:
+            if key not in self.starts:
+                files = RunFiles(self.model, self.folder / "start" / str(len(self.starts)), self.shared)
                 steps = list(self.model.top["models"])
                 steps = steps[: steps.index(self.start_after) + 1]
                 self._clear(files.folder)
-                today = {name: i.default for name, i in self.config.inputs.items()}
-                files.write(self.config, today, {"models": steps, "checkpoints": [self.start_after]})
+                files.write(self.config, early, {"models": steps, "checkpoints": [self.start_after]})
                 self._run_model(files)
-                self.started = True
-        return files.output / CHECKPOINTS
+                self.starts[key] = files.output / CHECKPOINTS
+        return self.starts[key]
 
     def _clear(self, folder: Path) -> None:
         """Remove what is left of a run that stopped halfway."""
