@@ -408,13 +408,14 @@ def test_same_command(monkeypatch):
 
 
 MODEL = """
-import sys, pathlib, yaml
+import os, sys, pathlib, yaml
 folder = {o: pathlib.Path(v) for o, v in reversed(list(zip(sys.argv[1::2], sys.argv[2::2])))}
 trip = yaml.safe_load((folder["-c"] / "trip.yaml").read_text()) if (
     folder["-c"] / "trip.yaml").exists() else {"CONSTANTS": {"costPerMile": 18.5}}
 cost = trip["CONSTANTS"]["costPerMile"]
-with open(pathlib.Path(__file__).with_name("made.txt"), "a") as f:
-    f.write(f"{cost}\\n")
+made = pathlib.Path(__file__).with_name("made")
+made.mkdir(exist_ok=True)
+(made / f"{cost} {os.getpid()}").touch()  # a file each, as runs at the same time can write over each other
 if cost > 35:
     raise ValueError("too dear")
 (folder["-o"] / "final_households.csv").write_text(f"household_id,cars\\n1,{cost}\\n")
@@ -423,8 +424,8 @@ if cost > 35:
 
 @pytest.fixture
 def runner(state, tmp_path, monkeypatch):
-    """Makes a runner that starts a small script in the model's place, which writes
-    each cost that it is started with to made.txt."""
+    """Makes a runner that starts a small script in the model's place, which leaves
+    a file in made each time, named after the cost that it is started with."""
     (tmp_path / "model.py").write_text(MODEL)
     monkeypatch.setattr(
         execution,
@@ -449,10 +450,10 @@ def runner(state, tmp_path, monkeypatch):
 
 def _made(tmp_path) -> list[str]:
     """The costs of the runs made since the last time."""
-    path = tmp_path / "made.txt"
-    costs = sorted(path.read_text().split()) if path.exists() else []
-    path.unlink(missing_ok=True)
-    return costs
+    files = sorted((tmp_path / "made").glob("*"))
+    for f in files:
+        f.unlink()
+    return [f.name.split()[0] for f in files]
 
 
 def test_only_what_is_new_is_run(runner, tmp_path):
