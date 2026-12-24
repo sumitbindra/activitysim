@@ -4,10 +4,10 @@
 Sensitivity Testing
 ===================
 
-How does the model respond when fares double, or when a place gets twice as dense?
-Sensitivity testing runs the model many times with different inputs, and reports what
-the outputs do. Use it to see whether a model responds to policy the way it should,
-before the model is used to answer a policy question.
+How does the model respond when fares double, or when twice as many people live
+downtown? Sensitivity testing runs the model many times with different inputs, and
+reports what the outputs do. Use it to see whether a model responds to policy the way
+it should, before the model is used to answer a policy question.
 
 You say which inputs to vary, over which range, and which outputs to report.
 ActivitySim does the rest:
@@ -120,11 +120,14 @@ what range to try. There are four kinds:
      - Multiplies the matrices. ``*`` stands for any text
 
 - To do something else with the value, add ``change``: ``set``, ``multiply``,
-  ``divide`` or ``add``. Dividing land area by 2 makes a place twice as dense.
+  ``divide`` or ``add``. Dividing transit waits by 2 makes service twice as frequent.
 - Today's value is read from the model, so you don't give it. For a value that
   multiplies, it is 1. It has to be from ``min`` to ``max``.
 - If the same number is in several files, give a list of addresses. ActivitySim warns
   when another file has the same setting with the same value.
+- A list also keeps together what goes together. For more people in a zone, multiply its
+  households and its population with one input.
+- An input changes numbers. It doesn't add rows, such as new households.
 
 More about an input:
 
@@ -264,63 +267,78 @@ These are test models that come with ActivitySim or are used to test it. They ar
 parts of a region, and **not the agencies' production models**. What follows are
 potential issues identified in the test models, to show what sensitivity tests can find.
 
-Density and car ownership: the MWCOG example
---------------------------------------------
+More people and car ownership: the MWCOG example
+------------------------------------------------
 
-What happens to car ownership when the same people and jobs are on less land? This input
-divides each zone's land area. The whole file is
+What happens to car ownership when more people live in the same place? This input
+multiplies the households and the population of every zone. Jobs and land stay as they
+are, so every zone gets denser. The whole file is
 ``examples/prototype_mwcog/configs_sensitivity/sensitivity.yaml``.
 
 .. code-block:: yaml
 
-   density:
+   people and households:
      ptype: lever
-     desc: Times as dense, the same people and jobs on less land
-     min: 0.5
-     max: 5
+     desc: Times today's in every zone, with the same jobs and land, so zones get denser
+     min: 1
+     max: 3
      address:
-       file: LU_taz3722_rnd91a_2018_adj_enrollment.csv
-       column: LANDAREA
-       change: divide
+       - {file: LU_taz3722_rnd91a_2018_adj_enrollment.csv, column: HH}
+       - {file: LU_taz3722_rnd91a_2018_adj_enrollment.csv, column: HHPOP}
+       - {file: LU_taz3722_rnd91a_2018_adj_enrollment.csv, column: GQPOP}
+       - {file: LU_taz3722_rnd91a_2018_adj_enrollment.csv, column: TOTPOP}
 
 .. list-table::
    :header-rows: 1
    :widths: 28 24 24 24
 
-   * - Density
+   * - People and households
      - Cars per household
      - Tours driven alone
      - Tours walked
-   * - Half of today's
-     - 0.59
-     - 14%
-     - 50%
    * - Today's
      - 0.77
      - 12%
      - 61%
-   * - 2.75 times
-     - 1.40
-     - 5%
-     - 84%
-   * - 5 times
-     - 1.71
-     - 2%
-     - 92%
+   * - 1.5 times
+     - 0.94
+     - 10%
+     - 68%
+   * - 2 times
+     - 1.07
+     - 8%
+     - 73%
+   * - 2.5 times
+     - 1.15
+     - 7%
+     - 76%
+   * - 3 times
+     - 1.22
+     - 7%
+     - 78%
 
-People drive less in a denser place, which is what one would expect. But they own more
-than twice as many cars, which is not.
+People drive less in a denser place, which is what one would expect. But with half again
+as many people and households, each household owns 22% more cars, and with three times as
+many, 58% more. The share of households with two cars goes from 24% to 55%. That is not
+what one would expect.
 
 **Potential issue identified:** in ``auto_ownership_coeffs.csv``, the coefficient
 ``coef_cars2_density_10_up_no_workers`` is +0.22, so in places that are already dense,
 more density makes a second car more attractive. The expressions use it for households
 with workers too, while the one for them, ``coef_cars2_density_10_up_workers``, is -0.11
-and is not used. With -0.11 in both, cars per household go down as density goes up: 0.55,
-0.48, 0.44 and 0.43 for the four rows of the table. Today's number changes too, from 0.77
-to 0.48, so the model would then need calibrating again.
+and is not used. With -0.11 in both, cars per household go down as people move in: 0.48,
+0.46, 0.45, 0.45 and 0.44 for the five rows of the table. Today's number changes too,
+from 0.77 to 0.48, so the model would then need calibrating again.
+
+The new residents don't have to be in the population file to see this. Each household
+chooses its cars by itself, and what it sees of its neighbors is the zone's totals. With
+twice the people and households in the zones, cars per household are 1.07 with today's
+population file, and the same with a copy of every household added to it. The trend is the
+same if jobs and school places grow too: 1.39 cars per household at three times today's.
+Travel times by road stay as they are today, so busier roads are not in these numbers.
 
 A model can match today's numbers and still have an issue like this, as it only shows
-when density changes.
+when more people move in.
 
 Price of a transit pass: the SANDAG ABM3 example
 ------------------------------------------------
