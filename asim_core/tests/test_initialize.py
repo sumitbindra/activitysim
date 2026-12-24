@@ -11,6 +11,7 @@ from textwrap import dedent
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 
 from asim_core.components.initialize import (
     InitializeError,
@@ -96,6 +97,32 @@ def test_table_columns_without_reading(example):
         dfs = to_pandas(tables, specs, recode=recode)
         for s in specs:
             assert table_columns(s, data, recode=recode) == list(dfs[s.tablename].columns), s.tablename
+
+
+@pytest.mark.parametrize("zones", [[3, 1, 2], [2, 0, 1]])
+@pytest.mark.parametrize("renumbered", [False, True])
+def test_accessibility_from_a_file(tmp_path, renumbered, zones):
+    """As in 1.x: made by an earlier run, with the zones of the land use file or, if the model renumbers them,
+    the new ones."""
+    configs, data, *_ = _region(tmp_path, 0)
+    settings = yaml.safe_load((configs[0] / "settings.yaml").read_text())
+    if renumbered:
+        settings["recode_pipeline_columns"] = True
+        settings["input_table_list"][0]["recode_columns"] = {"zone_id": "zero-based"}
+    settings["input_table_list"].append({"tablename": "accessibility", "filename": "accessibility.csv",
+                                         "index_col": "zone_id", "keep_columns": ["jobs"]})
+    (configs[0] / "settings.yaml").write_text(yaml.safe_dump(settings))
+    pd.DataFrame({"zone_id": zones, "jobs": [30.0, 10.0, 20.0], "other": 1}).to_csv(
+        data[0] / "accessibility.csv", index=False)
+    step, store = initialize_landuse(configs, data), Store()
+    if zones[0] == 2 and not renumbered:
+        with pytest.raises(InitializeError, match="not those of the land use"):
+            Runner([step], tmp_path / "out").run([step.name], store, Profiler())
+        return
+    Runner([step], tmp_path / "out").run([step.name], store, Profiler())
+    made = store["accessibility"].to_pandas()
+    assert list(made.index) == list(store["land_use"].index) == ([0, 1, 2] if renumbered else [1, 2, 3])
+    assert list(made.columns) == ["jobs"] and list(made.jobs) == [10, 20, 30]
 
 
 def _region(tmp: Path, sample_size: int):
