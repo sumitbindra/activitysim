@@ -201,10 +201,11 @@ def verify_model(args) -> int:
         print("asim_core verify: calibration.yaml is on, so the first run would change the model for the second: "
               "leave its folder out, or say enable: False in it", file=sys.stderr)
         return 2
-    if read_settings(configs, "sensitivity.yaml", mandatory=False).get("enable"):
-        print("asim_core verify: sensitivity.yaml is on, so each of the two runs would be all of its tests: "
-              "leave its folder out, or say enable: False in it", file=sys.stderr)
-        return 2
+    for file in ("sensitivity.yaml", "search.yaml"):
+        if read_settings(configs, file, mandatory=False).get("enable"):
+            print(f"asim_core verify: {file} is on, so each of the two runs would be all of its runs: "
+                  "leave its folder out, or say enable: False in it", file=sys.stderr)
+            return 2
     try:
         result = verify_steps(model_args, output, steps=args.steps, ext=ext, models=models)
     except (ValueError, RuntimeError) as err:
@@ -344,6 +345,40 @@ def _run_sensitivity(args, configs, data_dirs, output_dir, start_dir, run) -> in
     return 0
 
 
+def _search(args, configs, data_dirs):
+    """The run's search for coefficients (search.yaml), as (what does it, the model, its settings), or None."""
+    from .search import SEARCH_SETTINGS_FILE_NAME, read_search_settings
+    from .spec.legacy import read_settings
+
+    config = read_search_settings(configs)
+    if config is None:
+        return None
+    for other in ("sensitivity.yaml", "calibration.yaml"):
+        if read_settings(configs, other, mandatory=False).get("enable"):
+            raise RuntimeError(f"{other} is on too: do one at a time")
+    try:
+        from .search import orchestrator
+        from .sensitivity.inputs import Model
+    except ImportError as err:
+        raise RuntimeError(f"it needs {err.name}: uv pip install 'asim_core[sensitivity]'") from None
+    model = Model(configs, data_dirs, args.settings_file, config.settings)
+    model.off.append(SEARCH_SETTINGS_FILE_NAME)
+    return orchestrator, model, config
+
+
+def _run_search(args, configs, data_dirs, output_dir, start_dir) -> bool:
+    """Do the search for coefficients in place of a run; False if it is off."""
+    try:
+        search = _search(args, configs, data_dirs)
+        if search is None:
+            return False
+        orchestrator, model, config = search
+        orchestrator.run_search(model, config, args, output_dir, start_dir)
+    except RuntimeError as err:
+        raise SystemExit(f"asim_core: search: {err}") from err
+    return True
+
+
 def _processes(args, settings) -> int:
     """How many processes a run uses."""
     from .cpus import run_processes
@@ -447,6 +482,16 @@ def _check_model(args, settings_dir: Path) -> int:
                          + "".join(f"\n  {s}" for s in said))
     except RuntimeError as err:
         lines.append(f"\nSensitivity tests (sensitivity.yaml) can't run: {err}")
+        status = 1
+    try:
+        search = _search(args, folders, data_dirs)
+        if search is not None:
+            orchestrator, model, config = search
+            orchestrator.check(model, config)
+            lines.append(f"\nThe search (search.yaml) is on: up to {orchestrator.number_of_runs(config)} runs of the "
+                         f"model, to find {', '.join(config.coefficients)}")
+    except RuntimeError as err:
+        lines.append(f"\nThe search (search.yaml) can't run: {err}")
         status = 1
     startup, status_startup = _startup_check(models, components)
     lines += startup
@@ -562,6 +607,8 @@ def run_model(args) -> int:
     if log_file:
         log.open_file(log.log_file_path(output_dir, log_file["name"]), log_file)
     try:
+        if _run_search(args, folders, data_dirs, output_dir, start_dir):
+            return 0
         return _run_sensitivity(args, folders, data_dirs, output_dir, start_dir,
                                 run=lambda: _run(args, working, configs, data_dirs, ext, output_dir))
     except SystemExit as stop:

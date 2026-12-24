@@ -29,10 +29,11 @@ from ..log import T0_VARIABLE
 from ..skims import prepare_skims_from_settings
 from . import outputs
 from .inputs import Model, RunFiles
-from .settings import SENSITIVITY_SETTINGS_FILE_NAME, SensitivityConfig
+from .settings import SensitivityConfig
 
 logger = logging.getLogger("asim_core")
 
+CHECKPOINTS = Path("asim_core") / "checkpoints"
 KINDS = {
     "today": "as it is today",
     "together": "every input varied",
@@ -69,18 +70,19 @@ class Runner:
         folder: Path,
         args: argparse.Namespace,
         start_dir: str,
+        start_after: str | None = None,
     ):
+        """``start_after``: a step that no input changes anything before. The model runs up to
+        it once, and every run starts there."""
         self.model, self.config, self.folder = model, config, folder
+        self.start_after, self.started = start_after, False
         self.command, self.start_dir = same_command(args), start_dir
         # a file that changed since makes every run a new one
         files = [
             [str(p), p.stat().st_size, p.stat().st_mtime_ns]
             for d in [*model.configs, *model.data]
             for p in sorted(d.rglob("*"))
-            if p.is_file()
-            and p.name != SENSITIVITY_SETTINGS_FILE_NAME
-            and folder not in p.parents
-            and "__pycache__" not in p.parts
+            if p.is_file() and p.name not in model.off and folder not in p.parents and "__pycache__" not in p.parts
         ]
         self.files = hashlib.sha256(json.dumps(files).encode()).hexdigest()
         self.done: list[dict] = []
@@ -114,8 +116,13 @@ class Runner:
         return table.rename_axis("run")
 
     def _one(self, n: int, row: pd.Series, total: int) -> dict:
-        """One run, or its outputs from an earlier time if it was done already."""
-        inputs = {name: row[name] for name in self.config.inputs}
+        done = self.measure({name: row[name] for name in self.config.inputs})
+        which = KINDS.get(row["kind"]) or f"{row['input']} = {row[row['input']]}"
+        logger.info(f"sensitivity run {n} of {total - 1}: {which}: {done['problem'] or done['took']}")
+        return done
+
+    def measure(self, inputs: dict) -> dict:
+        """The outputs of the run with these inputs: from an earlier time if it was done already."""
         # what makes this run what it is
         what = {
             "inputs": {
@@ -140,15 +147,13 @@ class Runner:
                 record, ran = self._record(folder, text, inputs)
             except RuntimeError as err:
                 problem = str(err)
-        which = KINDS.get(row["kind"]) or f"{row['input']} = {row[row['input']]}"
-        took = _minutes(time.time() - began) if ran else "done earlier"
-        logger.info(f"sensitivity run {n} of {total - 1}: {which}: {problem or took}")
         return {
             "folder": folder.name,
             "problem": problem,
             "values": record.get("values", {}),
             "households": record.get("households"),
             "ran": ran,
+            "took": _minutes(time.time() - began) if ran else "done earlier",
         }
 
     def _record(self, folder: Path, text: str, inputs: dict) -> tuple[dict, bool]:
@@ -165,10 +170,16 @@ class Runner:
         run_model = not (finished and files.output.is_dir())
         if run_model:
             self._clear(folder)
-            files.write(self.config, inputs)
+            files.write(
+                self.config,
+                inputs,
+                {"resume_after": self.start_after, "checkpoints": False} if self.start_after else {},
+            )
             (folder / "inputs.json").write_text(text, "utf-8")
             if not files.skims_changed:
                 self._share_travel_times(files)
+            if self.start_after:
+                shutil.copytree(self._start(), files.output / CHECKPOINTS, dirs_exist_ok=True)
             self._run_model(files)
             path.write_text("{}\n", "utf-8")
         values, households = outputs.measure(self.model, self.config.outputs, files.output, files.data)
@@ -178,6 +189,20 @@ class Runner:
             shutil.rmtree(files.output)
             shutil.rmtree(files.data)
         return record, run_model
+
+    def _start(self) -> Path:
+        """The checkpoint that every run starts from. The first run makes it."""
+        files = RunFiles(self.model, self.folder / "start", self.shared)
+        with self.sharing:
+            if not self.started:
+                steps = list(self.model.top["models"])
+                steps = steps[: steps.index(self.start_after) + 1]
+                self._clear(files.folder)
+                today = {name: i.default for name, i in self.config.inputs.items()}
+                files.write(self.config, today, {"models": steps, "checkpoints": [self.start_after]})
+                self._run_model(files)
+                self.started = True
+        return files.output / CHECKPOINTS
 
     def _clear(self, folder: Path) -> None:
         """Remove what is left of a run that stopped halfway."""

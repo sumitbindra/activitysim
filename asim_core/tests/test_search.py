@@ -1,0 +1,226 @@
+"""The search for coefficients (search/): rules it out, or finds it, on a model small enough to know the answer."""
+
+import csv
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import yaml
+from asim_core import cli
+from asim_core.search import read_search_settings
+from asim_core.search import orchestrator as search
+from asim_core.search.combinations import limits, try_out
+from asim_core.search.narrowing import Narrowing
+from asim_core.search.settings import SearchConfig
+from asim_core.sensitivity.inputs import Model, set_defaults
+
+MTC = Path(__file__).resolve().parents[2] / "activitysim" / "examples" / "prototype_mtc"
+TIME, COST = 0.6, 1.8  # the answer: what the model's coefficients have to be multiplied by
+
+
+def _raw(**more) -> dict:
+    """Two modes and a walk: which times and costs matter how much, from how people respond."""
+    return {
+        "enable": True,
+        "runs": {"rounds": 3, "combinations": 12, "at_once": 2},
+        "coefficients": {n: {"min": 0.3, "max": 3, "address": {"file": "c.csv", "row": n}} for n in ("time", "cost")},
+        "constants": {"bus": {"moves": "bus trips", "address": {"file": "c.csv", "row": "bus_*"}}},
+        "changes": {"fare": {"address": {"file": "m.yaml", "setting": "CONSTANTS.fare"}},
+                    "bus time": {"address": {"file": "m.yaml", "setting": "CONSTANTS.bus_time"}}},
+        "outputs": {"bus trips": {"address": "trips.bus.mean()"}, "bus trips, long": {"address": "trips.long.mean()"}},
+        "today": {"bus trips": {"value": 0.2, "within": 0.002}},
+        "expect": [], **more}
+
+
+class Small:
+    """In place of the runs: a logit model of 4,000 trips, bus or car."""
+
+    def __init__(self, config: SearchConfig, model: Model):
+        self.config = config.as_inputs(model)
+        set_defaults(model, self.config)
+        rng = np.random.default_rng(1)
+        self.minutes, self.fares, self.taste = rng.uniform(5, 60, 4000), rng.uniform(0.5, 1.5, 4000), rng.logistic(
+            size=4000)
+        self.count = 0
+
+    def bus(self, v: dict) -> np.ndarray:
+        utility = -0.05 * v["time"] * v["bus time"] * self.minutes - 0.5 * v["cost"] * v["fare"] * self.fares
+        return 1 / (1 + np.exp(-(1 + v["bus"] + utility)))
+
+    def measure(self, v: dict) -> dict:
+        self.count += 1
+        p = self.bus(v)
+        return {"values": {"bus trips": p.mean(), "bus trips, long": p[self.minutes > 40].mean()},
+                "folder": f"{self.count}", "problem": ""}
+
+
+@pytest.fixture
+def files(tmp_path):
+    (tmp_path / "settings.yaml").write_text("models: [a, b]\n")
+    (tmp_path / "m.yaml").write_text("CONSTANTS:\n  fare: 1.0\n  bus_time: 1.0\n")
+    (tmp_path / "c.csv").write_text("coefficient_name,value\ntime,-0.05\ncost,-0.5\nbus_a,1\nbus_b,0.5\n# bus_c,2\n")
+    return Model([tmp_path], [tmp_path])
+
+
+def _truth(files) -> dict:
+    """What the right coefficients give, with the constant that matches today."""
+    small = Small(SearchConfig.model_validate(_raw(expect=[_expect("fare", -0.5, 0.1)])), files)
+    v = {"time": TIME, "cost": COST, "fare": 1.0, "bus time": 1.0}
+    low, high = -10.0, 10.0
+    for _ in range(60):
+        middle = (low + high) / 2
+        low, high = (middle, high) if small.bus({**v, "bus": middle}).mean() < 0.2 else (low, middle)
+    v["bus"] = middle
+
+    def size(name):
+        return np.log(small.bus({**v, name: 1.1}).mean() / small.bus(v).mean()) / np.log(1.1)
+
+    return {"fare": size("fare"), "bus time": size("bus time"), "long": small.measure(v)["values"]["bus trips, long"]}
+
+
+def _expect(when: str, size: float, wide: float) -> dict:
+    return {"when": when, "then": "bus trips", "goes": "down", "elasticity": [size - wide, size + wide]}
+
+
+def _search(config: SearchConfig, files, folder) -> tuple[list, pd.DataFrame | None]:
+    tried = search._rounds(config, Small(config, files), folder)
+    left = folder / "left.csv"
+    return tried, pd.read_csv(left).set_index("coefficient") if left.exists() else None
+
+
+def test_two_rules_find_two_coefficients(files, tmp_path):
+    t = _truth(files)
+    config = SearchConfig.model_validate(_raw(expect=[_expect("fare", t["fare"], 0.03),
+                                                      _expect("bus time", t["bus time"], 0.03)]))
+    tried, left = _search(config, files, tmp_path)
+    for name, answer in (("time", TIME), ("cost", COST)):
+        assert left["from"][name] < answer < left["to"][name]
+        assert left["to"][name] / left["from"][name] < 1.4  # it began as a factor of 10
+    versions = pd.read_csv(tmp_path / "versions.csv")
+    assert len(versions) >= 5 and versions.steps_from_the_models.is_monotonic_increasing
+    assert sum(c.matches for c in tried) == len(tried) == 36
+    # later rounds know where the constants go
+    assert np.mean([c.resets for c in tried[24:]]) < np.mean([c.resets for c in tried[:12]])
+
+
+def test_a_rule_that_doesnt_say_enough_leaves_a_range(files, tmp_path):
+    """Only what a fare does: that is the cost coefficient's, so the time coefficient's range stays wide."""
+    t = _truth(files)
+    config = SearchConfig.model_validate(_raw(expect=[_expect("fare", t["fare"], 0.03)]))
+    _, left = _search(config, files, tmp_path)
+    assert left["from"]["cost"] < COST < left["to"]["cost"] and left["from"]["time"] < TIME < left["to"]["time"]
+    assert left["to"]["time"] / left["from"]["time"] > 5
+
+
+def test_what_the_model_gives_today_can_say_it_too(files, tmp_path):
+    t = _truth(files)
+    raw = _raw(expect=[_expect("fare", t["fare"], 0.03)])
+    raw["today"]["bus trips, long"] = {"value": float(t["long"]), "within": 0.004}
+    _, left = _search(SearchConfig.model_validate(raw), files, tmp_path)
+    assert left["from"]["time"] < TIME < left["to"]["time"] and left["to"]["time"] / left["from"]["time"] < 2
+
+
+def test_nothing_fits(files, tmp_path, caplog):
+    config = SearchConfig.model_validate(_raw(expect=[_expect("fare", -5, 0.1)]))
+    with caplog.at_level("INFO", logger="asim_core"):
+        tried, _ = _search(config, files, tmp_path)
+    assert len(tried) == 12  # no second round
+    assert "nothing is left" in caplog.text and "and 0 of 12 met it" in caplog.text
+    assert pd.read_csv(tmp_path / "versions.csv").empty
+
+
+def test_a_direction_without_a_size(files):
+    config = SearchConfig.model_validate(_raw(expect=[{"when": "fare", "then": "bus trips", "goes": "up"}]))
+    (limit,) = limits(config)
+    c = try_out(config, Small(config, files), {"time": 1.0, "cost": 1.0}, {"bus": 0.0})
+    assert c.matches and c.today["bus trips"] == pytest.approx(0.2, abs=0.002)
+    assert not limit.holds(c.measured["bus trips with fare"]) and str(limit) == "above 0"
+
+
+def test_no_combination_is_ruled_out_without_a_meta_model(files):
+    config = SearchConfig.model_validate(_raw(expect=[_expect("fare", -0.5, 0.1)]))
+    n = Narrowing(config, limits(config))
+    n.learn([])
+    assert n.left().share == 1
+    assert n.constants([], [{"time": 1.0, "cost": 1.0}]) == [{"bus": 0.0}]
+
+
+def test_a_pattern_stands_for_several_rows(files):
+    config = SearchConfig.model_validate(_raw(expect=[_expect("fare", -0.5, 0.1)])).as_inputs(files)
+    assert [a.row for a in config.inputs["bus"].address] == ["bus_a", "bus_b"]
+    assert {a.change for a in config.inputs["bus"].address} == {"add"}
+    assert config.inputs["time"].address[0].change == "multiply" and config.inputs["fare"].address[0].change == "set"
+
+
+@pytest.mark.parametrize(("change", "says"), [
+    ({}, "nothing to judge the coefficients by"),
+    ({"coefficients": {}}, "at least one of coefficients"),
+    ({"coefficients": {"time": {"min": 2, "max": 3, "address": {"file": "c.csv", "row": "time"}}}}, "include 1"),
+    ({"expect": [_expect("fares", -0.5, 0.1)]}, "there is no fares in changes"),
+    ({"expect": [_expect("fare", -0.5, 0.1)], "today": {}}, "bus moves bus trips, which has no value in today"),
+    ({"expect": [_expect("fare", -0.5, 0.1)], "today": {"bus trips": {"value": 12, "within": 1}}}, "has to be a share"),
+    ({"expect": [_expect("fare", -0.5, 0.1)], "today": {"trams": {"value": 0.1, "within": 0.1}}}, "no output trams"),
+])
+def test_a_mistake_in_search_yaml_is_named(tmp_path, change, says):
+    (tmp_path / "search.yaml").write_text(yaml.safe_dump(_raw(**change)))
+    with pytest.raises(RuntimeError, match=says):
+        read_search_settings([tmp_path])
+
+
+def test_it_is_off_without_its_file(tmp_path):
+    assert read_search_settings([tmp_path]) is None
+    (tmp_path / "search.yaml").write_text("enable: False\n")
+    assert read_search_settings([tmp_path]) is None
+
+
+def test_check_and_verify_know_of_it(files, tmp_path, capsys):
+    spec = _raw(expect=[_expect("fare", -0.5, 0.1)])
+    (tmp_path / "search.yaml").write_text(yaml.safe_dump(spec, sort_keys=False))
+    line = ["-c", str(tmp_path), "-d", str(tmp_path)]
+    assert cli.main(["check", *line]) == 1
+    assert "The search (search.yaml) can't run" in capsys.readouterr().out  # it has no final tables
+    (tmp_path / "settings.yaml").write_text("models: [a, b]\noutput_tables: {h5_store: False, tables: [trips]}\n")
+    cli.main(["check", *line])
+    assert "The search (search.yaml) is on: up to 252 runs of the model, to find time, cost" in capsys.readouterr().out
+    assert cli.main(["verify", *line, "-o", str(tmp_path / "out")]) == 2
+    assert "search.yaml is on" in capsys.readouterr().err
+    (tmp_path / "sensitivity.yaml").write_text("enable: True\n")
+    with pytest.raises(SystemExit, match="sensitivity.yaml is on too: do one at a time"):
+        cli.main(["run", *line, "-o", str(tmp_path / "out")])
+
+
+def test_the_run_command_searches(tmp_path, monkeypatch):
+    """The MTC example, 100 households: two combinations at once, from a checkpoint, and again from what is there."""
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    tour = "tour_mode_choice_coefficients.csv"
+    spec = {
+        "enable": True, "settings": {"households_sample_size": 100},
+        "runs": {"rounds": 1, "combinations": 4, "resets": 1, "at_once": 2, "start_after": "compute_accessibility"},
+        "coefficients": {"time": {"min": 0.5, "max": 2, "address": {"file": tour, "row": "coef_ivt_*"}}},
+        "constants": {"walk": {"moves": "walk tours", "address": {"file": tour, "row": "walk_ASC_*"}}},
+        "changes": {"cost of driving": {"address": [
+            {"file": f"{m}_mode_choice.yaml", "setting": "CONSTANTS.costPerMile"} for m in ("tour", "trip")]}},
+        "outputs": {"walk tours": {"address": 'tours.tour_mode.eq("WALK").mean()'},
+                    "car": {"address": 'trips.trip_mode.str.contains("DRIVEALONE|SHARED").mean()'}},
+        "today": {"walk tours": {"value": 0.2, "within": 0.2}},
+        "expect": [{"when": "cost of driving", "then": "car", "goes": "not up"}]}
+    (configs / "search.yaml").write_text(yaml.safe_dump(spec))
+    line = ["run", "-c", str(configs), "-c", str(MTC / "configs"), "-d", str(MTC / "data"), "-o", str(tmp_path / "out")]
+    monkeypatch.setattr("sys.argv", ["asim_core", *line])
+    monkeypatch.setattr("sys.orig_argv", [sys.executable, "-m", "asim_core", *line])
+    assert cli.main(line) == 0
+    found = tmp_path / "out" / "search"
+    table = pd.read_csv(found / "combinations.csv")
+    assert len(table) == 4 and table.problem.isna().all() and table["car with cost of driving"].notna().all()
+    first = table.iloc[0]
+    with open(found / "runs" / first.folder / "configs" / tour, newline="") as f:
+        written = {r[0]: r[1] for r in csv.reader(f)}
+    assert float(written["coef_ivt_work"]) == pytest.approx(-0.0134 * first.time)
+    log = (found / "runs" / first.folder / "run.log").read_text()
+    assert "resuming after compute_accessibility" in log and "school_location: done" in log
+    before = {p: p.stat().st_mtime_ns for p in (found / "runs").rglob("outputs.json")}
+    assert cli.main(line) == 0  # nothing left to do
+    assert before == {p: p.stat().st_mtime_ns for p in (found / "runs").rglob("outputs.json")}

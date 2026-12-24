@@ -59,6 +59,8 @@ class Model:
         self.calibrates = bool(
             read_settings(self.configs, CALIBRATION_SETTINGS_FILE_NAME, mandatory=False).get("enable")
         )
+        # each run is a normal one, of the model as it is (calibrated already, if it is to be): these are off in it
+        self.off = [SENSITIVITY_SETTINGS_FILE_NAME, *([CALIBRATION_SETTINGS_FILE_NAME] if self.calibrates else [])]
 
     def settings(self, file: str) -> dict:
         """A settings file, with all that it inherits."""
@@ -278,19 +280,16 @@ class RunFiles:
         self.yaml: dict[str, dict] = {}  # by file: the settings that differ
         self.skims_changed = False
 
-    def write(self, config: SensitivityConfig, values: dict) -> None:
-        """Write the files for a run with these values of the inputs."""
+    def write(self, config: SensitivityConfig, values: dict, settings: dict | None = None) -> None:
+        """Write the files for a run with these values of the inputs. ``settings``: more of them."""
         for folder in (self.configs, self.data, self.output):
             folder.mkdir(parents=True)
         for name, i in config.inputs.items():
             if values[name] != i.default:
                 self._apply(i, values[name])
-        self._differ(self.model.settings_file, config.settings)
+        self._differ(self.model.settings_file, {**config.settings, **(settings or {})})
         self._travel_times()
-        # the run itself is a normal one, of the model as it is: calibrated already, if it is to be
-        self.yaml[SENSITIVITY_SETTINGS_FILE_NAME] = {"enable": False}
-        if self.model.calibrates:
-            self.yaml[CALIBRATION_SETTINGS_FILE_NAME] = {"enable": False}
+        self.yaml |= {file: {"enable": False} for file in self.model.off}
         for file, content in self.yaml.items():
             path = self.configs / file
             path.parent.mkdir(parents=True, exist_ok=True)

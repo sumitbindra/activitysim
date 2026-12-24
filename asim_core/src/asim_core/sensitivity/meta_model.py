@@ -61,6 +61,18 @@ class _Formula:
     def __call__(self, x: np.ndarray) -> np.ndarray:
         return self.surface.predict(x) * self.size + self.mean
 
+    def with_error(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The estimates, and how far off each could be, as one standard deviation: of what the
+        model gives there without the part that is chance (``noise``)."""
+        y, error = self.surface.predict(x, return_std=True)
+        error = np.sqrt(np.maximum(error**2 - self.surface.kernel_.k2.noise_level, 0))
+        return y * self.size + self.mean, error * self.size
+
+    @property
+    def noise(self) -> float:
+        """How much one run's output is off by chance: one standard deviation."""
+        return float(np.sqrt(self.surface.kernel_.k2.noise_level)) * self.size
+
 
 class MetaModel:
     def __init__(self, config: SensitivityConfig, plan: pd.DataFrame, results: pd.DataFrame):

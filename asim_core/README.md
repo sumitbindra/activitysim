@@ -309,7 +309,74 @@ What to know next to 1.x:
   too, if none of the steps it changes come before it. The steps it runs
   leave no checkpoints: it keeps its own place.
 
-## 7. Not supported yet
+## 7. Search for coefficients
+
+Calibration sets one constant for each number that the model has to match
+today. It can't say whether the other coefficients are right, such as how much
+a minute or a dollar counts: with many values of those, the model matches
+today and then responds differently to a change. A `search.yaml` with
+`enable: True` looks for the values that make it respond as it should:
+
+```yaml
+enable: True
+runs:
+  rounds: 3
+  combinations: 24                     # in each round; 8 for each coefficient if not given
+  at_once: 3
+  start_after: compute_accessibility   # optional: a step before everything that changes
+
+coefficients:                          # what to look for: times what the model has, from min to max
+  travel time:
+    min: 0.3
+    max: 3
+    address: {file: tour_mode_choice_coefficients.csv, row: coef_ivt_*}
+
+constants:                             # reset for every combination, so that it matches today
+  transit:
+    moves: transit tours
+    address: {file: tour_mode_choice_coefficients.csv, row: walk_transit_ASC_*}
+
+today:
+  transit tours: {value: 0.091, within: 0.006}
+
+changes:                               # what the rules are about; each is raised by 10%
+  transit fare:
+    address: {file: constants.yaml, setting: fare_factor}
+
+outputs:
+  transit tours:
+    address: tours.tour_mode.str.contains("TRANSIT|WALK_L").mean()
+
+expect:
+  - when: transit fare
+    then: transit tours
+    goes: down
+    elasticity: [-0.9, -0.2]
+```
+
+For each combination of coefficients, the constants are reset until the model
+matches today. Then each change is made alone, and the size of the response is
+compared with the rule. An output under `today` that no constant moves, such as
+transit's share of long trips, is something to judge by too. After each round a
+meta-model rules out the values that can't do all of it, and the next round
+tries what is left. The results are in `output/search/`:
+
+- `left.csv`: the range that is left of each coefficient, and of each two
+  multiplied or divided. Rules often say more about those.
+- `versions.csv`: the combinations that did all that was asked, the closest to
+  the model's own values first. The coefficient files of each are in
+  `runs/<folder>/configs`.
+- `combinations.csv`: every combination that was run.
+
+A wide range that is left means that the rules don't say more than that: other
+evidence is needed to choose. After each round the log says how much each rule
+and each output of today rules out by itself. One that rules out nothing isn't
+helping to choose. When nothing is left, the log says which rules
+were met and which weren't. It needs the `sensitivity` extra, and as with
+sensitivity tests the model's own files aren't changed, and the same command
+again does only the runs that are left.
+
+## 8. Not supported yet
 
 `override_hh_ids`, annotations of tours and trips outside mode choice,
 Parquet skim files, three-zone (TAP) systems, estimation, and peak-memory
@@ -330,6 +397,7 @@ run.
 | `src/asim_core/cli.py`, `runner.py`, `multiprocess.py`, `bridge.py`, `extension.py` | The run command, running steps in order or in processes, 1.x's code for the steps asim_core doesn't have, and a region's own steps. |
 | `src/asim_core/sensitivity/` | Sensitivity testing: which runs to make, each run's own files, the runs, the meta-model and the report. The same modules as 1.x's `core/sensitivity`. |
 | `src/asim_core/checkpoints.py` | The tables kept after each step, and starting a run from them. |
+| `src/asim_core/search/` | The search for coefficients that make the model respond as it should, with the sensitivity tests' runs. |
 | `src/asim_core/model_run.py`, `calibration/` | Running a stretch of the steps from any point of a run, and calibration, which is built on it. |
 | `example_extensions/` | Example models' own steps written for asim_core (SANDAG's, SEMCOG's). |
 | `harness/` | Scripts that run 1.x and compare its outputs with asim_core's (these import 1.x). |
