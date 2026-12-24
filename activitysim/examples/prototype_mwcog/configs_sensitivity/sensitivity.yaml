@@ -40,7 +40,7 @@ inputs:
     min: 0
     max: 4
     address: {file: LU_taz3722_rnd91a_2018_adj_enrollment.csv, column: PRKCST}
-  driving cost per mile:
+  auto operating cost:
     ptype: uncertainty
     desc: Cents per mile, for fuel and upkeep
     min: 10

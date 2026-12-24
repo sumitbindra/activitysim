@@ -242,8 +242,9 @@ Reading the Report
 - **One input at a time** has a small chart for each input and output.
 - **All inputs varied at once** has the lowest and highest value of every output.
 
-These are parts of the report of the MWCOG example, which is explained under
-`Two Examples`_. The two tables have six of its eleven outputs.
+These are parts of the report of the MWCOG example, with six of its eleven outputs in
+the table. `Two Examples`_ explains the example, and has the charts with one input at a
+time.
 
 .. image:: ../images/sensitivity-report-top.png
    :width: 600
@@ -251,9 +252,6 @@ These are parts of the report of the MWCOG example, which is explained under
 
 .. image:: ../images/sensitivity-report-meta-model.png
    :alt: How much each input matters for each output, and how close the meta-model is to the model
-
-.. image:: ../images/sensitivity-report-one-input.png
-   :alt: A small chart for each input and output. Cars per household go up as people and households do
 
 Everything is in ``output/sensitivity``:
 
@@ -276,12 +274,130 @@ are left out, because many of those would fail too.
 Two Examples
 ============
 
-These are test models that come with ActivitySim or are used to test it. They are small
-parts of a region, and **not the agencies' production models**. What follows are
-potential issues identified in the test models, to show what sensitivity tests can find.
+In the first one the model responds the way one would expect. In the second one it
+doesn't, and the tests show where. Both are examples that come with ActivitySim, and
+**not the agencies' production models**.
 
-More people and car ownership: the MWCOG example
-------------------------------------------------
+What works: auto operating cost in the MTC example
+--------------------------------------------------
+
+Do people drive less when driving costs more? Auto operating cost is what a mile costs
+the driver, for fuel and upkeep. In this model it is the setting ``costPerMile``. Both
+mode choice models have it in a file of their own, so one input changes the two together.
+
+This is the example with the full Bay Area. In the small MTC example trips are too short
+for the cost of a mile to matter much. This command makes the folder
+``prototype_mtc_full`` with the model, and downloads its data, about 1 GB. A run needs
+about 9 GB of memory.
+
+.. code-block:: bash
+
+   activitysim create -e prototype_mtc_full -d .
+
+This is the whole ``sensitivity.yaml``. It goes in a folder ``configs_sensitivity`` in
+there, and is run as in the `Quick Start`_:
+
+.. code-block:: yaml
+
+   enable: True
+
+   scope:
+     name: Auto operating cost, full Bay Area
+
+   settings:
+     households_sample_size: 10000
+
+   runs:
+     one_at_a_time: 4     # 10, 20, 30 and 40 cents
+     together: 0          # with one input there is nothing to mix
+
+   inputs:
+     auto operating cost:
+       ptype: uncertainty
+       desc: Cents per mile, for fuel and upkeep
+       min: 10
+       max: 40
+       address:
+         - {file: tour_mode_choice.yaml, setting: CONSTANTS.costPerMile}
+         - {file: trip_mode_choice.yaml, setting: CONSTANTS.costPerMile}
+
+   outputs:
+     miles driven per person:
+       desc: Drive-alone trips, in midday distances
+       address: >-
+         skim("SOV_DIST__MD", trips.origin, trips.destination)[
+         trips.trip_mode.str.startswith("DRIVEALONE")].sum() / len(persons)
+     drive-alone tours:
+       desc: Share of tours
+       address: tours.tour_mode.str.startswith("DRIVEALONE").mean()
+     shared-ride tours:
+       desc: Share of tours
+       address: tours.tour_mode.str.startswith("SHARED").mean()
+     transit tours:
+       desc: Share of tours, walking or driving to transit
+       address: tours.tour_mode.str.contains("^(?:WALK|DRIVE)_").mean()
+     walk and bike tours:
+       desc: Share of tours
+       address: tours.tour_mode.isin(["WALK", "BIKE"]).mean()
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 15 15 15 15 15
+
+   * - Auto operating cost, a mile
+     - Miles driven per person
+     - Drive-alone tours
+     - Shared-ride tours
+     - Transit tours
+     - Walk and bike tours
+   * - 10 cents
+     - 12.1
+     - 38.3%
+     - 41.6%
+     - 8.2%
+     - 9.0%
+   * - 18.29 cents, today's
+     - 11.1
+     - 37.8%
+     - 40.5%
+     - 9.1%
+     - 9.6%
+   * - 20 cents
+     - 10.9
+     - 37.7%
+     - 40.2%
+     - 9.3%
+     - 9.7%
+   * - 30 cents
+     - 9.8
+     - 36.8%
+     - 39.1%
+     - 10.3%
+     - 10.6%
+   * - 40 cents
+     - 8.9
+     - 35.8%
+     - 37.8%
+     - 11.4%
+     - 11.6%
+
+.. image:: ../images/sensitivity-report-auto-operating-cost.png
+   :width: 520
+   :alt: As auto operating cost goes up, miles driven, drive-alone tours and shared-ride tours fall, and transit, walk and bike tours rise
+
+**This is what one would expect.** At every step up in cost, people drive fewer miles,
+make fewer tours by car, alone or sharing a ride, and make more by transit, on foot and
+by bike.
+
+The size is reasonable too. From today's cost to 20 cents is 9% more, and takes 2% off
+the miles driven, an elasticity of -0.19. Over the whole range it is between -0.15 and
+-0.28. British guidance for testing models expects -0.15 to -0.35 (`TAG Unit M2.1
+<https://www.gov.uk/government/publications/tag-unit-m2-1-variable-demand-modelling>`_).
+That is for all car miles and the cost of fuel alone. Here it is the miles of drive-alone
+trips, and the cost has upkeep in it, so the two are close but not the same measure.
+
+What to look into: more people and car ownership in the MWCOG example
+---------------------------------------------------------------------
 
 What happens to car ownership when more people live in the same place? This input
 multiplies the households and the population of every zone. Jobs and land stay as they
@@ -330,6 +446,12 @@ are, so every zone gets denser. The whole file is
      - 7%
      - 78%
 
+.. image:: ../images/sensitivity-report-one-input.png
+   :alt: A small chart for each input and output. In the first column, cars per household go up as people and households do
+
+The first column of the picture has these runs, and the top left chart is cars per
+household. The other columns are the other inputs of the example.
+
 People drive less in a denser place, which is what one would expect. But with half again
 as many people and households, each household owns 22% more cars, and with three times as
 many, 58% more. The share of households with two cars goes from 24% to 55%. That is not
@@ -352,66 +474,6 @@ Travel times by road stay as they are today, so busier roads are not in these nu
 
 A model can match today's numbers and still have an issue like this, as it only shows
 when more people move in.
-
-Price of a transit pass: the SANDAG ABM3 example
-------------------------------------------------
-
-Do fewer people buy a monthly transit pass when it costs more? This uses the `example of
-SANDAG's ABM3 model <https://github.com/ActivitySim/sandag-abm3-example>`_, with 5,000
-households, and starts the way that model always does, with its own steps:
-
-.. code-block:: yaml
-
-   enable: True
-
-   scope:
-     name: Price of a monthly transit pass
-
-   settings:
-     households_sample_size: 5000
-
-   runs:
-     one_at_a_time: 6     # $0, 100, 200, 300, 400 and 500
-     together: 0          # with one input there is nothing to mix
-
-   inputs:
-     monthly pass price:
-       ptype: lever
-       desc: Dollars a month. It is $100 today
-       min: 0
-       max: 500
-       address: {file: constants.yaml, setting: monthly_transit_pass_cost}
-
-   outputs:
-     people with a transit pass:
-       address: persons.transit_pass_ownership.astype(bool).mean()
-
-.. list-table::
-   :header-rows: 1
-   :widths: 28 36 36
-
-   * - Monthly price
-     - People with a pass, as it is
-     - People with a pass, with the price in cents
-   * - $0
-     - 40.7%
-     - 46.2%
-   * - $100, today's
-     - 40.7%
-     - 40.7%
-   * - $500
-     - 40.7%
-     - 20.2%
-
-As it is, one person of 7,780 changes their mind between a free pass and one for $500.
-
-**Potential issue identified:** the price and the fares may be in different units. In
-``transit_pass_ownership.csv`` the price is in dollars and divided by 60. In trip mode
-choice, fares are in cents. The coefficient is the one for work trips in both, so a dollar
-of the pass counts 6,000 times less than a dollar of fare. The last column has the price in
-cents too, counted from today's $100 so that today's result stays the same.
-
-Whether that is on purpose is for the people who look after the model to say.
 
 
 How It Works
