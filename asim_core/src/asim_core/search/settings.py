@@ -111,15 +111,21 @@ class SearchConstant(_Addressed):
 class SearchChange(_Addressed):
     """What a rule is about."""
 
-    times: float = Field(default=1 + NEAR, gt=0)
-    """What today's value is multiplied by. An elasticity is then between the two."""
+    times: float | list[float] = Field(default_factory=lambda: [1 + NEAR])
+    """What today's value is multiplied by. An elasticity is then between the two. With
+    several, a rule has to hold at each, and from each to the next."""
 
-    @field_validator("times")
+    @field_validator("times", mode="after")
     @classmethod
     def check_times(cls, v):
-        if v == 1:
+        v = v if isinstance(v, list) else [v]
+        if 1 in v:
             raise ValueError("1 changes nothing")
-        return v
+        if not v or min(v) <= 0 or len(set(v)) < len(v):
+            raise ValueError("needs numbers above 0, each different")
+        if min(v) < 1 < max(v):
+            raise ValueError("give either numbers above 1 or numbers below 1: a rule is followed away from today")
+        return sorted(v, key=lambda t: abs(t - 1))
 
 
 class SearchToday(_Settings):
@@ -193,7 +199,9 @@ class SearchConfig(_Settings):
         """The same, as inputs and outputs of the sensitivity tests, whose runs these are."""
         inputs = {}
         for name, c in self.coefficients.items():
-            inputs[name] = _input(model, c, None, min=c.min, max=c.max)
+            # what the model has now can be outside the limits, when it is what is wrong
+            inputs[name] = _input(model, c, None, **({"min": -1e12, "max": 1e12} if c.change == "set"
+                                                     else {"min": c.min, "max": c.max}))
         for name, c in self.constants.items():
             inputs[name] = _input(model, c, "add", min=-FURTHEST, max=FURTHEST)
         for name, c in self.changes.items():

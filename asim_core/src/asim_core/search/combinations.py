@@ -9,11 +9,13 @@ that a rule is about is made, alone, with the constants left where they are.
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from ..sensitivity.execution import Runner
+from ..sensitivity.settings import SensitivityExpectation
 from .settings import FURTHEST, SearchConfig
 
 
@@ -34,12 +36,24 @@ class Limit:
         return self.low <= value <= self.high
 
 
+def steps(config: SearchConfig, rule: SensitivityExpectation) -> list[tuple[str, float, float, bool]]:
+    """What a rule is judged by: a name, from how many times today's value, to how many, and if its size counts.
+    The size is from today to each change. With several changes the direction also has to hold from each to the
+    next, or a response that turns around halfway would pass."""
+    name, times = f"{rule.then} with {rule.when}", config.changes[rule.when].times
+    if len(times) == 1:
+        return [(name, 1.0, times[0], True)]
+    return ([(f"{name} x{t:g}", 1.0, t, True) for t in times]
+            + [(f"{name} x{a:g} to x{b:g}", a, b, False) for a, b in itertools.pairwise(times)])
+
+
 def limits(config: SearchConfig) -> list[Limit]:
     """The size of each response, in percent for each percent, and today's outputs that no constant moves."""
     found, moved = [], {c.moves for c in config.constants.values()}
     for e in config.expect:
-        low, high = e.elasticity or ((-np.inf, 0) if e.goes in ("down", "not up") else (0, np.inf))
-        found.append(Limit(f"{e.then} with {e.when}", low, high))
+        way = (-np.inf, 0) if e.goes in ("down", "not up") else (0, np.inf)
+        found += [Limit(name, *(e.elasticity or way if size_counts else way))
+                  for name, _, _, size_counts in steps(config, e)]
     return found + [Limit(name, t.value - t.within, t.value + t.within)
                     for name, t in config.today.items() if name not in moved]
 
@@ -89,9 +103,9 @@ class _Resets:
         return {n: round(float(v), 4) for n, v in zip(self.moves, to, strict=True)}
 
 
-def raised(config: SearchConfig, inputs: dict, name: str) -> float:
+def raised(inputs: dict, name: str, times: float) -> float:
     """The value of what a rule is about, once it is changed."""
-    return float(f"{inputs[name].default * config.changes[name].times:.6g}")
+    return float(f"{inputs[name].default * times:.6g}")
 
 
 def try_out(config: SearchConfig, runner: Runner, coefficients: dict, constants: dict) -> Combination:
@@ -112,14 +126,16 @@ def try_out(config: SearchConfig, runner: Runner, coefficients: dict, constants:
         c.constants = resets.next(c.constants, c.today)
     changed = {}
     for name in dict.fromkeys(e.when for e in config.expect):
-        run = runner.measure({**coefficients, **c.constants, **as_is, name: raised(config, inputs, name)})
-        if run["problem"]:
-            c.problem = run["problem"]
-            return c
-        changed[name] = run["values"]
+        changed[name, 1.0] = c.today
+        for times in config.changes[name].times:
+            run = runner.measure({**coefficients, **c.constants, **as_is, name: raised(inputs, name, times)})
+            if run["problem"]:
+                c.problem = run["problem"]
+                return c
+            changed[name, times] = run["values"]
     for e in config.expect:
-        now, then = c.today.get(e.then, 0.0), changed[e.when].get(e.then, 0.0)
-        size = np.log(then / now) / np.log(config.changes[e.when].times) if now > 0 and then > 0 else np.nan
-        c.measured[f"{e.then} with {e.when}"] = float(size)
+        for name, a, b, _ in steps(config, e):
+            now, then = (changed[e.when, times].get(e.then, 0.0) for times in (a, b))
+            c.measured[name] = float(np.log(then / now) / np.log(b / a)) if now > 0 and then > 0 else np.nan
     c.measured |= {limit.name: c.today[limit.name] for limit in limits(config) if limit.name not in c.measured}
     return c

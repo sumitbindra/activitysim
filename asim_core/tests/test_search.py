@@ -169,6 +169,41 @@ def test_the_size_of_a_response_is_between_today_and_the_change(files):
     assert c.measured["bus trips with fare"] == pytest.approx(np.log(ratio) / np.log(3))
 
 
+def test_a_rule_at_several_sizes_of_change(files):
+    """A response that turns around halfway fails, though from today to the largest change it is right."""
+    raw = _raw(expect=[_expect("fare", -0.5, 10)])
+    raw["changes"]["fare"]["times"] = [4, 1.5, 2]
+    config = SearchConfig.model_validate(raw)
+
+    class TurnsAround(Small):
+        def bus(self, v):
+            return super().bus({**v, "fare": {4.0: 1.8}.get(v["fare"], v["fare"])})
+
+    asked = limits(config)
+    assert [limit.name.removeprefix("bus trips with fare ") for limit in asked] == [
+        "x1.5", "x2", "x4", "x1.5 to x2", "x2 to x4"]
+    assert [str(limit) for limit in asked[-2:]] == ["below 0", "below 0"]
+    at = {"time": 1.0, "cost": 1.0}, {"bus": 0.0}
+    c, turns = try_out(config, Small(config, files), *at), try_out(config, TurnsAround(config, files), *at)
+    assert all(limit.holds(c.measured[limit.name]) for limit in asked)
+    assert [limit.name for limit in asked if not limit.holds(turns.measured[limit.name])] == [
+        "bus trips with fare x2 to x4"]
+    assert search.number_of_runs(config) == 3 * 12 * (1 + 5 + 3)
+
+
+def test_the_limits_can_leave_out_what_the_model_has(files, tmp_path):
+    """Today's coefficient has the wrong sign: only what is below 0 is searched."""
+    (tmp_path / "c.csv").write_text("coefficient_name,value\ntime,-0.05\ncost,0.5\nbus_a,1\nbus_b,0.5\n")
+    raw = _raw(expect=[_expect("fare", -0.5, 0.1)])
+    raw["coefficients"]["cost"] = {"min": -3, "max": -0.1,
+                                   "address": {"file": "c.csv", "row": "cost", "change": "set"}}
+    config = SearchConfig.model_validate(raw)
+    inputs = config.as_inputs(files)
+    set_defaults(files, inputs)
+    assert inputs.inputs["cost"].default == 0.5
+    assert Narrowing(config, limits(config)).ranges.low[1] == -3
+
+
 def test_shares_of_different_wholes_are_reset_in_groups():
     """Two groups of people, each with its own three modes: the shares add up to more than 1."""
     wanted = {"work bus": 0.3, "work walk": 0.2, "school bus": 0.5, "school walk": 0.4}
@@ -213,6 +248,7 @@ def test_a_pattern_stands_for_several_rows(files):
     ({"coefficients": {"time": {"min": 2, "max": 3, "address": {"file": "c.csv", "row": "time"}}}}, "include 1"),
     ({"coefficients": {"time": {"min": -2, "max": 3, "address": {"file": "c.csv", "row": "time"}}}}, "change: set"),
     ({"changes": {"fare": {"times": 1, "address": {"file": "m.yaml", "setting": "x"}}}}, "1 changes nothing"),
+    ({"changes": {"fare": {"times": [0.5, 2], "address": {"file": "m.yaml", "setting": "x"}}}}, "away from today"),
     ({"expect": [_expect("fares", -0.5, 0.1)]}, "there is no fares in changes"),
     ({"expect": [_expect("fare", -0.5, 0.1)], "today": {}}, "bus moves bus trips, which has no value in today"),
     ({"expect": [_expect("fare", -0.5, 0.1)], "today": {"bus trips": {"value": 12, "within": 1}}}, "has to be a share"),

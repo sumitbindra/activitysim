@@ -34,8 +34,8 @@ def check(model: Model, config: SearchConfig) -> SensitivityConfig:
     """Stop before the long runs if they couldn't work; returns what the runs are."""
     inputs = config.as_inputs(model)
     check_tests(model, inputs)
-    for name in config.changes:
-        if raised(config, inputs.inputs, name) == inputs.inputs[name].default:
+    for name, change in config.changes.items():
+        if raised(inputs.inputs, name, change.times[0]) == inputs.inputs[name].default:
             raise RuntimeError(f"changes: {name} is 0 today, so it can't be changed by multiplying it")
     if config.runs.start_after and config.runs.start_after not in model.top["models"]:
         raise RuntimeError(f"start_after: there is no {config.runs.start_after} in the model's steps")
@@ -44,7 +44,8 @@ def check(model: Model, config: SearchConfig) -> SensitivityConfig:
 
 def number_of_runs(config: SearchConfig) -> int:
     """The most runs that the search can take."""
-    return config.runs.rounds * config.each_round * (1 + config.runs.resets + len({e.when for e in config.expect}))
+    changes = sum(len(config.changes[name].times) for name in {e.when for e in config.expect})
+    return config.runs.rounds * config.each_round * (1 + config.runs.resets + changes)
 
 
 def run_search(model: Model, config: SearchConfig, args: argparse.Namespace, output: Path, start_dir: str) -> list:
