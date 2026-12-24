@@ -86,6 +86,7 @@ class Runner:
         skip_failed_choices: bool = False,
         fraction_of_failed_choices_allowed: float = 0.001,
         on_step_done=None,
+        checkpoints=None,
     ):
         """
         ``engine`` picks the implementation of each swappable piece for all
@@ -102,12 +103,15 @@ class Runner:
         on by default there; skipped.py), up to
         ``fraction_of_failed_choices_allowed`` of the households.
         ``on_step_done(step, seconds)``: called as each step finishes.
+        ``checkpoints``: where the tables are kept after each step
+        (``checkpoints.py``; None: they aren't).
         """
         from .skipped import SkippedHouseholds
 
         # the households set aside in this process (1.x: in a multiprocess run, each group's own)
         self.skipped = SkippedHouseholds(skip_failed_choices, fraction_of_failed_choices_allowed)
         self.on_step_done = on_step_done
+        self.checkpoints = checkpoints
         self.skims = skims
         self.declared_skims = declared_skims
         self.processes = processes
@@ -282,6 +286,8 @@ class Runner:
                 reloaded = False
             self.history.append(StepRecord(step, datetime.now(), {t: list(store[t].column_names) for t in written},
                                            skims))
+            if self.checkpoints is not None:
+                self.checkpoints.save(step, store, self.history, self.skipped)
 
         manifest = {
             "start": start_note,
