@@ -183,7 +183,50 @@ zone numbers when it writes the trip matrices, so trips are left out, often
 all of them (38 in the [1.x findings](../asim1_findings/README.md)). asim_core
 writes the same matrices as with the original numbers.
 
-## 5. Calibrate a model
+## 5. Test how the model responds
+
+A run whose configs hold a `sensitivity.yaml` with `enable: True` doesn't run
+the model once: it runs it many times with some inputs changed, and reports
+what the outputs did. The file names the inputs, their ranges and the outputs:
+
+```yaml
+enable: True
+
+inputs:
+  driving cost per mile:
+    ptype: uncertainty
+    min: 10
+    max: 40
+    address: {file: constants.yaml, setting: costPerMile}
+
+outputs:
+  drive-alone tours:
+    address: tours.tour_mode.str.startswith("DRIVEALONE").mean()
+```
+
+```bash
+uv pip install 'asim_core[sensitivity]'
+asim_core check -c sensitivity -c configs -d data   # the number of runs, and what would stop them
+asim_core run -c sensitivity -c configs -d data -o output
+```
+
+Each input is changed by itself first, then all of them together. A
+meta-model, a quick stand-in for the model learned from those runs, then says
+which inputs matter and what leads to an outcome you ask about. The results
+are `report.html` and `results.csv` in `output/sensitivity/`. The model's own
+files aren't changed, and the same command again does only the runs that are
+left.
+
+`src/asim_core/sensitivity/settings.py` describes every setting. 1.x's own
+sensitivity testing (proposed, not in a release yet) reads the same file, and
+makes the same runs, with the same results and report. What is different here:
+
+- **Travel times** are converted from OMX once for all the runs that don't
+  change them. A run that does change them converts its own.
+- `asim_core check` reads the file too, and finds a wrong address, a range
+  without today's value and the like before anything runs.
+
+## 6. Calibrate a model
 
 A run whose configs hold a `calibration.yaml` with `enable: True` calibrates
 the model first, as 1.x's does (a version after 1.6; its
@@ -224,7 +267,7 @@ What to know next to 1.x:
   says so and leaves them out.
 - `resume_after` isn't supported.
 
-## 6. Not supported yet
+## 7. Not supported yet
 
 `override_hh_ids`, annotations of tours and trips outside mode choice,
 Parquet skim files, three-zone (TAP) systems, starting a run from asim_core's
@@ -243,6 +286,7 @@ partial model, and `asim_core check` lists them before a run.
 | `src/asim_core/logit.py`, `random.py`, `seams.py` | Utilities, probabilities and choices with 1.x's arithmetic; 1.x's random number streams; the registry of these pieces (`seams.py`). |
 | `src/asim_core/components/` | The model steps. |
 | `src/asim_core/cli.py`, `runner.py`, `multiprocess.py`, `bridge.py`, `extension.py` | The run command, running steps in order or in processes, 1.x's code for the steps asim_core doesn't have, and a region's own steps. |
+| `src/asim_core/sensitivity/` | Sensitivity testing: which runs to make, each run's own files, the runs, the meta-model and the report. The same modules as 1.x's `core/sensitivity`. |
 | `src/asim_core/model_run.py`, `calibration/` | Running a stretch of the steps from any point of a run, and calibration, which is built on it. |
 | `example_extensions/` | Example models' own steps written for asim_core (SANDAG's, SEMCOG's). |
 | `harness/` | Scripts that run 1.x and compare its outputs with asim_core's (these import 1.x). |

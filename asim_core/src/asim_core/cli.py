@@ -177,6 +177,7 @@ def imported_extensions() -> list[str]:
 def verify_model(args) -> int:
     """``asim_core verify``: the region's asim_core steps against the same steps run by 1.x's code."""
     from .extension import verify_steps
+    from .spec.legacy import read_settings
 
     working, configs, _, ext = _model_paths(args)
     model_args = ["-w", str(working), "-s", args.settings_file]
@@ -196,6 +197,10 @@ def verify_model(args) -> int:
     models = list(_read_settings_file(args, configs).get("models") or [])
     if _calibration(configs, models) != (None, []):
         print("asim_core verify: calibration.yaml is on, so the first run would change the model for the second: "
+              "leave its folder out, or say enable: False in it", file=sys.stderr)
+        return 2
+    if read_settings(configs, "sensitivity.yaml", mandatory=False).get("enable"):
+        print("asim_core verify: sensitivity.yaml is on, so each of the two runs would be all of its tests: "
               "leave its folder out, or say enable: False in it", file=sys.stderr)
         return 2
     try:
@@ -297,6 +302,46 @@ def _calibration(configs, models, output_dir=None) -> tuple:
     return config, [] if config is None else calibration_problems(config, configs, models, output_dir)
 
 
+def _sensitivity(args, configs, data_dirs):
+    """The run's sensitivity tests (sensitivity.yaml), as (what runs them, the model, their settings), or None."""
+    from .sensitivity import read_sensitivity_settings
+
+    try:
+        config = read_sensitivity_settings(configs)
+    except ValueError as err:
+        raise RuntimeError(str(err)) from err
+    if config is None:
+        return None
+    try:
+        from .sensitivity import orchestrator
+        from .sensitivity.inputs import Model
+    except ImportError as err:
+        raise RuntimeError(f"they need {err.name}: uv pip install 'asim_core[sensitivity]'") from None
+    return orchestrator, Model(configs, data_dirs, args.settings_file, config.settings), config
+
+
+def _run_sensitivity(args, configs, data_dirs, output_dir, start_dir) -> bool:
+    """Run the sensitivity tests in place of the model, if there are any."""
+    try:
+        tests = _sensitivity(args, configs, data_dirs)
+        if tests is None:
+            return False
+        orchestrator, model, config = tests
+        orchestrator.run_sensitivity_tests(model, config, args, output_dir, start_dir, _processes(args, model.top))
+    except RuntimeError as err:
+        raise SystemExit(f"asim_core: sensitivity tests: {err}") from err
+    return True
+
+
+def _processes(args, settings) -> int:
+    """How many processes a run uses."""
+    from .cpus import run_processes
+
+    if args.multiprocess not in (False, None, -1):
+        return args.multiprocess
+    return run_processes({**settings, "multiprocess": True} if args.multiprocess == -1 else settings)
+
+
 def _worker_steps(settings, models, args) -> set[str]:
     """The steps a multiprocess run runs in worker processes (groups sliced by households)."""
     if not (bool(settings.get("multiprocess")) or args.multiprocess not in (False, None)):
@@ -338,8 +383,8 @@ def check_model(args) -> int:
 def _check_model(args, settings_dir: Path) -> int:
     from .bridge import asim1_available
 
-    working, configs, data_dirs, ext = _model_paths(args)
-    configs = _with_settings_file(args, configs, settings_dir)
+    working, folders, data_dirs, ext = _model_paths(args)
+    configs = _with_settings_file(args, folders, settings_dir)
     settings, models, _, spec, components, not_built = _plan(args, configs, data_dirs, ext, working / "output")
     blocked = _cross_process(configs, models, components, _worker_steps(settings, models, args))
     rows = []
@@ -381,6 +426,16 @@ def _check_model(args, settings_dir: Path) -> int:
     elif calibration is not None:
         lines.append("\nCalibration (calibration.yaml) is on: a run changes the coefficients of "
                      + ", ".join(calibration.run.calibrate_models) + " in the configs folders")
+    try:
+        tests = _sensitivity(args, folders, data_dirs)
+        if tests is not None:
+            orchestrator, model, config = tests
+            said = orchestrator.check(model, config, _processes(args, model.top))
+            lines.append(f"\nSensitivity tests (sensitivity.yaml) are on: up to {orchestrator.number_of_runs(config)} "
+                         "runs of the model" + "".join(f"\n  {s}" for s in said))
+    except RuntimeError as err:
+        lines.append(f"\nSensitivity tests (sensitivity.yaml) can't run: {err}")
+        status = 1
     startup, status_startup = _startup_check(models, components)
     lines += startup
     status = max(status, status_startup)
@@ -488,6 +543,7 @@ def run_model(args) -> int:
     if args.resume:
         raise SystemExit("asim_core: resuming after a step isn't supported yet")
     working, configs, data_dirs, ext = _model_paths(args)
+    folders, start_dir = configs, os.getcwd()
     os.chdir(working)  # relative paths in the settings (e.g. network_cache_dir) as 1.x reads them
     output_dir = working / (args.output or "output")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -496,6 +552,8 @@ def run_model(args) -> int:
     if log_file:
         log.open_file(log.log_file_path(output_dir, log_file["name"]), log_file)
     try:
+        if _run_sensitivity(args, folders, data_dirs, output_dir, start_dir):
+            return 0
         return _run(args, working, configs, data_dirs, ext, output_dir)
     except SystemExit as stop:
         if isinstance(stop.code, str):
