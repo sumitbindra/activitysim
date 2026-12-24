@@ -1,0 +1,81 @@
+# Sensitivity tests of the MWCOG example. See the users guide, "Sensitivity Testing".
+#
+#   activitysim run -c configs_sensitivity -c configs -d data -o output
+#
+# This is the small test model that comes with ActivitySim, not MWCOG's production model.
+enable: True
+
+scope:
+  name: MWCOG example, density and four more inputs
+  desc: >-
+    The test model of downtown Washington that comes with ActivitySim, not MWCOG's
+    production model. The ranges are wide on purpose, to see where the model stops
+    behaving as it does today.
+
+# for every run, on top of settings.yaml
+settings:
+  households_sample_size: 6000
+
+runs:
+  one_at_a_time: 5
+  together: 50
+  checks: 10
+  at_once: 1 # more is faster, if there is the memory for it
+random_seed: 1234
+
+inputs:
+  density:
+    ptype: lever
+    desc: Times as dense, the same people and jobs on less land
+    min: 0.5
+    max: 5
+    address: {file: LU_taz3722_rnd91a_2018_adj_enrollment.csv, column: LANDAREA, change: divide}
+  parking cost:
+    ptype: lever
+    desc: Times today's daily parking cost
+    min: 0
+    max: 4
+    address: {file: LU_taz3722_rnd91a_2018_adj_enrollment.csv, column: PRKCST}
+  driving cost per mile:
+    ptype: uncertainty
+    desc: Cents per mile, for fuel and upkeep
+    min: 10
+    max: 60
+    address: {file: constants.yaml, setting: costPerMile}
+  transit wait:
+    ptype: lever
+    desc: Times today's first and transfer waits
+    min: 0.25
+    max: 3
+    address: {file: skims.omx, matrix: ["*_IWAIT__*", "*_XWAIT__*"]}
+  income:
+    ptype: uncertainty
+    desc: Times today's household income
+    min: 0.5
+    max: 2
+    address: {file: combined_synthetic_hh_2018.csv, column: hhincadj}
+
+outputs:
+  cars per household:
+    address: households.auto_ownership.mean()
+  households by number of cars:
+    address: households.auto_ownership.value_counts(normalize=True)
+  tours per person:
+    address: len(tours) / len(persons)
+  drive-alone tours:
+    desc: Share of tours
+    address: tours.tour_mode.str.startswith("DRIVEALONE").mean()
+  walk tours:
+    desc: Share of tours
+    address: (tours.tour_mode == "WALK").mean()
+  transit tours:
+    desc: Share of tours, walking or driving to transit
+    address: tours.tour_mode.str.contains("^(?:WALK|PNR|KNR)_").mean()
+  miles driven per person:
+    desc: Drive-alone trips, in midday distances
+    address: >-
+      skim("SOV_DIST__MD", trips.origin, trips.destination)[trips.trip_mode.str.startswith("DRIVEALONE")].sum() / len(persons)
+
+what_leads_to:
+  - cars per household > 1.5
+  - drive-alone tours < 0.05

@@ -1,0 +1,404 @@
+.. _sensitivity:
+
+===================
+Sensitivity Testing
+===================
+
+How does the model respond when fares double, or when a place gets twice as dense?
+Sensitivity testing runs the model many times with different inputs, and reports what
+the outputs do. Use it to see whether a model responds to policy the way it should,
+before the model is used to answer a policy question.
+
+You say which inputs to vary, over which range, and which outputs to report.
+ActivitySim does the rest:
+
+1. It runs the model as it is today.
+2. It changes one input at a time, from its lowest to its highest value.
+3. It changes every input at once, in many different mixes.
+4. It makes a **meta-model** from those: a formula that gives nearly the model's
+   outputs, at once instead of after a run. It shows how much each input matters, and
+   what leads to a result that you ask about.
+5. It runs the model a few more times, to see how close the meta-model is.
+6. It writes a report, one web page, and a table with every run.
+
+The report says what the model does. Whether that is right is for you to judge.
+
+
+Quick Start
+===========
+
+Try it with the MTC example:
+
+.. code-block:: bash
+
+   cd activitysim/examples/prototype_mtc
+   activitysim run -c configs_sensitivity -c configs -d data -o output
+
+It has 4 inputs and makes about 60 runs, which takes about an hour. For a first look in
+a quarter of the time, set ``together: 0`` in ``configs_sensitivity/sensitivity.yaml``.
+
+For your own model:
+
+1. Make a folder, such as ``configs_sensitivity``, with a file ``sensitivity.yaml``:
+
+   .. code-block:: yaml
+
+      enable: True
+
+      scope:
+        name: Parking and transit
+        desc: What parking prices and waits for transit do to how people travel
+
+      settings:                         # for every run, on top of settings.yaml
+        households_sample_size: 5000
+
+      inputs:
+        parking cost:
+          ptype: lever                  # something policy sets
+          desc: Times today's daily parking cost
+          min: 0
+          max: 3
+          address: {file: land_use.csv, column: PRKCST}
+        transit wait:
+          ptype: lever
+          desc: Times today's first and transfer waits
+          min: 0.5
+          max: 2
+          address: {file: skims.omx, matrix: ["*_IWAIT__*", "*_XWAIT__*"]}
+
+      outputs:
+        cars per household:
+          address: households.auto_ownership.mean()
+        transit tours:
+          desc: Share of tours
+          address: tours.tour_mode.str.contains("^(?:WALK|DRIVE)_").mean()
+
+      what_leads_to:
+        - transit tours < 0.25
+
+2. Put that folder in front of the model's own configs, and run the model as usual:
+
+   .. code-block:: bash
+
+      activitysim run -c configs_sensitivity -c configs -d data -o output
+
+3. Open ``output/sensitivity/report.html``.
+
+No special command is needed. When ``sensitivity.yaml`` is there with ``enable: True``,
+the tests run instead of the model. If they stop halfway, the same command does only
+what is left. Your model's own files are never changed.
+
+The model has to write its final tables as CSV or Parquet: the step ``write_tables``,
+and ``output_tables`` with ``h5_store: False``.
+
+
+Choosing Inputs
+===============
+
+An input's ``address`` says where it is in the model's files, and ``min`` and ``max``
+what range to try. There are four kinds:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 45 30
+
+   * - What it is
+     - Address
+     - What the value does
+   * - A setting in a YAML file
+     - ``{file: tour_mode_choice.yaml, setting: CONSTANTS.costPerMile}``
+     - Takes the setting's place
+   * - A row in a CSV config file, such as a coefficient
+     - ``{file: auto_ownership_coefficients.csv, row: coef_cars1_asc}``
+     - Takes the place of the number in the column ``value``. Add ``column`` for another
+       column
+   * - A column in a data table
+     - ``{file: land_use.csv, column: PRKCST, where: "TAZ < 50"}``
+     - Multiplies the numbers. ``where`` is optional, and picks rows
+   * - Travel times, costs or distances
+     - ``{file: skims.omx, matrix: "*_FARE__*"}``
+     - Multiplies the matrices. ``*`` stands for any text
+
+- To do something else with the value, add ``change``: ``set``, ``multiply``,
+  ``divide`` or ``add``. Dividing land area by 2 makes a place twice as dense.
+- Today's value is read from the model, so you don't give it. For a value that
+  multiplies, it is 1. It has to be from ``min`` to ``max``.
+- If the same number is in several files, give a list of addresses. ActivitySim warns
+  when another file has the same setting with the same value.
+
+More about an input:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 15 70
+
+   * - Field
+     - Default
+     - Description
+   * - ``ptype``
+     - *required*
+     - ``lever`` for something policy sets, ``uncertainty`` for something nobody
+       controls, such as fuel prices. It is only a label in the report.
+   * - ``desc``
+     -
+     - What the value means, for the report.
+   * - ``dtype``
+     - ``float``
+     - ``int`` for whole numbers, ``bool`` for True and False, or ``cat`` for a list of
+       ``values`` to try, such as file names.
+   * - ``dist``
+     - ``uniform``
+     - Which values are likelier when every input varies: ``uniform``, ``triangle`` or
+       ``pert``. ``{name: pert, peak: 20}`` puts most of them near 20.
+   * - ``corr``
+     -
+     - Inputs that go up together: ``{income: 0.6}``. From -1 to 1. A negative number is
+       for one that goes down as the other goes up.
+
+
+Choosing Outputs
+================
+
+An output's ``address`` is a pandas expression with the model's final tables, by the
+names that ``output_tables`` gives them:
+
+.. code-block:: yaml
+
+   outputs:
+     cars per household:
+       address: households.auto_ownership.mean()
+     tours by mode:               # one output for each mode
+       address: tours.tour_mode.value_counts(normalize=True)
+     miles driven per person:     # with distances from the run's own skims
+       address: >-
+         skim("SOV_DIST__MD", trips.origin, trips.destination)[
+         trips.trip_mode.str.startswith("DRIVEALONE")].sum() / len(persons)
+
+``skim(matrix, from, to)`` looks up each trip in the OMX files. If an expression has a
+mistake, the tests stop after the first run and say which columns there are. Correct it
+and run the same command: the first run is not made again.
+
+``what_leads_to`` lists results to find the causes of: an output, ``<`` or ``>``, and a
+number. For one of several, use both names: ``"tours by mode: WALK > 0.5"``.
+
+
+How Many Runs
+=============
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 18 60
+
+   * - ``runs:``
+     - Default
+     - Description
+   * - ``one_at_a_time``
+     - ``4``
+     - Values to try for each input, from ``min`` to ``max``. 0 leaves this part out.
+   * - ``together``
+     - 10 for each input
+     - Runs with every input varied. 0 leaves out this part and the meta-model.
+   * - ``checks``
+     - ``6``
+     - More runs, to test the meta-model with.
+   * - ``at_once``
+     - ``1``
+     - Runs at the same time. Each takes the memory and the processes of a normal run.
+   * - ``keep_outputs``
+     - ``False``
+     - Keep every run's output folder. If not, only the outputs that you asked for are
+       kept, and the disk doesn't fill up.
+
+With 4 inputs that is up to 63 runs, so start small: a sample of households, and
+``together: 0`` for a first look. After the first run, the log says about how long the
+rest will take. ``random_seed`` decides the mixes of inputs. The model's own random
+numbers are the same in every run, so differences come from the inputs.
+
+A small sample of households makes small effects hard to see. If a line in the report
+goes up and down without a reason, try more households.
+
+**Many processes.** ``-m`` works as usual, and every run then uses that many processes.
+
+**Sharrow.** A new value of an input makes sharrow compile again only when an expression
+in the model names that input, such as ``costPerMile``. Compiling can take longer than
+the rest of the run. Changed tables, travel times and most coefficients don't need it.
+ActivitySim says before it starts which inputs do. For a small model or a small sample,
+``sharrow: False`` under ``settings`` can be faster, with the same results.
+
+
+Reading the Report
+==================
+
+- **Worth a look** lists what stands out: outputs that at least double or halve, those
+  that go up and then down, inputs that do nothing, and runs that failed.
+- **What leads to the results you asked about** gives the values of the inputs that a
+  result mostly happens with, and how often that was right in real runs.
+- **The meta-model** has a table with how much each input matters for each output, and
+  how close the meta-model is to the model. An output for which it usually misses by
+  more than 10% of the range is marked weak: take what it says there as a hint.
+- **One input at a time** has a small chart for each input and output.
+- **All inputs varied at once** has the lowest and highest value of every output.
+
+Everything is in ``output/sensitivity``:
+
+.. list-table::
+   :widths: 30 70
+
+   * - ``report.html``
+     - The report. It needs no other files, so it can be sent as it is.
+   * - ``results.csv``
+     - Every run, with its inputs and outputs.
+   * - ``runs/``
+     - A folder for each run, with its changed files, its log ``run.log`` and its
+       outputs.
+
+If a run fails, the report has the reason, and ``run.log`` has the details. If the model
+fails with one input at its lowest or highest value, the runs with every input varied
+are left out, because many of those would fail too.
+
+
+Two Examples
+============
+
+These are test models that come with ActivitySim or are used to test it. They are small
+parts of a region, and **not the agencies' production models**. What follows are
+potential issues identified in the test models, to show what sensitivity tests can find.
+
+Density and car ownership: the MWCOG example
+--------------------------------------------
+
+What happens to car ownership when the same people and jobs are on less land? This input
+divides each zone's land area. The whole file is
+``examples/prototype_mwcog/configs_sensitivity/sensitivity.yaml``.
+
+.. code-block:: yaml
+
+   density:
+     ptype: lever
+     desc: Times as dense, the same people and jobs on less land
+     min: 0.5
+     max: 5
+     address:
+       file: LU_taz3722_rnd91a_2018_adj_enrollment.csv
+       column: LANDAREA
+       change: divide
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 24 24 24
+
+   * - Density
+     - Cars per household
+     - Tours driven alone
+     - Tours walked
+   * - Half of today's
+     - 0.59
+     - 14%
+     - 50%
+   * - Today's
+     - 0.77
+     - 12%
+     - 61%
+   * - 2.75 times
+     - 1.40
+     - 5%
+     - 84%
+   * - 5 times
+     - 1.71
+     - 2%
+     - 92%
+
+People drive less in a denser place, which is what one would expect. But they own more
+than twice as many cars, which is not.
+
+**Potential issue identified:** in ``auto_ownership_coeffs.csv``, the coefficient
+``coef_cars2_density_10_up_no_workers`` is +0.22, so in places that are already dense,
+more density makes a second car more attractive. The expressions use it for households
+with workers too, while the one for them, ``coef_cars2_density_10_up_workers``, is -0.11
+and is not used. With -0.11 in both, cars per household go down as density goes up: 0.55,
+0.48, 0.44 and 0.43 for the four rows of the table. Today's number changes too, from 0.77
+to 0.48, so the model would then need calibrating again.
+
+A model can match today's numbers and still have an issue like this, as it only shows
+when density changes.
+
+Price of a transit pass: the SANDAG ABM3 example
+------------------------------------------------
+
+Do fewer people buy a monthly transit pass when it costs more? This uses the `example of
+SANDAG's ABM3 model <https://github.com/ActivitySim/sandag-abm3-example>`_, with 5,000
+households, and starts the way that model always does, with its own steps:
+
+.. code-block:: yaml
+
+   enable: True
+
+   scope:
+     name: Price of a monthly transit pass
+
+   settings:
+     households_sample_size: 5000
+
+   runs:
+     one_at_a_time: 6     # $0, 100, 200, 300, 400 and 500
+     together: 0          # with one input there is nothing to mix
+
+   inputs:
+     monthly pass price:
+       ptype: lever
+       desc: Dollars a month. It is $100 today
+       min: 0
+       max: 500
+       address: {file: constants.yaml, setting: monthly_transit_pass_cost}
+
+   outputs:
+     people with a transit pass:
+       address: persons.transit_pass_ownership.astype(bool).mean()
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 36 36
+
+   * - Monthly price
+     - People with a pass, as it is
+     - People with a pass, with the price in cents
+   * - $0
+     - 40.7%
+     - 46.2%
+   * - $100, today's
+     - 40.7%
+     - 40.7%
+   * - $500
+     - 40.7%
+     - 20.2%
+
+As it is, one person of 7,780 changes their mind between a free pass and one for $500.
+
+**Potential issue identified:** the price and the fares may be in different units. In
+``transit_pass_ownership.csv`` the price is in dollars and divided by 60. In trip mode
+choice, fares are in cents. The coefficient is the one for work trips in both, so a dollar
+of the pass counts 6,000 times less than a dollar of fare. The last column has the price in
+cents too, counted from today's $100 so that today's result stays the same.
+
+Whether that is on purpose is for the people who look after the model to say.
+
+
+How It Works
+============
+
+Each test is a normal ActivitySim run in a program of its own, with a small configs and
+data folder in front of the model's own. Those folders have only the files that differ.
+So any input can change, and one run can't affect another.
+
+The mixes of inputs are a Latin hypercube, which spreads a small number of runs evenly
+over every range, with the links of ``corr`` put in by reordering (Iman and Conover).
+The meta-model is a Gaussian process for each output. How much each input matters is its
+total Sobol index, scaled so that a row adds up to 100%. What leads to a result is found
+with PRIM, the patient rule induction method.
+
+The names of the fields follow the scope files of `TMIP-EMAT
+<https://tmip-emat.github.io/>`_, which has more methods for exploring uncertainty.
+TMIP-EMAT isn't needed to run these tests.
+
+Sensitivity tests can't run together with :ref:`calibration <calibration>`: set
+``enable: False`` in one of the two files.

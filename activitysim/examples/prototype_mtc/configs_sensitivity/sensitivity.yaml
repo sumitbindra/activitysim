@@ -1,0 +1,68 @@
+# Sensitivity tests of the MTC example. See the users guide, "Sensitivity Testing".
+#
+#   activitysim run -c configs_sensitivity -c configs -d data -o output
+#
+# The report is output/sensitivity/report.html.
+enable: True
+
+scope:
+  name: MTC example, four inputs
+  desc: >-
+    ActivitySim's small San Francisco example. It shows an input that is in two files,
+    one with values near today's more likely, and two that go up together.
+
+# for every run, on top of settings.yaml
+settings:
+  households_sample_size: 1000
+
+runs:
+  one_at_a_time: 4 # values of each input, from min to max, with the others as today
+  together: 40 # runs with every input varied
+  checks: 6 # more runs, to test the meta-model with
+  at_once: 1 # runs at the same time
+random_seed: 1234
+
+inputs:
+  parking cost:
+    ptype: lever # something policy sets
+    desc: Times today's daily parking cost
+    min: 0
+    max: 3
+    address: { file: land_use.csv, column: PRKCST }
+  transit wait:
+    ptype: lever
+    desc: Times today's first and transfer waits
+    min: 0.25
+    max: 3
+    address: { file: skims.omx, matrix: ["*_IWAIT__*", "*_XWAIT__*"] }
+  driving cost per mile:
+    ptype: uncertainty # something nobody controls
+    desc: Cents per mile, for fuel and upkeep
+    min: 10
+    max: 40
+    dist: { name: pert, peak: 20 }
+    address:
+      - { file: tour_mode_choice.yaml, setting: CONSTANTS.costPerMile }
+      - { file: trip_mode_choice.yaml, setting: CONSTANTS.costPerMile }
+  income:
+    ptype: uncertainty
+    desc: Times today's household income
+    min: 0.8
+    max: 1.5
+    corr: { driving cost per mile: 0.6 }
+    address: { file: households.csv, column: income }
+
+outputs:
+  cars per household:
+    address: households.auto_ownership.mean()
+  tours per person:
+    address: len(tours) / len(persons)
+  drive-alone tours:
+    desc: Share of tours
+    address: tours.tour_mode.str.startswith("DRIVEALONE").mean()
+  transit tours:
+    desc: Share of tours, walking or driving to transit
+    address: tours.tour_mode.str.contains("^(?:WALK|DRIVE)_").mean()
+
+what_leads_to:
+  - transit tours < 0.25

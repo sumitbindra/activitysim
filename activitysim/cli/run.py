@@ -14,7 +14,16 @@ import time
 
 import numpy as np
 
-from activitysim.core import calibration, chunk, config, mem, timing, tracing, workflow
+from activitysim.core import (
+    calibration,
+    chunk,
+    config,
+    mem,
+    sensitivity,
+    timing,
+    tracing,
+    workflow,
+)
 from activitysim.core.configuration import FileSystem, Settings
 from activitysim.core.run_id import RunId
 
@@ -257,6 +266,7 @@ def run(args):
         int: sys.exit exit code
     """
 
+    start_dir = os.getcwd()  # --working_dir can change it
     state = workflow.State()
     _init_run_id = state.tracing.run_id
 
@@ -407,7 +417,11 @@ def run(args):
         check_model_settings(state, extension_settings=extension_checker_settings)
 
     try:
-        if calibration.calibration_enabled(state):
+        if sensitivity.sensitivity_enabled(state):
+            logger.info("run sensitivity tests")
+            sensitivity.run_sensitivity_tests(state, args, start_dir)
+
+        elif calibration.calibration_enabled(state):
             logger.info("evaluate calibration workflow")
 
             calibration_result = calibration.run_calibration_loop(

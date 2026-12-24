@@ -47,6 +47,7 @@ Contents
    example_performance
    estimation-mode/index
    calibration
+   sensitivity
    .. toctree::
    :maxdepth: 1
    other_examples
