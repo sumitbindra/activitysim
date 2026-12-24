@@ -113,6 +113,8 @@ class SensitivityAddress(PydanticBase, extra="forbid"):
             raise ValueError("needs one of setting, row, column or matrix")
         if self.where and self.kind != "column":
             raise ValueError("where goes with a column of a data table")
+        if self.kind == "setting" and not self.file.lower().endswith(".yaml"):
+            self.file += ".yaml"  # as the model reads it
         if self.change is None:
             whole = self.kind in ("column", "matrix")
             self.change = "multiply" if whole else "set"

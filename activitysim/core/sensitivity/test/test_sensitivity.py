@@ -279,7 +279,7 @@ def test_two_inputs_in_one_file(state, tmp_path):
         return {"ptype": "lever", "min": 0, "max": 9, "address": address}
 
     def constant(name):
-        address = {"file": "tour.yaml", "setting": f"CONSTANTS.{name}"}
+        address = {"file": "tour", "setting": f"CONSTANTS.{name}"}  # tour.yaml
         return {"ptype": "lever", "min": 0, "max": 99, "address": address}
 
     some = {
