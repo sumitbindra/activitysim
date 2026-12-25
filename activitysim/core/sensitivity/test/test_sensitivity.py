@@ -338,6 +338,9 @@ def test_warnings(state, tmp_path):
     assert "acres: the model's settings don't name old.csv" in said
     assert "acres: acres is 0 today" in said
     assert "sharrow compiles again for every new value of cost," in said
+    # a longer name that ends the same is another file
+    assert not inputs._is_named("homes.csv", "survey/override_homes.csv")
+    assert inputs._is_named("homes.csv", "survey/homes.csv")
 
 
 # --- the runs ---------------------------------------------------------------------

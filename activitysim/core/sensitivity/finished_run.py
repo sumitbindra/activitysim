@@ -6,33 +6,46 @@ A whole run takes long, and most of it has nothing to do with the step that was 
 estimated or calibrated. With ``only_steps``, each test starts from the tables that the
 finished run had just before those steps, runs them with the model's own code and the
 same random numbers, and stops. The finished run itself is never changed.
+
+Some of the steps can come much earlier, such as the one that works out densities from
+the land use file. Those run first, from the model's own files, and only the columns
+that an input changes there go into the tables that the test starts from.
 """
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from activitysim.core import workflow
+from activitysim.core.calibration.settings import CALIBRATION_SETTINGS_FILE_NAME
 from activitysim.core.estimation import ESTIMATION_SETTINGS_FILE_NAME
-from activitysim.core.input import canonical_table_index_name
 from activitysim.core.workflow.checkpoint import (
     CHECKPOINT_NAME,
     CHECKPOINT_TABLE_NAME,
+    INITIAL_CHECKPOINT_NAME,
     NON_TABLE_COLUMNS,
     TIMESTAMP,
     HdfStore,
     ParquetStore,
 )
 
+from .settings import SensitivityConfig
+
 WRITE = "write_tables"
+# the steps that read these tables, and work out more columns
+READS = {
+    "land_use": "initialize_landuse",
+    "households": "initialize_households",
+    "persons": "initialize_households",
+}
 
 
 def _same(a: pd.Series, b: pd.Series) -> bool:
     if pd.api.types.is_numeric_dtype(a) and pd.api.types.is_numeric_dtype(b):
-        a, b = a.to_numpy(float), b.to_numpy(float)
-        return len(a) == len(b) and np.allclose(a, b, rtol=1e-6, equal_nan=True)
+        return np.array_equal(a.to_numpy(float), b.to_numpy(float), equal_nan=True)
     return a.astype(str).tolist() == b.astype(str).tolist()
 
 
@@ -52,7 +65,7 @@ class FinishedRun:
                 f"{path.parent}. Run the model once without sensitivity.yaml, with "
                 "the same output folder"
             ) from None
-        ran = history[CHECKPOINT_NAME].tolist()
+        ran = [_step(name, steps) for name in history[CHECKPOINT_NAME]]
         if missing := [s for s in steps if s not in ran]:
             raise RuntimeError(
                 f"only_steps: the finished run has no checkpoint of {missing} (it has "
@@ -63,115 +76,121 @@ class FinishedRun:
             raise RuntimeError(
                 f"only_steps: the model's order is {_ordered(steps, at)}"
             )
-        # The tables have to be those before the last steps in a row. An earlier step,
-        # such as initialize_landuse, works out its columns again in the same tables.
+        # the tables have to be those before the last steps in a row
         first = at[-1]
-        while first - 1 in at:
+        while first and ran[first - 1] in steps:
             first -= 1
-        before = history[history[CHECKPOINT_NAME] != "init"].index
-        if not (before < history.index[first]).any():
+        if not first or ran[first - 1] == INITIAL_CHECKPOINT_NAME:
             raise RuntimeError(
                 "only_steps starts with the model's first step, so there is no earlier "
                 "point to start from. Leave only_steps out"
             )
-        self.start = ran[first - 1]
-        self.again = [s for s, n in zip(steps, at) if n < first]
+        self.earlier = [s for s, n in zip(steps, at) if n < first]
+        self.last = steps[len(self.earlier) :]
         row = history.iloc[first - 1]
+        self.start = row[CHECKPOINT_NAME]
         self.when = pd.Timestamp(row[TIMESTAMP])
-        self.tables = {
-            t: store.get_dataframe(t, row[t])
-            for t in history.columns
-            if t not in NON_TABLE_COLUMNS and row[t]
-        }
+
+        def tables(row: pd.Series) -> dict[str, pd.DataFrame]:
+            return {
+                t: store.get_dataframe(t, row[t])
+                for t in history.columns
+                if t not in NON_TABLE_COLUMNS and row[t]
+            }
+
+        self.tables = tables(row)
+        self.after_earlier = {}
+        if self.earlier:  # calibration can add a checkpoint before the step runs too
+            rows = [n for n in range(first) if ran[n] == self.earlier[-1]]
+            self.after_earlier = tables(history.iloc[rows[-1]])
         store.close()
-        self.files = {}  # the tables that the model reads from each file
+        self.reads = {}  # the tables that the model reads from each file
         for info in state.settings.input_table_list or []:
             if info.filename and info.tablename in self.tables:
-                found = state.filesystem.get_data_file_path(
-                    info.filename,
-                    mandatory=False,
-                    alternative_suffixes=(".csv.gz", ".parquet"),
-                )
-                if found:
-                    self.files.setdefault(Path(found).resolve(), []).append(info)
+                name = Path(info.filename).name
+                self.reads.setdefault(name, []).append(info.tablename)
 
-    def settings(self) -> dict:
-        """What a run's settings.yaml needs, to run only the steps."""
-        steps = self.steps if WRITE in self.steps else [*self.steps, WRITE]
+    def check_inputs(self, config: SensitivityConfig) -> None:
+        """Stop if an input changes a table that none of the steps reads: it would look
+        as if the model didn't respond."""
+        for name, i in config.inputs.items():
+            for file in {Path(a.file).name for a in i.address if a.kind == "column"}:
+                for t in self.reads.get(file, []):
+                    step = READS.get(t, "the step that reads it")
+                    if step not in self.earlier and (t in READS or not self.earlier):
+                        raise RuntimeError(
+                            f"input {name} changes {t}: add {step} to only_steps. "
+                            "Without it, nothing would change"
+                        )
+
+    def settings(self, steps: list[str]) -> dict:
+        """What a run's settings.yaml needs, to run only the earlier or last steps."""
+        first = steps == self.earlier
         return {
-            "models": steps,
-            "resume_after": self.start,
+            "models": steps if first or WRITE in steps else [*steps, WRITE],
+            "resume_after": None if first else self.start,
+            "checkpoints": True,
             "checkpoint_format": "parquet",
             "multiprocess": False,
         }
 
     def other_files(self) -> dict[str, dict]:
-        """In estimation mode, the survey's answers would take the model's place."""
-        if self.state.filesystem.get_config_file_path(
-            ESTIMATION_SETTINGS_FILE_NAME, mandatory=False
-        ):
-            return {ESTIMATION_SETTINGS_FILE_NAME: {"enable": False}}
-        return {}
+        """What the finished run could do that a test shouldn't: calibrate the model, or
+        take the survey's answers in the model's place, as estimation does."""
+        return {
+            file: {"inherit_settings": True, "enable": False}
+            for file in (CALIBRATION_SETTINGS_FILE_NAME, ESTIMATION_SETTINGS_FILE_NAME)
+            if self.state.filesystem.get_config_file_path(file, mandatory=False)
+        }
 
-    def write(self, output: Path, changed: dict[tuple[Path, str], Path]) -> None:
-        """Write the tables that a run starts from into its output folder. ``changed``
-        has the columns that its inputs change: the model's file and the column, and
-        the run's own file."""
-        tables = dict(self.tables)
-        for (path, column), mine in changed.items():
-            for info in self.files.get(path.resolve(), []):
-                t = info.tablename
-                tables[t] = _with_column(tables[t], info, column, mine)
+    def _store(self, output: Path, mode: str) -> ParquetStore:
         path = output / self.state.filesystem.pipeline_file_name
-        store = ParquetStore(path.with_suffix(""), mode="a")
-        for t, table in tables.items():
+        return ParquetStore(path.with_suffix(""), mode=mode)
+
+    def changed(self, output: Path, files: list[str]) -> dict[str, pd.DataFrame]:
+        """By table, the columns that a run's earlier steps give other values than in
+        the finished run. ``files`` are the data files that the run's inputs change."""
+        store, found = self._store(output, "r"), {}
+        row = store.get_dataframe(CHECKPOINT_TABLE_NAME).iloc[-1]
+        for t, before in self.after_earlier.items():
+            if not row.get(t):
+                continue
+            now = store.get_dataframe(t, row[t])
+            if not now.index.equals(before.index):
+                raise RuntimeError(
+                    f"only_steps: {t} has other rows than in the finished run. The "
+                    "settings, such as the sample size, and the data must be the same"
+                )
+            other = [c for c in now if c in before and not _same(now[c], before[c])]
+            if other:
+                found[t] = now[other]
+        shutil.rmtree(store.filename)
+        for file in files:
+            tables = self.reads.get(file, [])
+            if tables and not found.keys() & tables:
+                raise RuntimeError(
+                    f"only_steps: {file} changes, but no column of {tables[0]} does. "
+                    "Does the model use the column?"
+                )
+        return found
+
+    def write(self, output: Path, changed: dict[str, pd.DataFrame]) -> None:
+        """Write the tables that a run's last steps start from in its output folder."""
+        store, history = self._store(output, "a"), {}
+        for t, table in self.tables.items():
+            for c, column in changed.get(t, {}).items():
+                if c in table:
+                    table = table.assign(**{c: column.reindex(table.index)})
             store.put(t, table, checkpoint_name=self.start)
-        history = {t: self.start for t in tables}
+            history[t] = self.start
         history |= {CHECKPOINT_NAME: self.start, TIMESTAMP: self.when}
         store.put(CHECKPOINT_TABLE_NAME, pd.DataFrame([history]))
 
-    def check(self, output: Path) -> None:
-        """Stop if an earlier step doesn't give the same columns a second time, with
-        nothing changed: then every test would start from another model."""
-        path = output / self.state.filesystem.pipeline_file_name
-        store = ParquetStore(path.with_suffix(""), mode="r")
-        for step in self.again:
-            history = store.get_dataframe(CHECKPOINT_TABLE_NAME)
-            row = history[history[CHECKPOINT_NAME] == step].iloc[0]
-            for t in self.tables:
-                if row.get(t) != step:
-                    continue
-                now, before = store.get_dataframe(t, step), self.tables[t]
-                other = [c for c in before if c in now and not _same(now[c], before[c])]
-                if other:
-                    raise RuntimeError(
-                        f"only_steps: a second time, {step} gives other values of "
-                        f"{t}: {', '.join(other[:8])}. Leave it out of only_steps"
-                    )
+
+def _step(name: str, steps: list[str]) -> str:
+    """The step that a checkpoint is of. Calibration adds the number of the try."""
+    return name if name in steps else name.split(".")[0]
 
 
 def _ordered(steps: list[str], at: list[int]) -> str:
     return ", ".join(s for _, s in sorted(zip(at, steps)))
-
-
-def _with_column(table: pd.DataFrame, info, column: str, mine: Path) -> pd.DataFrame:
-    """The table with one column as it is in the run's own file."""
-    renamed = info.rename_columns or {}
-    name = renamed.get(column, column)
-    if name not in table:
-        raise RuntimeError(
-            f"the finished run's table {info.tablename} has no column {name}: the "
-            "model leaves it out when it reads the file"
-        )
-    index = canonical_table_index_name(info.tablename) or info.index_col
-    # a name that is changed can also be the final one in the file already
-    names = [index, *(old for old, new in renamed.items() if new == index)]
-    if mine.suffix == ".parquet":
-        new = pd.read_parquet(mine)
-    else:
-        new = pd.read_csv(mine, usecols=lambda c: c in (*names, column))
-    raw = next(n for n in names if n in new)
-    # with zones by position, the numbers that the file has are in a column of their own
-    rows = table.get(f"_original_{index}", table.index.to_series())
-    new = new.set_index(raw)[column].reindex(rows).to_numpy()
-    return table.assign(**{name: new})

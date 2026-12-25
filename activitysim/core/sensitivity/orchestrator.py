@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 def _check(state: workflow.State, config: SensitivityConfig) -> None:
     """Stop before the long runs if they couldn't work."""
-    if calibration.calibration_enabled(state):
+    if calibration.calibration_enabled(state) and not config.runs.only_steps:
         raise RuntimeError(
             "calibration.yaml and sensitivity.yaml are both enabled. Every test would "
             "calibrate the model again and change its files: set enable: False in one"

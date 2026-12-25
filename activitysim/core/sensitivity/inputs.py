@@ -27,7 +27,6 @@ import yaml
 from activitysim.core import workflow
 from activitysim.core.los import LOS_SETTINGS_FILE_NAME
 
-from .finished_run import FinishedRun
 from .settings import (
     SENSITIVITY_SETTINGS_FILE_NAME,
     SensitivityAddress,
@@ -42,12 +41,6 @@ CHANGES = {
     "multiply": lambda old, v: old * v,
     "divide": lambda old, v: old / v,
     "add": lambda old, v: old + v,
-}
-# the steps that work out more columns when the model has read a table
-WORKS_OUT = {
-    "land_use": "initialize_landuse",
-    "households": "initialize_households",
-    "persons": "initialize_households",
 }
 # the value that leaves the model as it is today
 NOTHING = {"multiply": 1.0, "divide": 1.0, "add": 0.0}
@@ -278,7 +271,6 @@ def warnings(state: workflow.State, config: SensitivityConfig) -> list[str]:
             f"sharrow compiles again for every new value of {', '.join(compiled)}, "
             "because expressions name it. For small tests, sharrow: False is faster"
         )
-    said += _steps_left_out(state, config)
     each = 1
     if state.settings.multiprocess:
         each = state.settings.num_processes or os.cpu_count()
@@ -290,25 +282,9 @@ def warnings(state: workflow.State, config: SensitivityConfig) -> list[str]:
     return said
 
 
-def _steps_left_out(state: workflow.State, config: SensitivityConfig) -> list[str]:
-    """With only_steps, columns that go with a changed one can stay as they were."""
-    steps, said = config.runs.only_steps, []
-    tables = {t.tablename: t.filename for t in state.settings.input_table_list or []}
-    for name, i in config.inputs.items() if steps else ():
-        files = {Path(a.file).name for a in i.address if a.kind == "column"}
-        for table, step in WORKS_OUT.items():
-            read = tables.get(table)
-            if read and Path(read).name in files and step not in steps:
-                said.append(
-                    f"{name}: {step} isn't in only_steps, so the columns that it works "
-                    f"out from {table} stay as they are"
-                )
-    return said
-
-
 def _is_named(file: str, text: str) -> bool:
     """Whether settings name a data file, by its name or by a pattern such as *.omx."""
-    if Path(file).name in text:
+    if re.search(rf"(?<![\w.-]){re.escape(Path(file).name)}", text):
         return True
     patterns = re.findall(r"[\w./-]*\*[\w.*/-]*", text)
     return any(fnmatch.fnmatch(Path(file).name, Path(p).name) for p in patterns)
@@ -320,19 +296,12 @@ def _is_named(file: str, text: str) -> bool:
 class RunFiles:
     """The configs and data of one run that differ from the model's own."""
 
-    def __init__(
-        self,
-        state: workflow.State,
-        folder: Path,
-        finished: FinishedRun | None = None,
-    ):
-        self.state, self.folder, self.finished = state, folder, finished
+    def __init__(self, state: workflow.State, folder: Path):
+        self.state, self.folder = state, folder
         self.configs, self.data = folder / "configs", folder / "data"
         self.output = folder / "output"
         self.yaml: dict[str, dict] = {}  # by file: the settings that differ
         self.skims_changed = False
-        # by the model's file and the column: this run's file
-        self.columns: dict[tuple[Path, str], Path] = {}
 
     def write(self, config: SensitivityConfig, values: dict, multiprocess=None) -> None:
         """Write the files for a run with these values of the inputs."""
@@ -348,12 +317,16 @@ class RunFiles:
         self._own_travel_times()
         # the run itself is a normal one
         self.yaml[SENSITIVITY_SETTINGS_FILE_NAME] = {"enable": False}
-        if self.finished:
-            self._differ(
-                self.state.filesystem.settings_file_name, self.finished.settings()
-            )
-            self.yaml |= self.finished.other_files()
-            self.finished.write(self.output, self.columns)
+        self._save()
+
+    def run_only(self, settings: dict, more: dict[str, dict]) -> None:
+        """Change the files so that the run makes only some of the model's steps, with
+        these settings and files."""
+        self._differ(self.state.filesystem.settings_file_name, settings)
+        self.yaml |= more
+        self._save()
+
+    def _save(self) -> None:
         for file, content in self.yaml.items():
             path = self.configs / file
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -437,7 +410,6 @@ class RunFiles:
             elif a.kind == "column":
                 table, numbers = _table(path, a)
                 changed = change(numbers, value)
-                self.columns[_find(self.state, a), a.column] = mine
                 if mine.suffix == ".parquet":
                     table[a.column] = table[a.column].astype(float)
                     table.loc[changed.index, a.column] = changed

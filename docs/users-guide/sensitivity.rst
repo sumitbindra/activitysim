@@ -514,7 +514,8 @@ whole runs. With ``only_steps``, each test starts from a finished run in the out
 folder, and runs only the steps you name, with the same random numbers.
 
 1. Run the model once, up to the step or further, with ``checkpoints: True`` and one
-   process. A run in estimation mode will do: its homes are those of the survey.
+   process. A run in estimation mode will do: its homes are those of the survey. So will
+   a :ref:`calibration <calibration>`.
 2. Keep the rules for the whole model in one ``sensitivity.yaml``, and say at each output
    which step it comes from:
 
@@ -543,8 +544,10 @@ Outputs and rules of other steps are left out, and so are inputs that no rule le
 about. The finished run isn't changed, so the coefficients can be changed, and the check
 repeated, as often as needed.
 
-- When an input changes a data table, also name the step that works out columns from it:
-  ``initialize_landuse`` for a density, for example. ActivitySim warns if it is missing.
+- When an input changes a data table, also name the step that reads it, such as
+  ``initialize_landuse`` for a density. Steps that come earlier in the model run from the
+  model's own files, and only the columns that the input changes there go into the
+  finished run's tables.
 - The rest of the model stays as it was in the finished run. A change that reaches a step
   by way of others, such as fares by way of where people work, needs whole runs.
 - Each test takes the time of the steps you name, and of reading the travel times. For a
@@ -570,5 +573,6 @@ The names of the fields follow the scope files of `TMIP-EMAT
 <https://tmip-emat.github.io/>`_, which has more methods for exploring uncertainty.
 TMIP-EMAT isn't needed to run these tests.
 
-Sensitivity tests can't run together with :ref:`calibration <calibration>`: set
-``enable: False`` in one of the two files.
+Whole runs can't be combined with :ref:`calibration <calibration>`: set
+``enable: False`` in one of the two files. With ``only_steps`` that isn't needed. The
+tests leave calibration out.

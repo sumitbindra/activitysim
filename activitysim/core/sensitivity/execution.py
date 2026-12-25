@@ -93,6 +93,7 @@ class Runner:
         self.finished = None
         if config.runs.only_steps:
             self.finished = FinishedRun(state, config.runs.only_steps)
+            self.finished.check_inputs(config)
         self.done: list[dict] = []
         self.locks: dict[str, threading.Lock] = {}
 
@@ -165,7 +166,7 @@ class Runner:
 
     def _record(self, folder: Path, text: str, inputs: dict) -> tuple[dict, bool]:
         """A run's outputs, and whether the model had to run for them."""
-        files = RunFiles(self.state, folder, self.finished)
+        files = RunFiles(self.state, folder)
         path, addresses = folder / "outputs.json", {}
         for name, o in self.config.outputs.items():
             addresses[name] = o.address
@@ -179,9 +180,10 @@ class Runner:
             self._clear(folder)
             files.write(self.config, inputs, self.multiprocess)
             (folder / "inputs.json").write_text(text, "utf-8")
-            self._model(files)
-            if self.finished and not json.loads(text)["inputs"]:
-                self.finished.check(files.output)
+            if self.finished:
+                self._only_steps(files, today=not json.loads(text)["inputs"])
+            else:
+                self._model(files)
             path.write_text("{}\n", "utf-8")
         values, households = outputs.measure(
             self.state, self.config.outputs, files.output, [files.data, *self.data]
@@ -199,6 +201,26 @@ class Runner:
             if not (folder / "configs").is_dir():
                 raise RuntimeError(f"{folder} exists, and isn't a sensitivity run")
             shutil.rmtree(folder)
+
+    def _only_steps(self, files: RunFiles, today: bool) -> None:
+        """Run the earlier steps from the model's own files, and then the last ones
+        from the finished run's tables, with what changed in the earlier ones."""
+        run, changed = self.finished, {}
+        if run.earlier:
+            files.run_only(run.settings(run.earlier), run.other_files())
+            self._model(files)
+            new = [p.name for p in files.data.rglob("*") if p.is_file()]
+            changed = run.changed(files.output, new)
+            if today and changed:  # with nothing changed, it should be the same
+                some = ", ".join(f"{t}.{c}" for t in changed for c in changed[t])
+                raise RuntimeError(
+                    f"only_steps: {', '.join(run.earlier)} give other values than in "
+                    f"the finished run: {some[:200]}. Either the model's files changed "
+                    "since, or a step that they need is missing in only_steps"
+                )
+        files.run_only(run.settings(run.last), run.other_files())
+        run.write(files.output, changed)
+        self._model(files)
 
     def _model(self, files: RunFiles) -> None:
         line = list(self.command)

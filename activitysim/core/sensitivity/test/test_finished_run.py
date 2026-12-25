@@ -62,7 +62,7 @@ def state(tmp_path, request) -> workflow.State:
 
 
 @pytest.mark.parametrize(
-    ("steps", "start", "again"),
+    ("steps", "start", "earlier"),
     [
         (["cars"], "work", []),
         (["cars", "parking"], "work", []),
@@ -71,17 +71,18 @@ def state(tmp_path, request) -> workflow.State:
         (["people", "work"], "zones", []),
     ],
 )
-def test_where_it_starts(state, steps, start, again):
+def test_where_it_starts(state, steps, start, earlier):
     run = FinishedRun(state, steps)
-    assert (run.start, run.again) == (start, again)
+    assert (run.start, run.earlier) == (start, earlier)
     for t, table in run.tables.items():  # as they were then, not as they ended
         written = [s for s in STEPS if t in STEPS[s]]
         ran = list(STEPS)[: list(STEPS).index(start) + 1]
         expected = STEPS[[s for s in written if s in ran][-1]][t]
         pd.testing.assert_frame_equal(table, expected)
-    settings = run.settings()
-    assert settings["models"] == [*steps, "write_tables"]
-    assert settings["resume_after"] == start
+    first, last = run.settings(run.earlier), run.settings(run.last)
+    assert (first["models"], first["resume_after"]) == (earlier, None)
+    assert [*first["models"], *last["models"]] == [*steps, "write_tables"]
+    assert last["resume_after"] == start
 
 
 @pytest.mark.parametrize(
@@ -97,6 +98,24 @@ def test_steps_that_it_cannot_run(state, steps, message):
         FinishedRun(state, steps)
 
 
+def test_after_a_calibration(state):
+    """It leaves a checkpoint of each try, and can add one of the step before again."""
+    path = state.filesystem.get_pipeline_filepath()
+    hdf = state.settings.checkpoint_format == "hdf"
+    store = HdfStore(path) if hdf else ParquetStore(path)
+    history = store.get_dataframe("checkpoints")
+    work, cars = (history[history.checkpoint_name == s] for s in ("work", "cars"))
+    tries = [cars.assign(checkpoint_name=f"cars.c_i{n};g_i1") for n in (1, 2)]
+    start = history.iloc[:1].assign(checkpoint_name="zones")  # without any table yet
+    again = [history.iloc[:1], start, history.iloc[1:4], work, *tries]
+    store.put("checkpoints", pd.concat(again))
+    store.close()
+    run = FinishedRun(state, ["zones", "cars"])
+    assert (run.start, run.earlier) == ("work", ["zones"])
+    assert "cars" not in run.tables["households"]
+    assert run.after_earlier.keys() == {"land_use"}
+
+
 def test_no_finished_run(tmp_path):
     for folder in ("configs", "data", "output"):
         (tmp_path / folder).mkdir()
@@ -106,22 +125,6 @@ def test_no_finished_run(tmp_path):
         FinishedRun(state, ["cars"])
 
 
-def _files(state, tmp_path, **address) -> inputs.RunFiles:
-    """The files of a run with twice the homes."""
-    address = {"file": "land_use.csv", "column": "HH", **address}
-    config = SensitivityConfig(
-        enable=True,
-        runs={"only_steps": ["zones", "cars"]},
-        inputs={"homes": {"ptype": "lever", "min": 1, "max": 2, "address": address}},
-        outputs={"cars": {"address": "households.cars.mean()"}},
-    )
-    inputs.set_defaults(state, config)
-    finished = FinishedRun(state, config.runs.only_steps)
-    files = inputs.RunFiles(state, tmp_path / "run", finished)
-    files.write(config, {"homes": 2.0})
-    return files
-
-
 def _written(folder) -> dict:
     """When each file of the finished run was last written."""
     files = sorted((folder / "output").glob("pipeline*"))
@@ -129,58 +132,65 @@ def _written(folder) -> dict:
     return {f: f.stat().st_mtime_ns for f in files}
 
 
-@pytest.mark.parametrize("zone", ["TAZ", "zone_id"])
-def test_what_a_run_starts_from(state, tmp_path, zone):
-    # rename_columns can name a column that the file doesn't have
-    path = tmp_path / "data" / "land_use.csv"
-    path.write_text(path.read_text().replace("TAZ", zone))
-    (tmp_path / "configs" / "estimation.yaml").write_text("{enable: True}")
-    before = _written(tmp_path)
-    files = _files(state, tmp_path)
-    store = ParquetStore(files.output / "pipeline", mode="r")
+def _earlier_steps(output, zones: pd.DataFrame) -> None:
+    """What a run of the step zones leaves in its output folder."""
+    store = ParquetStore(output / "pipeline")
+    store.put("land_use", zones, checkpoint_name="zones")
+    history = {"land_use": "zones", "checkpoint_name": "zones"}
+    store.put("checkpoints", pd.DataFrame([history]))
+
+
+def test_only_what_an_input_changes_goes_into_the_tables(state, tmp_path):
+    before, run = _written(tmp_path), FinishedRun(state, ["zones", "cars"])
+    # a later step wrote another number in a column that zones makes too
+    run.tables["land_use"] = ZONES.assign(homes=[10, 21])
+    output = tmp_path / "run"
+
+    _earlier_steps(output, ZONES)
+    assert run.changed(output, []) == {}  # with nothing changed
+
+    _earlier_steps(output, ZONES)
+    with pytest.raises(RuntimeError, match="no column of land_use does"):
+        run.changed(output, ["land_use.csv"])
+
+    _earlier_steps(output, ZONES.assign(density=[2.0, 2.0]))
+    changed = run.changed(output, ["land_use.csv"])
+    assert [*changed] == ["land_use"] and [*changed["land_use"]] == ["density"]
+    run.write(output, changed)
+    store = ParquetStore(output / "pipeline", mode="r")
     zones = store.get_dataframe("land_use", "work")
-    # the file has the zones in another order, by number and under another name
-    assert zones.homes.tolist() == [20, 40]
-    assert zones.density.tolist() == [1, 2]  # until the step zones runs again
+    assert zones.density.tolist() == [2, 2] and zones.homes.tolist() == [10, 21]
     assert store.list_checkpoint_names() == ["work"]
-    settings = yaml.safe_load((files.configs / "settings.yaml").read_text())
-    assert settings["resume_after"] == "work"
-    # in estimation mode, the survey's answers would take the place of the model's
-    survey = yaml.safe_load((files.configs / "estimation.yaml").read_text())
-    assert survey == {"enable": False}
+    assert store.get_dataframe("households", "work").works.tolist() == [1, 1]
     assert _written(tmp_path) == before  # the finished run is as it was
 
-
-def test_a_column_that_the_model_leaves_out(state, tmp_path):
-    with pytest.raises(RuntimeError, match="land_use has no column acres"):
-        _files(state, tmp_path, column="acres")
-
-
-def test_an_earlier_step_that_gives_something_else(state, tmp_path):
-    run = FinishedRun(state, ["zones", "cars"])
-    store = ParquetStore(tmp_path / "again" / "pipeline")
-    for homes in ([10, 20], [10, 21]):
-        store.put("land_use", ZONES.assign(homes=homes), checkpoint_name="zones")
-        history = {"land_use": "zones", "households": "work"}
-        store.put(
-            "checkpoints", pd.DataFrame([{**history, "checkpoint_name": "zones"}])
-        )
-        if homes == [10, 20]:
-            run.check(tmp_path / "again")
-    with pytest.raises(RuntimeError, match="gives other values of land_use: homes"):
-        run.check(tmp_path / "again")
+    _earlier_steps(output, ZONES.iloc[:1])
+    with pytest.raises(RuntimeError, match="land_use has other rows"):
+        run.changed(output, [])
 
 
-def test_a_warning_for_columns_that_stay_as_they_were(state):
+def test_a_run_neither_calibrates_nor_estimates(state, tmp_path):
+    for file in ("estimation.yaml", "calibration.yaml"):
+        (tmp_path / "configs" / file).write_text("{enable: True}")
+    run = FinishedRun(state, ["cars"])
+    files = inputs.RunFiles(state, tmp_path / "run")
+    files.configs.mkdir(parents=True)
+    files.run_only(run.settings(run.last), run.other_files())
+    for file in ("estimation.yaml", "calibration.yaml"):
+        assert not yaml.safe_load((files.configs / file).read_text())["enable"]
+    settings = yaml.safe_load((files.configs / "settings.yaml").read_text())
+    assert settings["resume_after"] == "work"
+
+
+def test_a_table_that_no_step_reads(state):
     address = {"file": "land_use.csv", "column": "HH"}
-    for steps, warned in ((["cars"], True), (["initialize_landuse", "cars"], False)):
-        config = SensitivityConfig(
-            enable=True,
-            runs={"only_steps": steps},
-            inputs={
-                "homes": {"ptype": "lever", "min": 1, "max": 2, "address": address}
-            },
-            outputs={"cars": {"address": "households.cars.mean()"}},
-        )
-        said = " ".join(inputs.warnings(state, config))
-        assert ("homes: initialize_landuse isn't in only_steps" in said) == warned
+    config = SensitivityConfig(
+        enable=True,
+        runs={"only_steps": ["cars"]},
+        inputs={"homes": {"ptype": "lever", "min": 1, "max": 2, "address": address}},
+        outputs={"cars": {"address": "households.cars.mean()"}},
+    )
+    with pytest.raises(
+        RuntimeError, match="homes changes land_use: add initialize_landuse"
+    ):
+        FinishedRun(state, ["cars"]).check_inputs(config)
