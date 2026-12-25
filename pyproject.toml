@@ -42,7 +42,7 @@ activitysim_checksums = "activitysim.cli.create:display_sha256_checksums"
 
 [tool.setuptools.packages.find]
 exclude = [
-    "other*", "test*",
+    "other*", "test*", "asim_core*",
     "activitysim/estimation/test*",
     "activitysim/abm/test*",
     "activitysim/cli/test*",
@@ -82,6 +82,9 @@ filterwarnings = [
 ]
 log_cli = true
 tb = "native"
+
+[tool.black]
+force-exclude = '^/asim_core/'  # it has its own style: asim_core/pyproject.toml
 
 [tool.ruff]
 line-length = 140
