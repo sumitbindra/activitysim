@@ -22,7 +22,9 @@ from .settings import SearchConfig
 
 SURE = 3.0  # ruled out: this many times the meta-model's error beyond a limit
 POINTS = 20_000
-ENOUGH = 2_000  # with fewer points left, look again inside the box that they are in
+ENOUGH = 2_000  # with fewer points left than this, close in on what is left step by step
+CLOSER = 0.1  # the share of the points that each step keeps
+MOVES = 8  # how often each point is moved in a step
 
 
 class Ranges:
@@ -89,22 +91,31 @@ class Narrowing:
         return out
 
     def left(self) -> Left:
-        d = len(self.ranges.names)
-        low, high, first = np.zeros(d), np.ones(d), None
-        for again in range(8):
-            draw = qmc.LatinHypercube(d, seed=self.config.random_seed + again).random(POINTS)
-            points = low + draw * (high - low)
-            against = self._against(points)
-            if first is None:
-                first = {limit.name: float((against[:, k] > SURE).mean()) for k, limit in enumerate(self.limits)}
-            keep = (against <= SURE).all(axis=1)
-            share = float(np.prod(high - low) * keep.mean())
-            if not keep.any() or keep.sum() >= ENOUGH:
+        """Points drawn at random show what is left, unless it is so little that few of them, or none, are in it.
+        Then the best tenth of the points is kept and moved about, each move no worse than the worst of those,
+        until they are in what is left or can't get any closer to it."""
+        d, rng = len(self.ranges.names), np.random.default_rng(self.config.random_seed)
+        points = qmc.LatinHypercube(d, seed=self.config.random_seed).random(POINTS)
+        against = self._against(points)
+        first = {limit.name: float((against[:, k] > SURE).mean()) for k, limit in enumerate(self.limits)}
+        worst, share, bar = against.max(axis=1, initial=0), 1.0, np.inf
+        while (worst <= SURE).sum() < ENOUGH:
+            closer = max(float(np.quantile(worst, CLOSER)), SURE)
+            if closer > 0.99 * bar:
                 break
-            edge = 0.05 * (high - low)
-            low, high = (np.maximum(points[keep].min(axis=0) - edge, 0),
-                         np.minimum(points[keep].max(axis=0) + edge, 1))
-        return Left(points[keep], share, first)
+            bar, keep = closer, worst <= closer
+            share *= float(keep.mean())
+            kept, pick = points[keep], rng.integers(keep.sum(), size=len(points) if bar > SURE else 2 * ENOUGH)
+            points, worst = kept[pick], worst[keep][pick]
+            for _ in range(MOVES):  # by the difference between two others: along what is left, however narrow it is
+                one, other = kept[rng.integers(len(kept), size=(2, len(points)))]
+                step = 0.8 * (one - other) + rng.normal(scale=0.02, size=points.shape)
+                moved = np.abs(points + step * (rng.random(points.shape) < 0.5))
+                moved = np.clip(1 - np.abs(1 - moved), 0, 1)  # back in at the edges
+                new = self._against(moved).max(axis=1)
+                points[new <= bar], worst[new <= bar] = moved[new <= bar], new[new <= bar]
+        keep = worst <= SURE
+        return Left(points[keep], share * float(keep.mean()), first)
 
     def spread(self, points: np.ndarray, n: int, tried: np.ndarray) -> list[dict]:
         """n of the points, each as far as can be from the others and from those tried already."""

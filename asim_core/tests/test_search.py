@@ -235,6 +235,35 @@ def test_no_combination_is_ruled_out_without_a_meta_model(files):
     assert n.constants([], [{"time": 1.0, "cost": 1.0}]) == [{"bus": 0.0}]
 
 
+class _Straight:
+    """In place of a meta-model: the share of the way along one coefficient's range."""
+
+    def __init__(self, k: int):
+        self.k = k
+
+    def with_error(self, points):
+        return points[:, self.k], np.full(len(points), 0.001)
+
+
+def test_what_is_left_is_found_however_little_it_is():
+    """Eight coefficients, each right in a twentieth of its range: no point drawn at random is right in all."""
+    names = [f"c{k}" for k in range(8)]
+    config = SearchConfig.model_validate(_raw(
+        coefficients={n: {"min": 0.5, "max": 2, "address": {"file": "c.csv", "row": n}} for n in names}, constants={},
+        outputs={f"o{n}": {"address": n} for n in names},
+        today={f"o{n}": {"value": 0.4, "within": 0.025} for n in names}))
+    n = Narrowing(config, limits(config))
+    n.formulas = {f"o{name}": _Straight(k) for k, name in enumerate(names)}
+    left = n.left()
+    assert len(left.points) >= 1000 and (np.abs(left.points - 0.4) <= 0.028 + 1e-9).all()
+    assert np.log10(left.share) == pytest.approx(8 * np.log10(0.056), abs=0.5)
+    assert (left.points.std(axis=0) > 0.01).all()  # all of it, not one corner
+
+    n.formulas["oc1"] = n.formulas["oc0"]  # one coefficient, asked for two things that can't both be
+    n.limits[1].low, n.limits[1].high = 0.6, 0.65
+    assert not len(n.left().points)
+
+
 def test_a_pattern_stands_for_several_rows(files):
     config = SearchConfig.model_validate(_raw(expect=[_expect("fare", -0.5, 0.1)])).as_inputs(files)
     assert [a.row for a in config.inputs["bus"].address] == ["bus_a", "bus_b"]
