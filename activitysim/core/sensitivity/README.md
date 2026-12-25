@@ -10,8 +10,11 @@ outputs do. How to use it is in the users guide, `docs/users-guide/sensitivity.r
 - `inputs.py` finds each input in the model's files, reads its value today, and writes
   the files of one run.
 - `execution.py` runs the model, and keeps track of which runs are done.
+- `finished_run.py` lets a run start from the tables of a finished run, for
+  `only_steps`.
 - `outputs.py` works out each output from a run's final tables.
 - `meta_model.py` makes the meta-model, and what is learned from it.
+- `expect.py` tells whether the outputs respond as the rules under `expect` say.
 - `report.py` writes the page.
 
 ## How it differs from calibration

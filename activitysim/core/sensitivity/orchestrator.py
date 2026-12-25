@@ -11,7 +11,7 @@ import pandas as pd
 
 from activitysim.core import calibration, workflow
 
-from . import design, outputs, report
+from . import design, expect, outputs, report
 from .execution import Runner
 from .inputs import set_defaults, warnings
 from .meta_model import MetaModel, findings
@@ -91,9 +91,23 @@ def run_sensitivity_tests(
             found = findings(meta_model, plan, results)
 
     plan.join(results).to_csv(folder / "results.csv")
+    verdicts = expect.judge(config, plan, results)
+    if verdicts:
+        expect.table(verdicts).to_csv(folder / "expectations.csv", index=False)
+    for v in verdicts:
+        wrong = not v.holds or v.size_fits is False
+        logger.log(
+            logging.WARNING if wrong else logging.INFO, f"sensitivity tests: {v}"
+        )
     households = [d["households"] for d in runner.done if not d["problem"]]
     page = report.html(
-        config, plan, results, found, households, outputs.all_households(state)
+        config,
+        plan,
+        results,
+        found,
+        households,
+        outputs.all_households(state),
+        verdicts,
     )
     (folder / "report.html").write_text(page, encoding="utf-8")
     logger.info(f"sensitivity tests: the report is {folder / 'report.html'}")

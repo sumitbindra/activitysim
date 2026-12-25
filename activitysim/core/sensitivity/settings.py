@@ -23,6 +23,7 @@ SENSITIVITY_SETTINGS_FILE_NAME = "sensitivity.yaml"
 
 # columns of results.csv that aren't an input or an output
 OWN_COLUMNS = {"run", "kind", "input", "folder", "problem"}
+NEAR = 0.1  # an elasticity is measured with the input this share above today's value
 SIDES = {"<=": operator.le, ">=": operator.ge, "<": operator.lt, ">": operator.gt}
 
 
@@ -48,6 +49,11 @@ class SensitivityRunSettings(PydanticBase, extra="forbid"):
 
     at_once: int = Field(default=1, ge=1)
     """Runs at the same time. Each needs the memory of a normal run."""
+
+    only_steps: list[str] = []
+    """Run only these steps, on the homes and people of the finished run in the output
+    folder. It takes little time, so it can follow every estimation or calibration of a
+    step. Without a number for together, only one input changes at a time."""
 
     keep_outputs: bool = False
     """Keep every run's output folder, instead of only the outputs reported."""
@@ -182,6 +188,14 @@ class SensitivityInput(PydanticBase, extra="forbid"):
             raise ValueError("each number in corr must be between -1 and 1")
         return self
 
+    def near_today(self) -> float | None:
+        """10% above today's value, or below it where that is outside the range."""
+        for share in (1 + NEAR, 1 - NEAR):
+            value = float(f"{self.default * share:.6g}")
+            if value != self.default and self.min <= value <= self.max:
+                return value
+        return None
+
 
 class SensitivityOutput(PydanticBase, extra="forbid"):
     """One output to report."""
@@ -190,9 +204,55 @@ class SensitivityOutput(PydanticBase, extra="forbid"):
     """A pandas expression with the model's final tables, that gives one number, or
     several with a name each: ``households.auto_ownership.mean()``."""
 
+    step: str | None = None
+    """The step that it comes from. With only_steps, an output of another step is left
+    out, with its rules, so one file serves the whole model and each of its steps."""
+
     desc: str = ""
     kind: str = "info"
     """Not used here. TMIP-EMAT's scope files have it."""
+
+
+class SensitivityExpectation(PydanticBase, extra="forbid"):
+    """How an output should respond when only one input goes up. The report says whether
+    it does."""
+
+    when: str
+    """The input."""
+
+    then: str
+    """The output."""
+
+    goes: Literal["up", "down", "not up", "not down"]
+    """not up: it falls, or stays as it is."""
+
+    elasticity: tuple[float, float] | None = None
+    """How large the response should be, where there is evidence for it: from and to, in
+    percent for each percent that the input goes up. It takes one more run, with the
+    input 10% above today's. A size outside the range is something to look at, not a
+    failure."""
+
+    source: str = ""
+    """Where the rule or its range is from, for the report."""
+
+    def says(self, output: str) -> str:
+        """What should happen, in words."""
+        if self.goes.startswith("not "):
+            return f"{output} doesn't go {self.goes[4:]}"
+        return f"{output} goes {self.goes}"
+
+    @model_validator(mode="after")
+    def check_range(self):
+        if self.elasticity is not None:
+            low, high = self.elasticity
+            if not low < high:
+                raise ValueError("elasticity needs two numbers, the lower one first")
+            if low >= 0 if self.goes in ("down", "not up") else high <= 0:
+                raise ValueError(
+                    f"goes: {self.goes} doesn't fit an elasticity from {low:g} to "
+                    f"{high:g}"
+                )
+        return self
 
 
 class Question:
@@ -227,6 +287,9 @@ class SensitivityConfig(PydanticReadable, extra="forbid"):
     random_seed: int = 1234
     inputs: dict[str, SensitivityInput] = {}
     outputs: dict[str, SensitivityOutput] = {}
+    expect: list[SensitivityExpectation] = []
+    """How the outputs should respond, for the report to check."""
+
     what_leads_to: list[str | dict[str, Any]] = []
     """Results to find the causes of, such as ``transit tours < 0.25``."""
 
@@ -241,7 +304,9 @@ class SensitivityConfig(PydanticReadable, extra="forbid"):
     @property
     def together(self) -> int:
         n = self.runs.together
-        return 10 * len(self.inputs) if n is None else n
+        if n is None:
+            return 0 if self.runs.only_steps else 10 * len(self.inputs)
+        return n
 
     @model_validator(mode="after")
     def check_names(self):
@@ -260,7 +325,45 @@ class SensitivityConfig(PydanticReadable, extra="forbid"):
         for q in self.questions:
             if q.output.split(": ")[0] not in self.outputs:
                 raise ValueError(f"what_leads_to: {q}: there is no output {q.output}")
+        for e in self.expect:
+            if e.when not in self.inputs:
+                raise ValueError(f"expect: there is no input {e.when}")
+            if e.then.split(": ")[0] not in self.outputs:
+                raise ValueError(f"expect: there is no output {e.then}")
+            dtype = self.inputs[e.when].dtype
+            if dtype == "cat" or (dtype != "float" and e.elasticity):
+                raise ValueError(
+                    f"expect: {e.when} has dtype {dtype}, which can't go up by a share"
+                )
+        if self.expect and not self.runs.one_at_a_time:
+            raise ValueError(
+                "expect needs the runs with one input changed: one_at_a_time is 0"
+            )
+        if self.runs.only_steps:
+            self._leave_out_other_steps()
         return self
+
+    def _leave_out_other_steps(self) -> None:
+        """Keep what only_steps can show: its outputs, their rules, and the inputs that
+        those are about."""
+        steps = {None, *self.runs.only_steps}
+        self.outputs = {n: o for n, o in self.outputs.items() if o.step in steps}
+        if not self.outputs:
+            raise ValueError(f"no output has a step of {self.runs.only_steps}")
+        rules = [e for e in self.expect if e.then.split(": ")[0] in self.outputs]
+        if self.expect:
+            used = {e.when for e in rules}
+            self.inputs = {n: i for n, i in self.inputs.items() if n in used}
+            if not used:
+                raise ValueError(f"no rule is about {', '.join(self.outputs)}")
+            for i in self.inputs.values():
+                i.corr = {n: r for n, r in i.corr.items() if n in used}
+        self.expect = rules
+        self.what_leads_to = [
+            text
+            for text, q in zip(self.what_leads_to, self.questions)
+            if q.output.split(": ")[0] in self.outputs
+        ]
 
 
 def read_sensitivity_settings(state: workflow.State) -> SensitivityConfig | None:
@@ -274,3 +377,9 @@ def sensitivity_enabled(state: workflow.State) -> bool:
     """Return True when sensitivity.yaml exists and is enabled."""
     settings = read_sensitivity_settings(state)
     return bool(settings and settings.enable)
+
+
+def needs_finished_run(state: workflow.State) -> bool:
+    """Return True when the tests use the run that is in the output folder."""
+    settings = read_sensitivity_settings(state)
+    return bool(settings and settings.enable and settings.runs.only_steps)

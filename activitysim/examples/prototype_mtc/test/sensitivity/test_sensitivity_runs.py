@@ -167,3 +167,42 @@ def test_runs_at_once_with_sharrow(tmp_path):
     alone = _by_itself(tmp_path, _twice_the_time(tmp_path / "data"), **settings)
     results = _results(tmp_path / "output")
     assert results.shops[2] == pytest.approx(alone["shops"], rel=1e-6)
+
+
+def test_only_some_steps(tmp_path):
+    """Starting from a finished run, a few steps give what the whole run gives."""
+    file = {"file": "land_use.csv", "column": "TOTHH"}
+    tests = {
+        "runs": {"one_at_a_time": 2, "together": 0, "at_once": 2},
+        "inputs": {"homes": {"ptype": "lever", "min": 1, "max": 9, "address": file}},
+        "outputs": {
+            "cars": {
+                "address": "households.auto_ownership.mean()",
+                "step": "auto_ownership_simulate",
+            },
+            "shops": {
+                "address": "accessibility.auPkRetail.mean()",
+                "step": "compute_accessibility",
+            },
+        },
+        "expect": [
+            {"when": "homes", "then": "cars", "goes": "down"},
+            {"when": "homes", "then": "shops", "goes": "not down"},
+        ],
+    }
+    whole = _configs(tmp_path / "whole", tests)
+    _run(whole, tmp_path / "output_whole")
+    before = _results(tmp_path / "output_whole")
+
+    _run(_configs(tmp_path / "finished", {"enable": False}), tmp_path / "output")
+    steps = ["initialize_landuse", "auto_ownership_simulate"]
+    runs = {**tests["runs"], "only_steps": steps}
+    said = _run(
+        _configs(tmp_path / "steps", {**tests, "runs": runs}), tmp_path / "output"
+    )
+    after = _results(tmp_path / "output")
+    assert before.cars[1] < before.cars[0]
+    assert after.cars.tolist() == before.cars.tolist()
+    assert "shops" not in after
+    assert "expected: cars goes down. As expected" in said
+    assert (tmp_path / "output" / "final_households.csv").is_file()

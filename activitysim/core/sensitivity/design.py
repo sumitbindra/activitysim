@@ -35,12 +35,16 @@ def _at(i: SensitivityInput, share: np.ndarray, as_likely: bool = False) -> list
 
 def one_at_a_time(config: SensitivityConfig) -> pd.DataFrame:
     """Run 0 is the model as it is today. Then each input goes from its lowest to its
-    highest value, with the others as they are today."""
+    highest value, with the others as they are today. An input whose response has an
+    expected size is also run close to today's value."""
     today = {name: i.default for name, i in config.inputs.items()}
     rows = [{"kind": "today", "input": "", **today}]
     n = config.runs.one_at_a_time
+    measured = {e.when for e in config.expect if e.elasticity}
     for name, i in config.inputs.items() if n else ():
         values = i.values or _rounded(i, np.linspace(i.min, i.max, n))
+        if name in measured:
+            values = sorted({*values, i.near_today()})
         rows += [
             {"kind": "one", "input": name, **today, name: v}
             for v in dict.fromkeys(values)

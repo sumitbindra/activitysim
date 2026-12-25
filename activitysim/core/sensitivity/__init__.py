@@ -8,6 +8,7 @@ from .orchestrator import run_sensitivity_tests
 from .settings import (
     SENSITIVITY_SETTINGS_FILE_NAME,
     SensitivityConfig,
+    needs_finished_run,
     read_sensitivity_settings,
     sensitivity_enabled,
 )
@@ -15,6 +16,7 @@ from .settings import (
 __all__ = [
     "SENSITIVITY_SETTINGS_FILE_NAME",
     "SensitivityConfig",
+    "needs_finished_run",
     "read_sensitivity_settings",
     "run_sensitivity_tests",
     "sensitivity_enabled",

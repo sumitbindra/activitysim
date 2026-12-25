@@ -333,7 +333,9 @@ def run(args):
     preserve_calibration_outputs = calibration.calibration_run_should_preserve_outputs(
         state
     )
-    if not resume_after and not preserve_calibration_outputs:
+    if sensitivity.needs_finished_run(state):
+        logger.info("keeping the finished run in the output folder, to start from")
+    elif not resume_after and not preserve_calibration_outputs:
         cleanup_output_files(state)
     elif preserve_calibration_outputs:
         logger.info("preserving output files based on calibration restart preflight")

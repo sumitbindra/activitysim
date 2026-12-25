@@ -232,6 +232,8 @@ ActivitySim says before it starts which inputs do. For a small model or a small 
 Reading the Report
 ==================
 
+- **Does it respond as expected?** compares the responses with your rules, if there are
+  any. See `Expected Responses`_.
 - **Worth a look** lists what stands out: outputs that at least double or halve, those
   that go up and then down, inputs that do nothing, and runs that failed.
 - **What leads to the results you asked about** gives the values of the inputs that a
@@ -474,6 +476,81 @@ Travel times by road stay as they are today, so busier roads are not in these nu
 
 A model can match today's numbers and still have an issue like this, as it only shows
 when more people move in.
+
+
+Expected Responses
+==================
+
+A model can match every count and survey of today, and still go the wrong way when
+something changes. You often know which way it should go. Say so under ``expect``, and
+the report tells whether the model does it:
+
+.. code-block:: yaml
+
+   expect:
+     - when: people and households     # an input: when only this one goes up...
+       then: cars per household        # ...what this output should do
+       goes: down                      # up, down, not up or not down
+     - when: parking cost
+       then: transit tours
+       goes: up
+       elasticity: [0.02, 0.4]         # optional: how large
+       source: Our 2023 parking study  # optional: where the rule is from
+
+The result is ``as expected``, ``wrong way``, ``both ways``, or ``no response`` when the
+output changes by less than 1% of today's value. It is in the report, in the log, and in
+``expectations.csv``.
+
+An ``elasticity`` is the percent that the output changes for each percent that the input
+goes up, close to today's value. Give one only where there is evidence for it. A size
+outside the range is something to look at, not a failure.
+
+
+Checking One Step
+=================
+
+After estimating or calibrating a step, its responses can be checked at once, without
+whole runs. With ``only_steps``, each test starts from a finished run in the output
+folder, and runs only the steps you name, with the same random numbers.
+
+1. Run the model once, up to the step or further, with ``checkpoints: True`` and one
+   process. A run in estimation mode will do: its homes are those of the survey.
+2. Keep the rules for the whole model in one ``sensitivity.yaml``, and say at each output
+   which step it comes from:
+
+   .. code-block:: yaml
+
+      outputs:
+        cars per household:
+          step: auto_ownership_simulate
+          address: households.auto_ownership.mean()
+
+3. For each step to check, make a folder with a small ``sensitivity.yaml``:
+
+   .. code-block:: yaml
+
+      inherit_settings: True
+      runs:
+        only_steps: [initialize_landuse, auto_ownership_simulate]
+
+4. Put it in front, with the output folder of the finished run:
+
+   .. code-block:: bash
+
+      activitysim run -c check_cars -c rules -c configs -d data -o output
+
+Outputs and rules of other steps are left out, and so are inputs that no rule left is
+about. The finished run isn't changed, so the coefficients can be changed, and the check
+repeated, as often as needed.
+
+- When an input changes a data table, also name the step that works out columns from it:
+  ``initialize_landuse`` for a density, for example. ActivitySim warns if it is missing.
+- The rest of the model stays as it was in the finished run. A change that reaches a step
+  by way of others, such as fares by way of where people work, needs whole runs.
+- Each test takes the time of the steps you name, and of reading the travel times. For a
+  few thousand homes in a small model, that is some seconds.
+- A wrong response says that something is wrong, not what. Look first for mistakes in the
+  data and units, then estimate again.
 
 
 How It Works

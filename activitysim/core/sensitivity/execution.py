@@ -26,6 +26,7 @@ from activitysim import __version__
 from activitysim.core import workflow
 
 from . import outputs
+from .finished_run import FinishedRun
 from .inputs import RunFiles
 from .settings import SENSITIVITY_SETTINGS_FILE_NAME, SensitivityConfig
 
@@ -89,6 +90,9 @@ class Runner:
             and "__pycache__" not in p.parts
         ]
         self.files = hashlib.sha256(json.dumps(files).encode()).hexdigest()
+        self.finished = None
+        if config.runs.only_steps:
+            self.finished = FinishedRun(state, config.runs.only_steps)
         self.done: list[dict] = []
         self.locks: dict[str, threading.Lock] = {}
 
@@ -137,6 +141,8 @@ class Runner:
             "activitysim": __version__,
             "model_files": self.files,
         }
+        if self.finished:
+            what["finished_run"] = [self.finished.steps, str(self.finished.when)]
         text = json.dumps(what, indent=1, default=str)
         folder = self.folder / "runs" / hashlib.sha256(text.encode()).hexdigest()[:10]
         began, record, problem, ran = time.time(), {}, "", False
@@ -159,7 +165,7 @@ class Runner:
 
     def _record(self, folder: Path, text: str, inputs: dict) -> tuple[dict, bool]:
         """A run's outputs, and whether the model had to run for them."""
-        files = RunFiles(self.state, folder)
+        files = RunFiles(self.state, folder, self.finished)
         path, addresses = folder / "outputs.json", {}
         for name, o in self.config.outputs.items():
             addresses[name] = o.address
@@ -174,6 +180,8 @@ class Runner:
             files.write(self.config, inputs, self.multiprocess)
             (folder / "inputs.json").write_text(text, "utf-8")
             self._model(files)
+            if self.finished and not json.loads(text)["inputs"]:
+                self.finished.check(files.output)
             path.write_text("{}\n", "utf-8")
         values, households = outputs.measure(
             self.state, self.config.outputs, files.output, [files.data, *self.data]
