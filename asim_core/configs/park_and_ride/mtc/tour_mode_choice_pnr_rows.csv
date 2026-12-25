@@ -1,0 +1,6 @@
+Label,Description,Expression,DRIVE_LOC
+util_DRIVE_LOC_no_lot,DRIVE_LOC - No park-and-ride lot,@df.pnr_zone_id < 0,-999
+util_DRIVE_LOC_lot_drive,DRIVE_LOC - Drive to and from the lot,"@np.where(df.pnr_zone_id >= 0, olt_skims['SOV_TIME'] + lot_skims['SOV_TIME'], 0)",coef_ivt
+util_DRIVE_LOC_lot_transit,DRIVE_LOC - Local transit between the lot and the destination,"@np.where(df.pnr_zone_id >= 0, (ldt_skims['WLK_LOC_WLK_TOTIVT'] + dlt_skims['WLK_LOC_WLK_TOTIVT']) / TRANSIT_SCALE_FACTOR, 0)",coef_ivt
+util_DRIVE_LOC_lot_distance,DRIVE_LOC - Distance via the lot,"@np.where(df.pnr_zone_id >= 0, ol_skims['DIST'] + ld_skims['DIST'], 0)",-0.05
+util_DRIVE_LOC_lot_constant,DRIVE_LOC - Park-and-ride constant,1,3.0
