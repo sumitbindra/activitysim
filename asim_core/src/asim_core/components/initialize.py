@@ -9,7 +9,8 @@ persons inputs, and annotating them.
    columns, recodes; asim_core's reader, tested to give 1.x's tables), sorted
    by zone if it isn't;
 2. annotate it (``initialize_landuse.yaml``'s ``annotate_tables``);
-3. make the empty ``accessibility`` table (its index is the land use's).
+3. make the empty ``accessibility`` table (its index is the land use's), or read it if
+   ``input_table_list`` has it (a table from an earlier run, for a model without ``compute_accessibility``).
 
 ``initialize_households`` (``abm/tables/households.py``, ``persons.py``,
 ``time_windows.py``, ``shadow_pricing.add_size_tables``):
@@ -152,6 +153,17 @@ def _zone_system(configs_dirs) -> int:
         return 1
 
 
+def _in_land_use_order(accessibility: pd.DataFrame, land_use: pd.DataFrame) -> pd.DataFrame:
+    """The rows of an accessibility file next to the land use's. As in 1.x, its zones can be
+    those of the land use file or, if the model renumbers them, the new ones."""
+    original = f"_original_{land_use.index.name}"
+    for zones in (land_use.index, land_use[original] if original in land_use else None):
+        if zones is not None and len(accessibility) == len(land_use) and accessibility.index.isin(zones).all() \
+                and accessibility.index.is_unique:
+            return accessibility.loc[zones.to_numpy()].set_axis(land_use.index)
+    raise InitializeError("the zones of the accessibility input table are not those of the land use")
+
+
 def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | Path],
                        settings_file: str = "initialize_landuse.yaml", csv_reader: str = "asim1") -> Component:
     configs_dirs = [Path(d) for d in configs_dirs]
@@ -182,10 +194,12 @@ def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
         how.startswith("land_use_taz.") for how in (_spec(specs, "land_use").recode_columns or {}).values())
     if two_zone and "TAZ" not in _columns(columns, annotations, "land_use"):
         raise ValueError("a two-zone model's land use needs a TAZ column")
+    from_file = next((s for s in specs if s.tablename == "accessibility"), None)
+    accessibility_columns = table_columns(from_file, data_dirs, recode=recode) if from_file else []
     resolved: dict = {}
 
     def resolve_needs(available):
-        # 1.x makes the (empty) accessibility table the first time a step asks for it: here, unless an
+        # 1.x makes the accessibility table (empty, or from its file) the first time a step asks for it: here, unless an
         # earlier step did (SANDAG's initialize_proto_population), in which case it's left as it is
         resolved["make_accessibility"] = "accessibility" not in available
         resolved["make_taz"] = two_zone and "land_use_taz" not in available
@@ -198,7 +212,7 @@ def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
             if taz_first:
                 out = {"land_use_taz": taz_columns, **out}
         if "accessibility" not in available:
-            out["accessibility"] = []
+            out["accessibility"] = accessibility_columns
         return out
 
     provides = resolve_provides({})
@@ -228,12 +242,16 @@ def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
             out["land_use_taz"] = (Table("land_use_taz", np.arange(len(tazs)), "TAZ", {"_original_TAZ": tazs})
                                    if recode else Table("land_use_taz", tazs, "TAZ", {}))
         if resolved.get("make_accessibility", True):
-            out["accessibility"] = Table("accessibility", lu.index.to_numpy(), lu.index.name or "zone_id")
+            if from_file:
+                df = _read(specs, {"accessibility"}, data_dirs, csv_reader, recode)["accessibility"]
+                out["accessibility"] = Table.from_pandas("accessibility", _in_land_use_order(df, lu))
+            else:
+                out["accessibility"] = Table("accessibility", lu.index.to_numpy(), lu.index.name or "zone_id")
         return out
 
     return Component(
         step, run, resolve_needs=resolve_needs, resolve_provides=resolve_provides, provides=provides,
-        description="read and annotate the land use table; make the empty accessibility table",
+        description="read and annotate the land use table; make the empty accessibility table, or read it",
         info={"annotations": annotations, "generated_source": "\n".join(b.bound.source for b in bound)},
     )
 
