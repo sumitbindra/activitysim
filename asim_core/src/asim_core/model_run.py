@@ -24,7 +24,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .component import Component
+from .component import Component, StepRecord
 from .profiler import Profiler
 from .runner import Runner
 from .skipped import SkippedHouseholds
@@ -45,13 +45,16 @@ class ModelRun:
     def __init__(self, models: Sequence[str], build: Callable[[Sequence[str]], dict[str, Component]],
                  components: dict[str, Component], run_dir: str | Path, output_dir: str | Path, skims=None,
                  engine=None, base_seed: int = 0, skip_failed_choices: bool = True,
-                 fraction_of_failed_choices_allowed: float = 0.001, trace_ids: dict | None = None,
-                 groups=None, model_files=None, threads_per_process: int | None = None):
+                 fraction_of_failed_choices_allowed: float = 0.001, explicit_error_terms: bool = False,
+                 trace_ids: dict | None = None,
+                 groups=None, model_files=None, threads_per_process: int | None = None, checkpoints=None):
         """
         ``components``: the ``models``' steps, by name; ``build(steps)`` makes
         some of them again from the model's files (after ``files_changed``).
         ``groups`` and ``model_files``: a multiprocess run's
         (``multiprocess.Group``, ``ModelFiles``); None: one process.
+        ``checkpoints`` (``checkpoints.py``): keeps the tables after the
+        steps it is asked to.
         """
         self.models = list(models)
         self.build = build
@@ -63,10 +66,12 @@ class ModelRun:
         self.base_seed = base_seed
         self.skip_settings = {"skip_failed_choices": skip_failed_choices,
                               "fraction_of_failed_choices_allowed": fraction_of_failed_choices_allowed}
+        self.explicit_error_terms = explicit_error_terms
         self.trace_ids = trace_ids
         self.groups = groups
         self.model_files = model_files
         self.threads_per_process = threads_per_process
+        self.checkpoints = checkpoints
         self.timings: list[tuple[str, str, float]] = []  # (process, step, seconds), every step run
         self.declared: frozenset[str] | None = None  # the skims the whole model declares (check_all)
         self._stale: set[str] = set()  # steps built before the model's files last changed
@@ -100,12 +105,13 @@ class ModelRun:
             store, history, timings = run_in_groups(
                 self._groups(steps), self.components, self.model_files, store, self.run_dir, self.skims, self.engine,
                 profiler, self.threads_per_process, save_outputs=False, output_dir=self.output_dir,
-                history=start.history or None, declared=self.declared)
+                history=start.history or None, declared=self.declared, checkpoints=self.checkpoints)
             self.timings += _group_timings(profiler, timings)
             return Point(store, history)
         runner = Runner([self.components[s] for s in steps], self.run_dir, base_seed=self.base_seed,
                         save_outputs=False, trace_ids=self.trace_ids, engine=self.engine, skims=self.skims,
-                        output_dir=self.output_dir, declared_skims=self.declared, **self.skip_settings)
+                        output_dir=self.output_dir, declared_skims=self.declared, checkpoints=self.checkpoints,
+                        explicit_error_terms=self.explicit_error_terms, **self.skip_settings)
         if start.skipped is not None:
             runner.skipped = copy.deepcopy(start.skipped)
         note = ("every step from the input files" if steps == self.models else steps[0] if len(steps) == 1 else
@@ -114,11 +120,30 @@ class ModelRun:
         self.timings += [("MainProcess", r.step, r.wall_s) for r in profiler.records]
         return Point(store, runner.history, runner.skipped)
 
+    def resume(self, step: str) -> tuple[str, list[str], Point]:
+        """The checkpoint of ``step`` (``_``: the last): its step, the steps after it, and the point there."""
+        skipped = SkippedHouseholds(self.skip_settings["skip_failed_choices"],
+                                    self.skip_settings["fraction_of_failed_choices_allowed"])
+        step, store, history, skipped = self.checkpoints.load(step, skipped)
+        for g in self.groups or ():
+            if not g.sliced and step == g.steps[-1] == history[-1].step:  # the group was done too
+                history.append(StepRecord(g.name, history[-1].finished, {}, group_end=True))
+        after = self.models[self.models.index(step) + 1:] if step in self.models else self.models  # as 1.x
+        return step, after, Point(store, history, skipped if self.groups is None else None)
+
     def _groups(self, steps: list[str]) -> list:
-        """The multiprocess groups with the stretch's steps, each with only those."""
+        """The multiprocess groups with the stretch's steps, each with only those. A group that runs in
+        processes ends where a checkpoint is asked for by name, and goes on after it."""
         wanted = set(steps)
-        kept = [replace(g, steps=[s for s in g.steps if s in wanted]) for g in self.groups]
-        return [g for g in kept if g.steps]
+        named = self.checkpoints.steps if self.checkpoints is not None else None
+        groups = []
+        for g in self.groups:
+            kept = [s for s in g.steps if s in wanted]
+            ends = [i + 1 for i, s in enumerate(kept) if g.sliced and named not in (None, True, False) and s in named]
+            for start, end in zip([0, *ends], [*ends, len(kept)], strict=True):
+                if kept[start:end]:
+                    groups.append(replace(g, steps=kept[start:end], goes_on=end < len(kept)))
+        return groups
 
     def _rebuild(self, steps: list[str]) -> None:
         if not steps:

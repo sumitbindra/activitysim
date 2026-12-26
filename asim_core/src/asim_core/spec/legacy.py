@@ -132,6 +132,25 @@ def load_top_settings(configs_dirs: Sequence[str | Path]) -> dict:
     return read_settings(configs_dirs, "settings.yaml", mandatory=False)
 
 
+# 1.x's settings.yaml settings that asim_core doesn't have, and what a model that sets them goes without.
+# (Those that only tune or time 1.x aren't listed: chunking, sharrow, numba, profiling.)
+_LEFT_OUT = {
+    "trace_hh_id": "no trace files are written for the household",
+    "write_raw_tables": "the input tables aren't written out again",
+    "create_input_store": "no input_data.h5 is written",
+    "downcast_int": "whole numbers keep 64 bits",
+    "downcast_float": "decimal numbers keep 64 bits",
+    "check_for_variability": "terms that are the same for every chooser aren't logged",
+    "log_alt_losers": "alternatives nobody can choose aren't logged",
+    "treat_warnings_as_errors": "a warning doesn't stop the run",
+}
+
+
+def left_out(settings: Mapping) -> list[str]:
+    """What this model's settings.yaml asks of 1.x that asim_core doesn't do, to say so rather than not."""
+    return [f"{name}: {what}" for name, what in _LEFT_OUT.items() if settings.get(name)]
+
+
 def load_global_constants(configs_dirs: Sequence[Path]) -> dict:
     """constants.yaml, with 1.x's inheritance (SANDAG's inherits MTC's and changes one value)."""
     return read_settings(configs_dirs, "constants.yaml", mandatory=False)

@@ -26,8 +26,14 @@ from .with_calibration import BEFORE, REPORT, Calibrated, read_calibrated
 logger = logging.getLogger("asim_core")
 
 
-def check(model: Model, config: SensitivityConfig, processes: int = 1) -> list[str]:
-    """Stop before the long runs if they couldn't work, and give what is worth a look."""
+def check(model: Model, config: SensitivityConfig, processes: int = 1, resume: str | None = None) -> list[str]:
+    """Stop before the long runs if they couldn't work, and give what is worth a look.
+    ``resume``: the step that the command (-r) asks to start after."""
+    if resume or model.top.get("resume_after"):
+        raise RuntimeError(
+            "sensitivity tests can't start partway: leave out -r and resume_after. "
+            "The same command again does only the runs that are left"
+        )
     written = model.top.get("output_tables") or {}
     if not written or written.get("h5_store") or written.get("file_type") == "h5":
         raise RuntimeError(
@@ -62,7 +68,7 @@ def run_sensitivity_tests(
     started. ``processes``: how many each run uses. ``calibrated``: whether the run
     calibrated the model just before. Then the report is of both, in the output folder.
     """
-    for said in check(model, config, processes):
+    for said in check(model, config, processes, args.resume):
         logger.warning(f"sensitivity tests: {said}")
     folder = output.resolve() / "sensitivity"
     plan, results, found, households = _run(model, config, args, folder, start_dir)
@@ -91,7 +97,7 @@ def before_calibration(
     """Test the rules under expect with the coefficients as they are before a calibration.
     The report after it says which responses it changed. It takes the arguments of
     ``run_sensitivity_tests``, and stops if the tests couldn't work."""
-    for said in check(model, config, processes):
+    for said in check(model, config, processes, args.resume):
         logger.warning(f"sensitivity tests: {said}")
     folder = output.resolve() / "sensitivity"
     if read_progress(output) is not None:

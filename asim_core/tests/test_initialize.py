@@ -15,6 +15,8 @@ import yaml
 
 from asim_core.components.initialize import (
     InitializeError,
+    choose_households,
+    household_list,
     initialize_households,
     initialize_landuse,
     sample_households,
@@ -67,6 +69,30 @@ def test_sampling_keeps_the_traced_household():
     assert t_hh.index[0] == trace and list(t_hh.index[1:]) == list(s_hh.index[1:])
     one, one_p = sample_households(hh, persons, 1, trace=trace, base_seed=7)
     assert list(one.index) == [trace] and set(one_p.household_id) == {trace}
+
+
+def test_household_list_as_1x(tmp_path):
+    configs, data = tmp_path / "configs", tmp_path / "data"
+    configs.mkdir()
+    data.mkdir()
+    top = {"hh_ids": "ids.csv"}
+    # 1.x reports a list it can't use, and runs without it
+    for text, why in ((None, "isn't in the data or configs"), ("id\n103\n", "no household_id"),
+                      ("household_id\n", "lists no households")):
+        if text is not None:
+            (configs / "ids.csv").write_text(text)
+        ids, note = household_list(top, [configs], [data], 5)
+        assert ids is None and why in note and "households_sample_size (5)" in note
+    assert household_list({}, [configs], [data], 5) == (None, None)
+    (configs / "ids.csv").write_text("household_id\n104\n")
+    (data / "ids.csv").write_text("# ours\nhousehold_id,note\n117,b\n103,a\n117,again\n999,none\n")
+    ids, note = household_list(top, [configs], [data], 5)  # the data folder's first
+    assert list(ids) == [117, 103, 999] and str(data) in note
+    hh, _ = _people()
+    rows = choose_households(hh.index.to_numpy(), 5, trace=104, listed=ids)
+    assert list(hh.index[rows]) == [103, 117]  # in the table's order; not the traced household
+    with pytest.raises(InitializeError, match="none of the households"):
+        choose_households(hh.index.to_numpy(), 5, listed=np.array([999]))
 
 
 def test_no_sampling():

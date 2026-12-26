@@ -212,6 +212,9 @@ this for the examples).
   `replaces` for tables returned whole);
 - random numbers from `ctx.random` (one draw per row of the table it chooses
   for, as 1.x's `make_choices`), skims from `ctx.skim`;
+- a choice 1.x makes from utilities (`simulate.simple_simulate` and the
+  like) made with `ctx.choose(utilities, table, ids)`, which uses explicit
+  error terms when the model's settings do;
 - choosers with no usable probabilities passed to `ctx.failed_choices`
   (with their table or household IDs), which skips their households as 1.x's
   `skip_failed_choices` does, or stops the run when that setting is off;
