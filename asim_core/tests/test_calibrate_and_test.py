@@ -233,7 +233,7 @@ def _small(tmp_path) -> inputs.Model:
 
 
 def test_before_a_calibration_that_starts_and_one_that_goes_on(tmp_path, tested):
-    model, output, args = _small(tmp_path), tmp_path / "output", argparse.Namespace()
+    model, output, args = _small(tmp_path), tmp_path / "output", argparse.Namespace(resume=None)
     before = output / "sensitivity" / "expectations_before_calibration.csv"
     orchestrator.before_calibration(model, _config(), args, output, "")
     assert pd.read_csv(before).result.tolist() == ["as expected"]
@@ -250,7 +250,7 @@ def test_before_a_calibration_that_starts_and_one_that_goes_on(tmp_path, tested)
 
 
 def test_stop_before_a_calibration(tmp_path, tested):
-    model, output, args = _small(tmp_path), tmp_path / "output", argparse.Namespace()
+    model, output, args = _small(tmp_path), tmp_path / "output", argparse.Namespace(resume=None)
     tested["y"] = lambda c: c
     orchestrator.before_calibration(model, _config(), args, output, "")  # a warning, by default
     with pytest.raises(RuntimeError, match="the model isn't calibrated"):
@@ -260,7 +260,7 @@ def test_stop_before_a_calibration(tmp_path, tested):
 
 
 def test_stop_after_the_tests(tmp_path, tested):
-    model, output, args = _small(tmp_path), tmp_path / "output", argparse.Namespace()
+    model, output, args = _small(tmp_path), tmp_path / "output", argparse.Namespace(resume=None)
     tested["y"] = lambda c: c
     with pytest.raises(RuntimeError, match="not every response is as expected"):
         orchestrator.run_sensitivity_tests(model, _config(stop_if_wrong=True), args, output, "")
