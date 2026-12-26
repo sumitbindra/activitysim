@@ -19,6 +19,7 @@ import pandas as pd
 import pytest
 import yaml
 
+from asim_core import day_state_settings
 from asim_core.calibration.expressions import Context, From1x, SkimDict, number
 from asim_core.calibration.loop import Restart, calibration_problems, plan_restart, run_calibration
 from asim_core.calibration.settings import read_calibration_settings
@@ -314,6 +315,24 @@ def test_every_round_starts_from_the_tables_before_the_first_calibrated_step(con
     # in the models list's order, with the step between them; drive once: nothing of it can move
     assert small.ran == ["make_households", "before", ("own_car", 0.0), ("own_car", 1.386), "between", "drive", *after,
                          ("own_car", 1.386), "between", "drive", "after"]
+
+
+def test_targets_are_compared_after_the_car_step_that_follows(configs, tmp_path, monkeypatch):
+    """day_state.yaml's car step chooses again for some of the tours, so it runs with the calibrated step."""
+    monkeypatch.setitem(day_state_settings.CAR_STEPS, "between", "own_car")
+    path = configs / "targets.csv"
+    path.write_text(path.read_text().replace("households.car.mean()", "(households.c / 2).mean()"))  # between's
+    small = Small(configs, tmp_path)
+    end = small.calibrate()
+    assert small.ran == ["make_households", "before", ("own_car", 0.0), "between", ("own_car", 1.386), "between",
+                         "drive", "after"]
+    assert end.store["households"]["car"].mean() == 0.8 and small.progress()["converged"]
+    # and with the next calibrated step before it, it runs after that one
+    monkeypatch.setitem(day_state_settings.CAR_STEPS, "after", "own_car")
+    _two_steps(configs, global_iterations=1)
+    small = Small(configs, tmp_path / "two")
+    small.calibrate()
+    assert small.ran == ["make_households", "before", ("own_car", 1.386), "between", "drive", "after"]
 
 
 def test_a_calibration_that_stopped_goes_on_with_the_round_it_was_in(configs, tmp_path):

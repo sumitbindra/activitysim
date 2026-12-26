@@ -20,9 +20,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from ..spec.legacy import read_settings
 
 SENSITIVITY_SETTINGS_FILE_NAME = "sensitivity.yaml"
+SENSITIVITY_RECORD_FILE_NAME = "sensitivity_record.yaml"
 
 # columns of results.csv that aren't an input or an output
 OWN_COLUMNS = {"run", "kind", "input", "folder", "problem"}
+NEAR = 0.1  # how far from today's value the size of a response is measured, as a share of it
 SIDES = {"<=": operator.le, ">=": operator.ge, "<": operator.lt, ">": operator.gt}
 
 
@@ -182,6 +184,14 @@ class SensitivityInput(_Settings):
             raise ValueError("each number in corr must be between -1 and 1")
         return self
 
+    def near_today(self) -> float | None:
+        """10% above today's value, or below it where that is outside the range."""
+        for share in (1 + NEAR, 1 - NEAR):
+            value = float(f"{self.default * share:.6g}")
+            if value != self.default and self.min <= value <= self.max:
+                return value
+        return None
+
 
 class SensitivityOutput(_Settings):
     """One output to report."""
@@ -190,9 +200,49 @@ class SensitivityOutput(_Settings):
     """A pandas expression with the model's final tables, that gives one number, or
     several with a name each: ``households.auto_ownership.mean()``."""
 
+    step: str | None = None
+    """The step that it comes from. When every output has one, the runs end after the last
+    of those steps, which takes less time than whole runs."""
+
     desc: str = ""
     kind: str = "info"
     """Not used here. TMIP-EMAT's scope files have it."""
+
+
+class SensitivityExpectation(_Settings):
+    """How an output should respond when only one input goes up. The report says whether
+    it does."""
+
+    when: str
+    """The input."""
+
+    then: str
+    """The output."""
+
+    goes: Literal["up", "down", "not up", "not down"]
+    """not up: it falls, or stays as it is."""
+
+    elasticity: tuple[float, float] | None = None
+    """How large the response should be, where there is evidence for it: from and to, in
+    percent for each percent that the input goes up. It takes one more run, with the input
+    10% above today's. A size outside the range is something to look at, not a failure."""
+
+    source: str = ""
+    """Where the rule or its range is from, for the report."""
+
+    def says(self, output: str) -> str:
+        """What should happen, in words."""
+        return f"{output} doesn't go {self.goes[4:]}" if self.goes.startswith("not ") else f"{output} goes {self.goes}"
+
+    @model_validator(mode="after")
+    def check_range(self):
+        if self.elasticity is not None:
+            low, high = self.elasticity
+            if not low < high:
+                raise ValueError("elasticity needs two numbers, the lower one first")
+            if low >= 0 if self.goes in ("down", "not up") else high <= 0:
+                raise ValueError(f"goes: {self.goes} doesn't fit an elasticity from {low:g} to {high:g}")
+        return self
 
 
 class Question:
@@ -216,6 +266,13 @@ class SensitivityConfig(_Settings):
     """Top-level sensitivity testing configuration."""
 
     enable: bool = False
+    """Whether a run is these tests, instead of one run of the model. A run that calibrates
+    the model always makes them too, whatever this says."""
+
+    stop_if_wrong: bool = False
+    """Whether a response that isn't as expected is an error, instead of a warning. If one
+    isn't before a calibration, the model isn't calibrated."""
+
     scope: SensitivityScope = SensitivityScope()
     settings: dict[str, Any] = {}
     """Settings for every test, on top of the model's settings.yaml, such as a smaller
@@ -227,6 +284,21 @@ class SensitivityConfig(_Settings):
     outputs: dict[str, SensitivityOutput] = {}
     what_leads_to: list[str | dict[str, Any]] = []
     """Results to find the causes of, such as ``transit tours < 0.25``."""
+
+    expect: list[SensitivityExpectation] = []
+    """How the outputs should respond. Optional."""
+
+    def before_calibration(self) -> SensitivityConfig:
+        """Only the tests that the rules under expect need: they say whether a wrong response was
+        there before the calibration, or came with it."""
+        named = {e.when for e in self.expect}
+        return self.model_copy(
+            update={
+                "inputs": {name: i for name, i in self.inputs.items() if name in named},
+                "runs": self.runs.model_copy(update={"together": 0, "checks": 0}),
+                "what_leads_to": [],
+            }
+        )
 
     @property
     def questions(self) -> list[Question]:
@@ -255,12 +327,27 @@ class SensitivityConfig(_Settings):
         for q in self.questions:
             if q.output.split(": ")[0] not in self.outputs:
                 raise ValueError(f"what_leads_to: {q}: there is no output {q.output}")
+        for e in self.expect:
+            if e.when not in self.inputs:
+                raise ValueError(f"expect: there is no input {e.when}")
+            if e.then.split(": ")[0] not in self.outputs:
+                raise ValueError(f"expect: there is no output {e.then}")
+            dtype = self.inputs[e.when].dtype
+            if dtype == "cat" or (dtype != "float" and e.elasticity):
+                raise ValueError(f"expect: {e.when} has dtype {dtype}, which can't go up by a share")
+        if self.expect and not self.runs.one_at_a_time:
+            raise ValueError("expect needs the runs with one input changed: one_at_a_time is 0")
         return self
 
 
-def read_sensitivity_settings(configs: Sequence[str | Path]) -> SensitivityConfig | None:
-    """The run's sensitivity tests; None without a sensitivity.yaml, or with ``enable: False``."""
+def read_sensitivity_settings(
+    configs: Sequence[str | Path], calibrates: bool = False, asked: bool = False
+) -> SensitivityConfig | None:
+    """The run's sensitivity tests; None without a sensitivity.yaml, or with ``enable: False``. A run that
+    ``calibrates`` the model, or that was ``asked`` for them (run --test), has them whatever ``enable`` says."""
     raw = read_settings(configs, SENSITIVITY_SETTINGS_FILE_NAME, mandatory=False)
+    if asked or (calibrates and raw.get("inputs")):  # (a file can be there with no tests in it)
+        raw["enable"] = True
     if not raw.get("enable"):
         return None
     try:

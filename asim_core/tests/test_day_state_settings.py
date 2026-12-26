@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from asim_core.day_state_settings import CAR_STEPS, SettingsError, mode_problems, parse
+from asim_core.day_state_settings import CAR_STEPS, SettingsError, last_to_change, mode_problems, parse, step_problems
 
 HERE = Path(__file__).resolve().parent
 FILE = HERE.parent / "docs" / "day_state_mwcog.yaml"
@@ -91,6 +91,17 @@ def test_modes_are_the_regions_own():
     # mode choice with 1.x's code: its modes aren't known
     errors, notes = mode_problems(s, None, modes)
     assert not errors and any("not all checked" in n for n in notes)
+
+
+def test_a_models_list_that_ends_early_needs_only_the_car_steps_it_reaches():
+    tours, trips = CAR_STEPS
+    settings = parse(_changed(lambda s: None))
+    whole = ["cdap_simulate", CAR_STEPS[tours], tours, "stop_frequency", CAR_STEPS[trips], trips, "write_tables"]
+    assert [whole[last_to_change(s, whole)] for s in (*CAR_STEPS.values(), "stop_frequency")] == [
+        tours, trips, "stop_frequency"]
+    for end in (1, 3, 4, 6):
+        assert step_problems(settings, whole[:end]) == []
+    assert len(step_problems(settings, whole[:2])) == 1 and len(step_problems(settings, whole[:5])) == 1
 
 
 @pytest.mark.skipif(not (MWCOG / "configs" / "settings.yaml").exists(), reason="no MWCOG example")

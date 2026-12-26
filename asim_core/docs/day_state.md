@@ -49,7 +49,8 @@ saying what to add:
 2. **The two car steps**, in the `models` list of `settings.yaml`:
    `household_vehicle_tracking` right after `tour_mode_choice_simulate`, and
    `household_vehicle_tracking_trips` right after `trip_mode_choice`. A run whose
-   file has `VEHICLES` stops if either is missing: no car would be followed.
+   file has `VEHICLES` stops if a mode choice step is without its car step: no
+   car would be followed.
 
 To run without any of it on purpose, for example to compare with 1.x, put in a
 `day_state.yaml` with one line, and leave the car steps out:
@@ -60,6 +61,10 @@ FEASIBLE_ONLY: False
 
 The results are then 1.x's exactly, and the run's log says that the file turns
 nothing on.
+
+To calibrate the model and test how it responds with these settings on, see
+[the guide](calibrate_and_test.md#12-with-each-households-day): its targets and
+its tests look at tour and trip modes after the car steps.
 
 The example files choose a tour's trip modes together (`TRIP_MODES_TOGETHER`),
 offer only the numbers of stops that fit (`MINUTES_PER_STOP`) and let late trips

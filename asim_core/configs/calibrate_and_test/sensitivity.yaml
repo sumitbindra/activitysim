@@ -1,0 +1,54 @@
+# How the MTC example should respond when something changes. A run that calibrates the model tests this by
+# itself, before the calibration and after it, and writes one report of both
+# (asim_core/docs/calibrate_and_test.md).
+enable: False # True makes every run these tests, also when nothing is calibrated
+
+runs:
+  one_at_a_time: 3 # values of each input, from its min to its max
+  together: 0 # runs with every input varied at once, for the meta-model. Without this line: 10 for each input
+  at_once: 2 # runs at the same time
+
+inputs:
+  income:
+    ptype: uncertainty
+    desc: Times today's household income
+    min: 0.5
+    max: 2
+    address: { file: households.csv, column: income }
+  homes per acre:
+    ptype: lever
+    desc: Times today's people and households in every zone, on the same land
+    min: 1
+    max: 5
+    address:
+      - { file: land_use.csv, column: TOTHH }
+      - { file: land_use.csv, column: TOTPOP }
+  parking cost:
+    ptype: lever
+    desc: Times today's daily parking cost
+    min: 0
+    max: 3
+    address: { file: land_use.csv, column: PRKCST }
+  transit fare:
+    ptype: lever
+    desc: Times today's fares
+    min: 0
+    max: 3
+    address: { file: skims.omx, matrix: "*_FAR__*" }
+
+outputs:
+  cars per household:
+    step: auto_ownership_simulate # the step that it comes from
+    address: households.auto_ownership.mean()
+  drive-alone tours:
+    step: tour_mode_choice_simulate
+    address: tours.tour_mode.str.startswith("DRIVEALONE").mean()
+  transit tours:
+    step: tour_mode_choice_simulate
+    address: tours.tour_mode.str.contains("^(?:WALK|DRIVE)_").mean()
+
+expect:
+  - { when: income, then: cars per household, goes: up }
+  - { when: homes per acre, then: cars per household, goes: down }
+  - { when: parking cost, then: drive-alone tours, goes: down }
+  - { when: transit fare, then: transit tours, goes: down }

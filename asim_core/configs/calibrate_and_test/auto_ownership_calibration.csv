@@ -1,0 +1,3 @@
+description,coefficient,model_value,target_value,hold_fast,min,max,damping,method,tolerance
+Homes with 1 car,coef_cars1_asc,(households.auto_ownership == 1).mean(),0.284,FALSE,-10,10,1,log_ratio,0.02
+Homes with 2 cars,coef_cars2_asc,(households.auto_ownership == 2).mean(),0.080,FALSE,-10,10,1,log_ratio,0.02
