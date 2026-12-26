@@ -311,7 +311,8 @@ class RunFiles:
             if values[name] != i.default:
                 self._apply(i, values[name])
         # each run is a whole one, so there is nothing to keep its tables after every step for
-        self._differ(self.model.settings_file, {"checkpoints": False, **config.settings})
+        whole = {"resume_after": None} if self.model.top.get("resume_after") else {}  # (that is for a calibration)
+        self._differ(self.model.settings_file, {"checkpoints": False, **whole, **config.settings})
         self._travel_times()
         # the run itself is a normal one, of the model as it is: calibrated already, if it is to be
         self.yaml[SENSITIVITY_SETTINGS_FILE_NAME] = {"enable": False}

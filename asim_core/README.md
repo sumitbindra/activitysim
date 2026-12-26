@@ -367,7 +367,8 @@ What to know next to 1.x:
   says so and leaves them out.
 - **`resume_after`** starts a calibration from a checkpoint of an earlier run
   too, if none of the steps it changes come before it. The steps it runs
-  leave no checkpoints: it keeps its own place.
+  leave no checkpoints: it keeps its own place. The tests before and after it
+  are of the whole model, from the start.
 
 ## 7. Not supported yet
 

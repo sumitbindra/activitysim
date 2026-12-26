@@ -48,6 +48,7 @@ def same_command(args: argparse.Namespace) -> list[str]:
     parser.add_argument("-d", "--data", action="append")
     parser.add_argument("-o", "--output")
     parser.add_argument("--test", action="store_true")  # each run is one of the tests
+    parser.add_argument("-r", "--resume")  # and starts from the beginning, wherever a calibration starts
     given, rest = parser.parse_known_args(sys.argv[1:])
     if any(getattr(given, k) != getattr(args, k) for k in ("config", "data", "output")):
         raise RuntimeError(

@@ -61,10 +61,11 @@ def test_when_a_run_has_the_tests(tmp_path, file, ordinary, calibrates, asked):
 
 
 def test_each_run_is_an_ordinary_one(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["asim_core", "run", "--test", "-c", "a", "-d", "b", "-o", "c", "-m", "2"])
-    monkeypatch.setattr(sys, "orig_argv", ["python", *sys.argv])
     args = argparse.Namespace(config=["a"], data=["b"], output="c")
-    assert execution.same_command(args)[-3:] == ["run", "-m", "2"]
+    for own in (["--test"], ["-r", "a_step"], ["--resume", "a_step"]):
+        monkeypatch.setattr(sys, "argv", ["asim_core", "run", *own, "-c", "a", "-d", "b", "-o", "c", "-m", "2"])
+        monkeypatch.setattr(sys, "orig_argv", ["python", *sys.argv])
+        assert execution.same_command(args)[-3:] == ["run", "-m", "2"]
 
 
 def test_before_the_calibration_only_what_the_rules_need():
@@ -366,13 +367,14 @@ HEADER = "description,coefficient,model_value,target_value,hold_fast,min,max,dam
 
 
 def _start(
-    folder: Path, *more: str, command: str = "run", tests: bool = True, **sensitivity
+    folder: Path, *more: str, command: str = "run", tests: bool = True, calibrate: bool = True, **sensitivity
 ) -> tuple[subprocess.Popen, Path]:
     """The run command, with the calibration and these changes to sensitivity.yaml."""
     configs = folder / "configs"
     if not configs.exists():
         configs.mkdir(parents=True)
         for name, content in FILES.items():
+            content = {**content, "enable": calibrate} if name == "calibration.yaml" else content
             content = {**content, **sensitivity} if name == "sensitivity.yaml" else content
             if tests or name != "sensitivity.yaml":
                 (configs / name).write_text(yaml.safe_dump(content, sort_keys=False))
@@ -474,6 +476,34 @@ def test_with_each_households_day_on(tmp_path):
     assert pd.read_csv(output / "sensitivity" / "results.csv").walks[0] == pytest.approx(walks, abs=0.01)
     log = next((output / "sensitivity" / "runs").glob("*/run.log")).read_text("utf-8")
     assert f"{cars}: started" in log and "atwork_subtour_frequency: started" not in log
+
+
+def test_a_calibration_starts_partway_and_its_tests_dont(tmp_path):
+    folder = tmp_path / "partway"
+    calibration, settings = (folder / "configs" / f"{name}.yaml" for name in ("calibration", "settings"))
+    ordinary, whole = _start(folder, "--no-bridge", calibrate=False), _start(tmp_path / "whole", "--no-bridge")
+    assert "resuming" not in _end(*ordinary)  # it leaves the checkpoints
+    # what it can't do is said before the tests, which take the longest
+    calibration.write_text(yaml.safe_dump({**FILES["calibration.yaml"], "run": {"calibrate_models": ["no_step"]}}))
+    said = _end(*_start(folder), status=1)
+    assert "the calibration can't run" in said and "no_step" in said and "sensitivity" not in said
+    calibration.write_text(yaml.safe_dump(FILES["calibration.yaml"]))
+    said = _end(*_start(folder, "-r", STEP), status=1)
+    assert f"can't resume after {STEP}: the calibration changes {STEP}, which is before it" in said
+    assert "sensitivity" not in said and not (folder / "output" / "sensitivity").exists()
+    said = _end(*_start(folder, "-r", "no_step"), status=1)
+    assert "there is no checkpoint of it" in said and not (folder / "output" / "sensitivity").exists()
+
+    settings.write_text(settings.read_text() + "resume_after: compute_accessibility\n")
+    said = _end(*_start(folder))
+    assert said.count("run: resuming after compute_accessibility") == 1 and "initialize_households: done" not in said
+    assert "1 of 1 targets are met, and 1 of 1 responses are as expected (before the calibration: 1 of 1)" in said
+    logs = [p.read_text("utf-8") for p in (folder / "output" / "sensitivity" / "runs").glob("*/run.log")]
+    assert len(logs) == 6 and all("initialize_households: done" in log and "resuming" not in log for log in logs)
+    _end(*whole)
+    assert _coefficient(folder) == _coefficient(tmp_path / "whole") != AS_IT_IS
+    # without a calibration there is only the model to start partway, and the tests are of the whole of it
+    assert "can't start partway" in _end(*_start(folder, "--test"), status=1)
 
 
 def test_a_wrong_response_stops_a_calibration_and_can_be_tested_alone(tmp_path):
