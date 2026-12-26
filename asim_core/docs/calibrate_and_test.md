@@ -434,6 +434,10 @@ The rules are yours. A wrong response can also mean that the rule is wrong.
 - One input changes at a time. In real life, some change together: more homes
   per acre come with more people. Put both addresses in one input, as `homes
   per acre` in the example does.
+- The targets are met in the run that calibrates. Run again from the start, the
+  model can be a little off them: the new coefficients of tour mode choice, for
+  one, also move the steps before it, such as where people work. To get closer,
+  calibrate once more, from the new coefficients and with a new output folder.
 - The targets and rules of the example are there to show how it works. They
   aren't advice for a real model.
 
