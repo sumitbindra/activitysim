@@ -11,6 +11,10 @@ examples themselves are not changed.
       python -m asim_core.inputs -c asim_core/configs/prototype_mtc \
           -c activitysim/examples/prototype_mtc/configs -d activitysim/examples/prototype_mtc/data
 
+- `<example>/*.yaml` and their CSV tables (everything else in those
+  folders): steps converted to asim_core's own model files (see
+  `docs/options.md`). Listed first, they replace the example's files of the
+  same name for those steps.
 - `multiprocess/settings.yaml`: a region in several processes, as 1.x's
   examples set it up (MTC's `configs_mp`). List it first; change
   `num_processes` there or pass `-m N`.

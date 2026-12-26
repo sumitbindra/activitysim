@@ -171,6 +171,8 @@ def test_every_utilities_version_agrees_with_the_reference(values):
     scale = sum(np.abs(np.broadcast_to(t, n))[:, None] * np.abs(coefficients[j]) for j, t in enumerate(terms)) \
         if terms else np.zeros((n, coefficients.shape[1]))
     for name, version in versions.items():
+        if name == "jax":
+            continue  # (JAX's 32-bit default: its own test, test_jax_backend.py)
         got = np.asarray(version.fn(iter(terms), coefficients, n))
         if version.agreement == "exact":
             assert np.array_equal(got, ref), name
@@ -201,6 +203,17 @@ def sampling_inputs(draw, missing=True):
         for j in draw(st.lists(st.integers(0, d - 1), max_size=d)):
             rands[r, j] = draw(st.sampled_from(edges))
     return p, rands
+
+
+@given(sampling_inputs(), st.integers(1, 2_000))
+def test_binary_search_sampling_picks_what_inverse_cdf_picks(inputs, max_cells):
+    """The default sampler (a binary search of each row's running sums) and 1.x's way (each draw compared
+    with every running sum, in pieces of ``max_cells``): the same picks and probabilities, edges included."""
+    probs, rands = inputs
+    ref = logit.sample(probs, rands, max_cells=max_cells)
+    got = logit.sample_binary_search(probs, rands)
+    np.testing.assert_array_equal(got[0], ref[0])
+    np.testing.assert_array_equal(got[1], ref[1])
 
 
 @given(sampling_inputs(missing=False))

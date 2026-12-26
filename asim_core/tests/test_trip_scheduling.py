@@ -70,6 +70,21 @@ def schedule(trips, tours, spec, seams, max_iterations, logic_version=1):
     return depart, stats, events
 
 
+@pytest.mark.parametrize("seed,max_iterations,logic_version", [(1, 40, 1), (2, 3, 1), (3, 40, 2), (4, 100, 1)])
+def test_every_combination_gives_the_same_departures(seed, max_iterations, logic_version):
+    trips, tours, spec = made_up(seed)
+    ref, ref_stats, _ = schedule(trips, tours, spec, {"trip_attempts": "pandas", "trip_retries": "every_attempt"},
+                                 max_iterations, logic_version)
+    assert not np.isnan(ref).any()
+    for attempts, retries in itertools.product(["pandas", "arrays"], ["every_attempt", "skip_certain_failures"]):
+        got, stats, events = schedule(trips, tours, spec, {"trip_attempts": attempts, "trip_retries": retries},
+                                      max_iterations, logic_version)
+        np.testing.assert_array_equal(got, ref, err_msg=f"{attempts}, {retries}")
+        assert stats == ref_stats
+        if retries == "every_attempt" or logic_version != 1:
+            assert not [e for e in events if e[0] == "skip"]
+
+
 @pytest.mark.parametrize("seed,max_iterations,on_last", [(1, 40, False), (2, 3, True)])
 def test_held_trips_rejoin(seed, max_iterations, on_last):
     """Held trips rejoin when no outbound trip is left to retry (seed 1) or on the last attempt (seed 2)."""

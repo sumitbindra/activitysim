@@ -2,7 +2,7 @@
 Non-mandatory tour destination choice: a destination zone for every
 non-mandatory tour, and the destination choice logsum.
 
-Reads 1.x's non_mandatory_tour_destination.yaml, its sample spec, spec,
+Reads today's non_mandatory_tour_destination.yaml, its sample spec, spec,
 coefficients and destination_choice_size_terms.csv unchanged, and follows
 ActivitySim 1.x (activitysim/abm/models/non_mandatory_destination.py and
 util/tour_destination.py), segment by segment (tour type):
@@ -51,11 +51,25 @@ import numpy as np
 import pandas as pd
 
 from dataclasses import dataclass
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict
 
 from ..choices import Numbered
 from ..component import SKIMS, Component, MissingInputError, Needs, StepContext
 from ..logit import FormulaValues
 from ..sampling import Sampler, SamplePlan, sample_plan
+from ..spec.definition import InteractionModelDefinition, InteractionTerm, LanguageScope
+from ..spec.model_file import (
+    ModelFile,
+    is_model_file,
+    locate,
+    read_coefficients_table,
+    read_model_yaml,
+    read_terms,
+    validate,
+)
+from .roles import TOUR_ROLES, PERSON_ROLES, check_roles, context_roles, role_columns
 from ..spec.legacy import (
     find_config_file,
     load_global_constants,
@@ -143,21 +157,25 @@ def tour_destination_component(
     only the tours where this column is true (e.g. a region's external tours)."""
     STEP, CATEGORY = step, category  # noqa: N806 (the module's names, for this step)
     configs_dirs = [Path(d) for d in configs_dirs]
-    cfg = _load_legacy(configs_dirs, settings_file, step, defaults)
+    path = find_config_file(configs_dirs, settings_file)
+    cfg = _load_model_file(path, configs_dirs) if is_model_file(path) else \
+        _load_legacy(configs_dirs, settings_file, step, defaults)
     segments, segment_col, orig_col, alt_col = cfg.segments, cfg.segment_col, cfg.orig_col, cfg.alt_col
     chooser_id, plan, logsum_column = cfg.chooser_id, cfg.sampling, cfg.logsum_column
     size_weights, size_columns, shift = cfg.size_weights, cfg.size_columns, cfg.shift
     sample_defs, choice_defs, sample_fns, choice_fns = cfg.sample_defs, cfg.choice_defs, cfg.sample_fns, cfg.choice_fns
     model, periods_for = cfg.model, cfg.periods_for
+    new_format = cfg.language == "asim_core"
     max_rows = cfg.max_rows or max_rows
     from .location_choice import wants_presampling
 
     presample = wants_presampling(configs_dirs)  # two-zone models: sampled by TAZ, then MAZ
-    from . import annotate
+    annotations = []
+    if not new_format:  # 1.x's annotate_tours (etc.): after the choices, on the whole tables (annotate_tables)
+        from . import annotate
 
-    # 1.x's annotate_tours (etc.): after the choices, on the whole tables (annotate_tables)
-    annotations = annotate.legacy_annotations(configs_dirs, read_settings(configs_dirs, settings_file),
-                                              load_top_settings(configs_dirs), STEP)
+        annotations = annotate.legacy_annotations(configs_dirs, read_settings(configs_dirs, settings_file),
+                                                  load_top_settings(configs_dirs), STEP)
 
     sample_cols = {alt_col, "prob", "pick_count", chooser_id}
     ls_added = {"in_period", "out_period", "duration"}
@@ -197,6 +215,13 @@ def tour_destination_component(
             columns |= d.columns_used() - sample_cols - {"mode_choice_logsum", "size_term"}
             skims |= {k for _, k, _ in d.skim_uses()}
         columns -= temps
+        if new_format:
+            for d in sample_defs.values():
+                check_roles(f"{STEP} sample terms", d.translated,
+                            role_columns(TOURS_VIEW, TOUR_ROLES, available, extra={"alt": {zone_key}}))
+            for d in choice_defs.values():
+                check_roles(f"{STEP} terms", d.translated,
+                            role_columns(TOURS_VIEW, TOUR_ROLES, available, extra={"alt": {alt_col}}))
         tours_view = TOURS_VIEW.resolve(columns, available)
         bound = {}
         persons_columns: set[str] = set()
@@ -205,7 +230,12 @@ def tour_destination_component(
             for seg in segments:
                 # logsums at the segment's fixed periods: only those periods' skims are read
                 labels = model.fixed_period_labels(*periods_for(seg))
-                b = model.bind(df_cols, available, dest=alt_col, orig=orig_col, period_labels=labels)
+                if new_format:
+                    roles = context_roles(PERSONS_VIEW, PERSON_ROLES, available, df_cols)
+                    b = model.bind(df_cols, available, dest=alt_col, orig=orig_col,
+                                   parameters=cfg.logsum_parameters, roles=roles, period_labels=labels)
+                else:
+                    b = model.bind(df_cols, available, dest=alt_col, orig=orig_col, period_labels=labels)
                 bound[seg] = b
                 persons_columns |= b.columns - sample_cols - ls_added
                 for t, c in b.tables:
@@ -389,6 +419,8 @@ class _Config:
     choice_fns: dict
     model: object
     periods_for: object
+    language: str = "asim1"
+    logsum_parameters: dict | None = None
     max_rows: int | None = None
 
 
@@ -460,6 +492,128 @@ def _size_weights(path, selector, segments):
     if missing_segments:
         raise ValueError(f"no size terms for segments {missing_segments}")
     return {seg: st.loc[seg] for seg in segments}, sorted(st.columns)
+
+
+# --- model files ------------------------------------------------------------------------
+
+SAMPLE_VALUES = ["size_term"]
+CHOICE_VALUES = ["size_term", "prob", "pick_count", "mode_choice_logsum"]
+
+
+class SizeTerms(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    file: str = "destination_choice_size_terms.csv"
+    selector: str  # the rows of the file (model_selector) for this model
+
+
+class Logsums(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model: str  # a tour mode choice model file
+    # the time periods (departure, return) logsums are worked out for: one pair, or one per segment
+    periods: tuple[int, int] | dict[str, tuple[int, int]]
+    parameters: dict[str, Any] = {}
+
+
+class Outputs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    destination: str = "destination"
+    logsum: str | None = None
+
+
+class Options(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    utility_shift: bool = False  # 1.x: only when skip_failed_choices is off
+    max_rows: int | None = None  # tour x zone rows evaluated at once (results don't depend on it)
+    # how 1.x samples: at most as many draws as zones with a size; the sample sorted by zone
+    # within each tour; its probabilities kept as 32-bit floats
+    sample_method: Literal["inverse_cdf", "eet", "poisson"] | None = None  # None: the run's (settings.yaml)
+    sample_size_cap: Literal["zones_with_size"] = "zones_with_size"
+    sample_order: Literal["by_zone"] = "by_zone"
+    sample_probabilities: Literal["float32"] = "float32"
+
+
+class TourDestinationFile(ModelFile):
+    kind: Literal["tour_destination"]
+    tours: Literal["non_mandatory"]
+    segment: str | None = None  # the tours' column picking the segment, e.g. tour.tour_type
+    segments: list[str]
+    size_terms: SizeTerms
+    sample_size: int
+    sample_terms: str  # one coefficient column per segment
+    terms: str         # one coefficient column per segment
+    coefficients: str
+    origin: str        # the column holding each tour's origin zone, e.g. household.home_zone_id
+    alternative_zone: str = "alt_dest"  # name of the candidate zone in the choice rows (alt.<name>)
+    chooser_id: str = "person_id"
+    logsums: Logsums | None = None
+    outputs: Outputs = Outputs()
+    options: Options = Options()
+
+
+def _column_name(text: str, path) -> str:
+    import ast as _ast
+
+    node = _ast.parse(text, mode="eval").body
+    if isinstance(node, _ast.Attribute) and isinstance(node.value, _ast.Name):
+        return node.attr
+    raise ValueError(f"{path}: '{text}' must be a column, e.g. household.home_zone_id")
+
+
+def _load_model_file(path, configs_dirs) -> _Config:
+    f = validate(TourDestinationFile, read_model_yaml(path), path)
+    constants = dict(load_global_constants(configs_dirs))
+    constants.update(f.constants)
+    coefficients, by_seg = read_coefficients_table(f.coefficients, f.coefficient_values)
+    if by_seg is not None:
+        raise ValueError(f"{f.coefficients}: one value per coefficient (segments are columns of the term tables)")
+    roles = list(TOUR_ROLES) + ["alt"]
+    skims = {"o d": SKIM_ACCESSOR}
+
+    def load(terms_path, values, kind):
+        rows, value_cols = read_terms(terms_path)
+        missing = [seg for seg in f.segments if seg not in value_cols]
+        if missing:
+            raise ValueError(f"{terms_path}: no coefficient column for segments {missing}")
+        scope = LanguageScope(roles=roles, derived=values, skims=skims)
+        out = {}
+        for seg in f.segments:
+            terms = [InteractionTerm(label=label, formula=formula, coefficient=cells.get(seg, "0"), target=target)
+                     for label, _, formula, target, cells in rows]
+            out[seg] = InteractionModelDefinition(
+                name=f"{STEP}_{kind}_{seg}", terms=terms, coefficients=coefficients, constants=constants,
+                language="asim_core", scope=scope,
+                source_files=[Path(terms_path).name, Path(f.coefficients).name])
+        return out
+
+    sample_defs = load(f.sample_terms, SAMPLE_VALUES, "sample")
+    choice_defs = load(f.terms, CHOICE_VALUES, "spec")
+    size_weights, size_columns = _size_weights(locate(f.size_terms.file, configs_dirs), f.size_terms.selector,
+                                               f.segments)
+    model = None
+    periods = None
+    if f.logsums is not None:
+        model_path = Path(locate(f.logsums.model, configs_dirs))
+        model = TourModeChoiceModel([model_path.parent] + list(configs_dirs), model_path.name)
+        periods = f.logsums.periods
+
+    def periods_for(seg):
+        p = periods[seg] if isinstance(periods, dict) else periods
+        return int(p[0]), int(p[1])
+
+    sampling = sample_plan(load_top_settings(configs_dirs),
+                           {"SAMPLE_SIZE": f.sample_size, "compute_settings": f.options.model_dump()}, path)
+    return _Config(
+        list(f.segments), _column_name(f.segment, path) if f.segment else None, _column_name(f.origin, path),
+        f.alternative_zone, f.chooser_id, sampling, f.outputs.logsum, size_weights, size_columns,
+        f.options.utility_shift, sample_defs, choice_defs,
+        {seg: d.utility_terms() for seg, d in sample_defs.items()},
+        {seg: d.utility_terms() for seg, d in choice_defs.items()},
+        model, periods_for, language="asim_core",
+        logsum_parameters=dict(f.logsums.parameters) if f.logsums else None, max_rows=f.options.max_rows)
 
 
 def _sample(ctx, sel, tour_ids, cols, orig_pos, alt_zones, alt_size, terms, plan, shift, max_rows,
@@ -738,3 +892,96 @@ def _choose(ctx, sel, tour_ids, cols, orig_pos, sample, zone_size, terms, shift,
             chosen[b:b + len(batch_tours)] = np.where(bad, np.nan, sample["zone"][rows][offsets + choice.positions])
         logsums[b:b + len(batch_tours)] = choice.logsums
     return chosen, logsums
+
+
+# --- converting today's files ------------------------------------------------------------
+
+
+def convert(configs_dirs: Sequence[str | Path], available: Mapping[str, set[str]], out_dir: str | Path,
+            settings_file: str = "non_mandatory_tour_destination.yaml") -> list[Path]:
+    """asim_core's model files for today's destination files; ``available``: columns when the step runs."""
+    from ..spec.convert import LegacyScope, NewNames, convert_formula
+    from ..spec.model_file import write_coefficients, write_terms, write_yaml
+    from .roles import role_finder
+    from .tour_mode_choice import legacy_parameters
+
+    configs_dirs = [Path(d) for d in configs_dirs]
+    out_dir = Path(out_dir)
+    settings = read_settings(configs_dirs, settings_file)
+    cfg = _load_legacy(configs_dirs, settings_file)
+    comp = non_mandatory_tour_destination(configs_dirs, settings_file)
+    if cfg.model is not None:
+        comp.info["logsum_model"].bind_log.clear()
+    comp.resolve_needs(available)
+    written = []
+
+    def convert_spec(defs, spec_key, alt_cols, values, name):
+        first = defs[cfg.segments[0]]
+        names = NewNames(role_of=role_finder(role_columns(TOURS_VIEW, TOUR_ROLES, available,
+                                                          extra={"alt": set(alt_cols)})),
+                         derived=set(values))
+        spec = pd.read_csv(find_config_file(configs_dirs, settings[spec_key]), comment="#").dropna(
+            subset=["Expression"])
+        descriptions = ["" if pd.isna(x) else str(x).strip() for x in spec.get("Description", [""] * len(spec))]
+        rows, assigned = [], set()
+        for i, t in enumerate(first.terms):
+            legacy = LegacyScope(constants=first.constants, pandas_locals=True, assigned=set(assigned),
+                                 python_mode=True if t.target else None, skims={SKIM_ACCESSOR: ("o", "d", None)})
+            cells = {seg: defs[seg].terms[i].coefficient for seg in cfg.segments}
+            rows.append({"label": t.label, "description": descriptions[i] if i < len(descriptions) else "",
+                         "target": t.target, "formula": convert_formula(t.formula, legacy, names).text,
+                         "cells": cells})
+            if t.target:
+                assigned.add(t.target)
+        path = out_dir / f"{name}_terms.csv"
+        write_terms(path, rows, list(cfg.segments))
+        written.append(path)
+        return path
+
+    sample_path = convert_spec(cfg.sample_defs, "SAMPLE_SPEC", ["zone_id"], SAMPLE_VALUES,
+                               Path(settings["SAMPLE_SPEC"]).stem)
+    terms_path = convert_spec(cfg.choice_defs, "SPEC", [cfg.alt_col], CHOICE_VALUES, Path(settings["SPEC"]).stem)
+    coef_path = out_dir / f"{Path(settings['COEFFICIENTS']).stem}.csv"
+    first = cfg.choice_defs[cfg.segments[0]]
+    write_coefficients(coef_path, {n: c.value for n, c in first.coefficients.items()})
+    written.append(coef_path)
+
+    find_role = role_finder(role_columns(TOURS_VIEW, TOUR_ROLES, available))
+    data = {"kind": "tour_destination",
+            "description": f"A destination for every non-mandatory tour (converted from {settings_file} "
+                           "and the files it names).",
+            "tours": "non_mandatory"}
+    if cfg.segment_col:
+        data["segment"] = f"{find_role(cfg.segment_col) or 'tour'}.{cfg.segment_col}"
+    data.update({
+        "segments": list(cfg.segments),
+        "size_terms": {"file": "destination_choice_size_terms.csv", "selector": settings["SIZE_TERM_SELECTOR"]},
+        "sample_size": int(settings["SAMPLE_SIZE"]),
+        "sample_terms": sample_path.name,
+        "terms": terms_path.name,
+        "coefficients": coef_path.name,
+        "origin": f"{find_role(cfg.orig_col) or 'tour'}.{cfg.orig_col}",
+        "alternative_zone": cfg.alt_col,
+        "chooser_id": cfg.chooser_id,
+    })
+    if cfg.model is not None:
+        model = comp.info["logsum_model"]
+        params = legacy_parameters(configs_dirs, str(settings["LOGSUM_SETTINGS"]))
+        df_cols = model.bind_log[0][0]
+        pairs = {seg: list(cfg.periods_for(seg)) for seg in cfg.segments}
+        periods = next(iter(pairs.values())) if len({tuple(p) for p in pairs.values()}) == 1 else pairs
+        data["logsums"] = {"model": str(settings["LOGSUM_SETTINGS"]), "periods": periods}
+        if params:
+            data["logsums"]["parameters"] = {p: col in df_cols for p, col in sorted(params.items())}
+    data["outputs"] = {"destination": "destination", "logsum": cfg.logsum_column}
+    if settings.get("CONSTANTS"):
+        data["constants"] = settings["CONSTANTS"]
+    data["options"] = {"utility_shift": cfg.shift, "max_rows": None,
+                       "sample_method": (settings.get("compute_settings") or {}).get("sample_method"),
+                       "sample_size_cap": "zones_with_size", "sample_order": "by_zone",
+                       "sample_probabilities": "float32"}
+    yaml_path = out_dir / Path(settings_file).name
+    write_yaml(yaml_path, data, "# asim_core model file (formulas in asim_core's language; see docs/options.md)\n"
+                                "# alt.<column>: the candidate zone; size_term, prob, pick_count and\n"
+                                "# mode_choice_logsum: worked out by the step")
+    return [yaml_path] + written

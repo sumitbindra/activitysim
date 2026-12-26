@@ -104,6 +104,8 @@ class _Config:
     modeled_size_table: str | None
     annotations: list = field(default_factory=list)
     shift: bool = False
+    language: str = "asim1"
+    logsum_parameters: dict | None = None
     max_rows: int | None = None
     size_terms_file: str = "destination_choice_size_terms.csv"
     shadow: ShadowPlan | None = None  # shadow pricing, when on
@@ -260,8 +262,19 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
                               households_sample_size: int | None = None) -> Component:
     """``step``: the 1.x step name (random streams depend on it)."""
     configs_dirs = [Path(d) for d in configs_dirs]
-    cfg = _load_legacy(configs_dirs, settings_file, step, data_dirs, households_sample_size)
+    path = find_config_file(configs_dirs, settings_file)
+    from ..spec.model_file import is_model_file
+
+    if is_model_file(path):
+        from .location_choice_files import load_model_file
+
+        if load_top_settings(configs_dirs).get("use_shadow_pricing"):
+            raise NotImplementedError(f"{settings_file}: shadow pricing with asim_core's model files")
+        cfg = load_model_file(path, configs_dirs, step)
+    else:
+        cfg = _load_legacy(configs_dirs, settings_file, step, data_dirs, households_sample_size)
     max_rows = cfg.max_rows or max_rows
+    new_format = cfg.language == "asim_core"
     presample = wants_presampling(configs_dirs)  # two-zone models: sampled by TAZ, then MAZ
 
     size_path = find_config_file(configs_dirs, cfg.size_terms_file)
@@ -333,14 +346,25 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
         if bound_pre:
             columns |= bound_pre.columns_used() - {INDEX}
             columns |= pre_targets & view_cols  # a column it replaces: 1.x's old values decide its dtype
+        if new_format:
+            from .location_choice_files import check_terms
+
+            check_terms(cfg, available)
         bound = {}
         if cfg.model is not None:
             df_cols = sample_cols | ls_added | PERSONS_VIEW.columns(available)
             for seg in cfg.segments:
                 # logsums at the segment's fixed periods: only those periods' skims are read
                 labels = cfg.model.fixed_period_labels(*cfg.periods_for(cfg.logsum_purpose(seg)))
-                b = cfg.model.bind(df_cols, available, dest=cfg.alt_col, orig=cfg.orig_col,
-                                   period_labels=labels)
+                if new_format:
+                    from .roles import PERSON_ROLES, context_roles
+
+                    roles = context_roles(PERSONS_VIEW, PERSON_ROLES, available, df_cols)
+                    b = cfg.model.bind(df_cols, available, dest=cfg.alt_col, orig=cfg.orig_col,
+                                       parameters=cfg.logsum_parameters, roles=roles, period_labels=labels)
+                else:
+                    b = cfg.model.bind(df_cols, available, dest=cfg.alt_col, orig=cfg.orig_col,
+                                       period_labels=labels)
                 bound[seg] = b
                 columns |= b.columns - sample_cols - ls_added
                 for t, c in b.tables:

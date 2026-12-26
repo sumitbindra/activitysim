@@ -466,6 +466,7 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
     """
     from . import location_choice as lc
     from . import tour_destination as td
+    from ..spec.model_file import is_model_file
 
     step = "compute_disaggregate_accessibility"
     configs_dirs = [Path(d) for d in configs_dirs]
@@ -485,6 +486,9 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
     presample = lc.wants_presampling(configs_dirs)  # two-zone models: sampled by TAZ, then MAZ
     size_terms = pd.read_csv(find_config_file(configs_dirs, "destination_choice_size_terms.csv"), comment="#",
                              index_col="segment")
+    for name in (*LOCATION_MODELS, TOUR_MODEL):
+        if is_model_file(find_config_file(configs_dirs, f"{name}.yaml")):
+            raise NotImplementedError(f"{step}: {name} as a model file is not supported yet")
     locs = {}
     for name in LOCATION_MODELS:
         cfg = lc._load_legacy(configs_dirs, f"{name}.yaml", f"{step}_{name}")

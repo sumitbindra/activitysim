@@ -397,8 +397,8 @@ class StepContext:
         # skim usage as 1.x's skim_dict records it: the name for a lookup by each row's period,
         # (name, period) for one period's skim named in full, the name for a skim without periods
         self.skims_read.add(by_period if by_period is not None else name)
-        # skims that give values for zone pairs themselves: two-zone skims (by MAZ), or a skim access
-        # implementation reading several skims for the same pairs at once
+        # skims that give values for zone pairs themselves: two-zone skims (by MAZ), or skim access
+        # reading several skims for the same pairs at once (skim_access: flipped)
         values_at = getattr(self._skims, "values_at", None)
         if isinstance(orig_positions, ZonePairs):
             pairs = orig_positions

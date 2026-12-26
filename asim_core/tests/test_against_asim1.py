@@ -82,7 +82,7 @@ def test_non_mandatory_tour_scheduling_matches_1x_exactly(tmp_path):
 
 
 @pytest.mark.skipif(not BASELINE.exists(), reason="no ActivitySim 1.x baseline run")
-@pytest.mark.parametrize("seams", [{}])
+@pytest.mark.parametrize("seams", [{}, {"logsum_keys": "distinct_inputs"}])
 def test_mandatory_tour_scheduling_matches_1x_exactly(tmp_path, seams):
     pytest.importorskip("tables")
     from asim_core.components import mandatory_tour_scheduling
@@ -331,6 +331,24 @@ def test_trips_without_a_usable_mode_skip_their_households_as_1x(tmp_path, mtc_s
             assert result.status == "exact", result
 
 
+@pytest.mark.skipif(not BASELINE.exists(), reason="no ActivitySim 1.x baseline run")
+def test_trip_destination_original_sampling_matches_1x_exactly(tmp_path, mtc_skims):
+    """The way sampling worked before (every column copied, sizes matched row by row), behind --seams."""
+    from asim_core import components
+    from asim_core.seams import Engine
+
+    st = Asim1State(BASELINE)
+    comp = components.trip_destination(CONFIGS)
+    store = st.load_store(st.previous_step(comp.name))
+    engine = Engine({"sample_columns": "all_columns", "size_lookup": "match"})
+    Runner([comp], tmp_path / "run", skims=mtc_skims, engine=engine).run([comp.name], store)
+    ref = st.read("trips", comp.name)
+    assert list(store["trips"].index) == list(ref.index)
+    for col in comp.provides["trips"]:
+        result = compare_column(comp.name, store["trips"], col, ref[col])
+        assert result.status == "exact", result
+
+
 def _spec_with_rows(configs, name, rows):
     """A copy of an MTC spec file with rows added, (expression, coefficients) each, for a configs dir put first."""
     text = (REPO / "activitysim/examples/prototype_mtc/configs" / name).read_text().rstrip("\n")
@@ -497,6 +515,26 @@ def test_sandag_one_zone_steps_match_1x_exactly(step, tmp_path):
         for col in cols:
             result = compare_column(comp.name, store[table], col, ref[col])
             assert result.status == "exact", result
+
+
+@pytest.mark.skipif(not BASELINE.exists(), reason="no ActivitySim 1.x baseline run")
+def test_trip_matrices_the_way_before_match_1x_exactly(tmp_path, mtc_skims):
+    """--seams '{"trip_matrix_table": "one_table"}': every trip column in one table, a file's matrices together."""
+    import sys
+
+    sys.path.insert(0, str(REPO / "asim_core/harness"))
+    from compare_outputs import compare_output_files
+
+    from asim_core.components.trip_matrices import write_trip_matrices
+    from asim_core.seams import Engine
+
+    st = Asim1State(BASELINE)
+    comp = write_trip_matrices(CONFIGS)
+    store = st.load_store(st.previous_step(comp.name))
+    Runner([comp], tmp_path / "run", skims=mtc_skims, save_outputs=False,
+           engine=Engine({"trip_matrix_table": "one_table"})).run([comp.name], store)
+    rows = compare_output_files(tmp_path / "run" / "output", BASELINE.parent, steps=[comp.name])
+    assert len(rows) == 5 and all(status == "exact" for _, status, _ in rows), rows
 
 
 SANDAG2_RUN = REPO / "asim_core/work/sandag_abm3/asim1_5k"

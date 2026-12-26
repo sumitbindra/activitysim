@@ -252,6 +252,7 @@ def simple_choice_component(
     random_channel: str | None = None,
     shift_utilities: bool = False,
     drop_zero_terms: bool = True,
+    roles: Mapping[str, list[str]] | None = None,
     choosers: Choosers | None = None,
     preprocessor: tuple | None = None,
     output: ChoiceOutput | None = None,
@@ -305,6 +306,11 @@ def simple_choice_component(
         columns = definition.columns_used(np.ones(len(definition.terms), dtype=bool))
 
     def resolve_needs(available: Mapping[str, set[str]]) -> Needs:
+        if roles is not None:  # asim_core's language: role.column names checked
+            from .roles import check_roles, role_columns
+
+            translated = [t for i, t in enumerate(definition.translated) if keep[i]]
+            check_roles(step, translated, role_columns(view, roles, available))
         wanted = set(columns)
         extra: dict[str, set[str]] = {}
         if pre is not None:

@@ -24,8 +24,9 @@ TAZ's new number is its row in the skims.
 ``StepContext.skim`` uses), so steps look skims up as in one-zone models.
 Zone positions are MAZ positions; ``zone_pairs`` are MAZ pairs. Each set of
 MAZ pairs becomes TAZ pairs once (``skims.ZonePairs``, shared by every
-lookup for them), which a skim access implementation can read the TAZ
-skims for (``with_taz_access``).
+lookup for them), which a skim access alternative can read the TAZ skims
+for (``with_taz_access``; e.g. ``flipped``: every skim of a period for the
+batch's TAZ pairs at once).
 """
 
 from __future__ import annotations
@@ -84,7 +85,7 @@ class TwoZoneSkims:
     @property
     def declared(self) -> frozenset[str] | None:
         """The skims the run's steps declare (the runner sets it); the TAZ skims among them go on to the
-        TAZ skim cache."""
+        TAZ skim cache, whose flipped files hold just those."""
         return self._declared
 
     @declared.setter
@@ -101,7 +102,7 @@ class TwoZoneSkims:
         return view
 
     def prepare(self) -> None:
-        """Anything the TAZ skim access builds when first needed, built now."""
+        """Files the TAZ skim access builds when first needed, built now (``FlippedSkims.prepare``)."""
         prepare = getattr(self._taz_access, "prepare", None)
         if prepare is not None:
             prepare()

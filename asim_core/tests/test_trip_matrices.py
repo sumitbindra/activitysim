@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from asim_core.components import trip_matrices as tm
-from asim_core.lookups import PerMatrixTrips
+from asim_core.lookups import OneTableTrips, PerMatrixTrips
 from asim_core.omx import OmxWriter, read_omx
 
 
@@ -36,6 +36,25 @@ def make_trips(n=20_000, seed=3, two_zone=False):
               ("C", "gaps", "origin", "destination"), ("D", "missing", "origin", "destination"),
               ("E", "share", "destination", "origin")]  # another origin-destination pair
     return cols, tables, labels, maz_taz
+
+
+@pytest.mark.parametrize("two_zone", [False, True])
+@pytest.mark.parametrize("weight", ["sample_rate", None])
+def test_grouped_once_gives_the_per_table_matrices_bit_for_bit(two_zone, weight):
+    cols, tables, labels, maz_taz = make_trips(two_zone=two_zone)
+    trips = PerMatrixTrips(cols, np.arange(len(cols["origin"])), set(cols))
+    groups = tm.ODGroups(trips, labels, weight, maz_taz)
+    before = dict(tm._each_matrix(trips, tables, labels, weight, maz_taz))
+    after = dict(groups.each_matrix(tables))
+    assert list(after) == list(before) == ["A", "B", "C", "E"]
+    for name in before:
+        assert after[name].tobytes() == before[name].tobytes(), name
+    one = OneTableTrips(cols, np.arange(len(cols["origin"])))
+    before = tm._matrices(one, tables, labels, weight, maz_taz)
+    after = tm.ODGroups(one, labels, weight, maz_taz).matrices(tables)
+    assert list(after) == list(before)
+    for name in before:
+        assert after[name].tobytes() == before[name].tobytes(), name
 
 
 def test_files_written_by_worker_processes_hold_the_same_matrices(tmp_path):
@@ -147,6 +166,38 @@ def _tm_store(modes, seed=5):
         "household_id": rng.choice(hh, n), "origin": rng.choice(zones, n), "destination": rng.choice(zones, n),
         "depart": rng.integers(1, 48, n), "mode": rng.choice(modes, n), "n": rng.integers(1, 4, n)})
     return Store([land_use, households, trips])
+
+
+def test_columns_made_a_few_at_a_time_give_the_same_matrices(tmp_path, monkeypatch):
+    """The default (the preprocessor's columns made and summed a few at a time, the variables many of them read
+    worked out once, trips of households with weight 0 left out) against every column made first in one
+    table, as 1.x."""
+    from asim_core.runner import Runner
+    from asim_core.seams import Engine
+
+    configs, modes = _tm_configs(tmp_path)
+    assert len(modes) > tm.SUM_COLUMNS  # each file's columns summed in more than one go
+    cuts = []
+    real = tm._subset
+    monkeypatch.setattr(tm, "_subset", lambda bound, wanted, given=frozenset(): cuts.append(
+        (set(wanted), set(given))) or real(bound, wanted, given))
+    out = {}
+    for way, engine in (("each", None), ("one", Engine({"trip_matrix_table": "one_table"}))):
+        comp = tm.write_trip_matrices([configs])
+        Runner([comp], tmp_path / way, engine=engine).run([comp.name], _tm_store(modes))
+        out[way] = {f: read_omx(tmp_path / way / "output" / f)[0] for f in ("am.omx", "pm.omx")}
+    # each: nothing first (no result is read but by the matrices), the variables many columns read, then a few
+    # columns at a time with those given; one: every column at once. "unread": no matrix reads it, never made
+    am, pm = {f"{m.upper()}_AM" for m in modes}, {f"{m.upper()}_PM" for m in modes} | {"n", "ONE"}
+    shared = {"_twice", "is_am", "is_pm"}  # (not _base: two rows make it, so each part makes it again)
+    assert cuts[:2] == [(set(), set()), (shared, set())] and cuts[-2:] == [(set(), set()), (am | pm, set())]
+    parts = cuts[2:-2]
+    assert all(given == shared and 0 < len(wanted) <= tm.SUM_COLUMNS for wanted, given in parts)
+    assert set().union(*(wanted for wanted, _ in parts)) == am | pm and len(parts) == 5  # 8+2, 1 (BACK), 8+4
+    for f, count in (("am.omx", 11), ("pm.omx", 12)):
+        assert list(out["each"][f]) == list(out["one"][f]) and len(out["each"][f]) == count
+        for name, data in out["one"][f].items():
+            assert data.any() and out["each"][f][name].tobytes() == data.tobytes(), (f, name)
 
 
 @pytest.mark.parametrize("taz_recode", ["land_use_taz.TAZ", "zero-based", None])

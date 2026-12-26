@@ -26,12 +26,13 @@ import numpy as np
 import pandas as pd
 
 from ..component import MissingInputError, SKIMS, StepContext
-from ..spec.definition import AssignmentSpec, BoundAssignments
+from ..spec.definition import AssignmentSpec, BoundAssignments, LanguageScope
 from ..spec.legacy import find_config_file, load_assignment_spec, load_global_constants
 from ..spec.translate import INDEX
 from .runtime import TableLookup, ZoneSkims, plain
 
 ORDER = ["trips", "tours", "vehicles", "persons", "households"]  # 1.x: least to most aggregated
+ROLE = {"trips": "trip", "tours": "tour", "vehicles": "vehicle", "persons": "person", "households": "household"}
 SKIM_ACCESSOR = "skim_dict"
 
 
@@ -40,6 +41,7 @@ class Annotation:
     table: str
     spec: AssignmentSpec
     tables: list[str] = field(default_factory=list)  # other tables read by ID
+    index_name: str | None = None                    # the table's ID column (model files)
 
 
 def legacy_annotations(configs_dirs: Sequence[str | Path], settings: Mapping, top: Mapping,
@@ -66,6 +68,16 @@ def legacy_annotations(configs_dirs: Sequence[str | Path], settings: Mapping, to
                                     df_names=[a.get("DF", table)])
         out.append(Annotation(table, spec, tables))
     return out
+
+
+def model_file_annotation(table: str, assignments, tables: list[str], constants: dict, top: Mapping,
+                          step: str, source: str, index_name: str) -> Annotation:
+    """An annotation in asim_core's language: ``<role>.<column>`` for the table, ``T.column[ids]`` for others."""
+    scope = LanguageScope(roles=[ROLE[table]], tables=tables, skim_lookup=SKIM_ACCESSOR)
+    spec = AssignmentSpec(name=f"{step}_annotate_{table}", assignments=assignments, constants=constants,
+                          tables=tables, settings=dict(top), language="asim_core", scope=scope,
+                          source_files=[source])
+    return Annotation(table, spec, tables, index_name)
 
 
 @dataclass
@@ -105,13 +117,22 @@ def bind(annotations: Sequence[Annotation], available: Mapping[str, set[str]],
 def _bind_one(a: Annotation, available, made, needs, provides, out) -> None:
     """One annotation bound to the run's columns (see bind): adds to needs, provides and out."""
     cols = set(available.get(a.table, set())) | made.get(a.table, set())
+    if a.index_name:
+        cols.add(a.index_name)
     from .simple_choice import table_columns, table_needs
 
     tables = {t: c | made.get(t, set()) for t, c in table_columns(a.tables, available).items()}
-    b = a.spec.bind(cols, tables, whole_table=True)  # every row at once, as 1.x's annotate_tables
+    if a.spec.language == "asim_core":
+        from .roles import check_roles
+
+        b = a.spec.bind(cols, tables, whole_table=True)
+        check_roles(a.spec.name, b.translated, {ROLE[a.table]: cols})
+    else:
+        b = a.spec.bind(cols, tables, whole_table=True)  # every row at once, as 1.x's annotate_tables
     b.draws_per_call  # raises now, not mid-run, if the spec mixes how it draws
     read = sorted(b.columns_used() - {INDEX})
-    needs.setdefault(a.table, set()).update(c for c in read if c not in made.get(a.table, set()))
+    needs.setdefault(a.table, set()).update(c for c in read if c not in made.get(a.table, set())
+                                            and c != a.index_name)
     for t, c in table_needs([(t, c) for t, c in b.tables_used() if c not in made.get(t, set())],
                             available).items():
         needs.setdefault(t, set()).update(c)
@@ -139,9 +160,13 @@ def run(ctx: StepContext, bound: Sequence[BoundAnnotation], made: dict[str, dict
         for col in ba.columns:
             if col in own:
                 c[col] = own[col]
+            elif col == a.index_name:
+                c[col] = ids
             else:
                 c[col] = plain(ctx.column(a.table, col))
         c[INDEX] = ids
+        if a.index_name:
+            c.setdefault(a.index_name, ids)
         draws = None
         if ba.bound.n_random:
             # rng.lognormal_for_df on the table's own stream (its index names the channel)

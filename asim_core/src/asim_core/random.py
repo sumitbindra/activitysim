@@ -1,8 +1,8 @@
 """
 Random numbers for a step: the ``random`` seam.
 
-The draws reproduce ActivitySim 1.x exactly. Every row (household, person,
-tour, ...) gets its own random stream for each step. The stream's seed depends only on:
+Both exact implementations reproduce ActivitySim 1.x exactly. Every row (household, person, tour, ...) gets its own random stream for each
+step. The stream's seed depends only on:
 
     (base_seed + hash(channel name) + hash(step name) + row ID) mod 2**32
 
@@ -11,9 +11,14 @@ saved from a previous run to reproduce the draws: a component that makes the
 same draws, in the same order, for the same rows, under the same step name,
 gets exactly the numbers ActivitySim 1.x used (see activitysim/core/random.py).
 1.x uses NumPy's legacy ``RandomState`` (Mersenne Twister, a frozen and
-stable API) reseeded for every row, in a Python loop over rows
-(``StepRandom`` here does the same). ``vectorized`` works the same numbers
-out for all rows at once (about 7 times faster at a million rows).
+stable API) reseeded for every row, in a Python loop over rows: ``asim1``
+here, which does the same. The reference, ``vectorized``, works the same
+numbers out for all rows at once (the default since the random draws
+measurement; about 7 times faster at a million rows).
+
+``counter`` keeps the same per-row, per-step independence (results never
+depend on row order, batching or which other rows are present) but draws
+different numbers, so it can only match 1.x statistically.
 """
 
 from __future__ import annotations
@@ -48,7 +53,8 @@ def _unique(ids) -> np.ndarray:
 
 @register("random_positions", "kept_index", reference=True,
           description="each channel's IDs in one pandas index, reused while no new IDs appear, and their "
-                      "positions in a NumPy array updated in place")
+                      "positions in a NumPy array updated in place (the default since the trip scheduling "
+                      "measurement)")
 class KeptIndexPositions:
     """
     Where each row is in its stream: one index of the IDs drawn for so far
@@ -88,10 +94,36 @@ class KeptIndexPositions:
             positions[rows[rows >= 0]] = 0
 
 
+@register("random_positions", "rebuilt", agreement="exact",
+          description="each channel's positions in a pandas Series, reindexed and rebuilt from every ID seen "
+                      "so far on every draw (the default until the trip scheduling measurement; the same "
+                      "numbers)")
+class RebuiltPositions:
+    """The way positions were kept before: a Series per channel, rebuilt on each call."""
+
+    def __init__(self):
+        self._offsets: dict[str, pd.Series] = {}
+
+    def take(self, channel: str, ids: np.ndarray, n: int) -> np.ndarray:
+        offsets = self._offsets.get(channel)
+        if offsets is None:
+            offsets = pd.Series(dtype=np.int64)
+        current = offsets.reindex(ids, fill_value=0).to_numpy()
+        updated = pd.Series(current + n, index=ids)
+        self._offsets[channel] = updated.combine_first(offsets).astype(np.int64)
+        return current
+
+    def drop(self, channel: str) -> None:
+        self._offsets.pop(channel, None)
+
+
+@register("random", "asim1", agreement="exact",
+          description="ActivitySim 1.x per-row Mersenne Twister streams, reseeded for every row in a loop, as "
+                      "1.x (the default until the random draws measurement; the same numbers)")
 class StepRandom:
     """
-    The random streams for one step, drawn as 1.x draws them: reseeded for
-    every row in a loop. ``positions`` keeps each row's place in its streams between draws
+    The random streams for one step. Created fresh by the runner for each
+    step. ``positions`` keeps each row's place in its streams between draws
     (the ``random_positions`` seam; its reference if not given).
     """
 
@@ -230,14 +262,14 @@ def _first_doubles(seeds: np.ndarray, k: int) -> np.ndarray:
 
 @register("random", "vectorized", reference=True,
           description="1.x's per-row streams, the same numbers, worked out for all rows at once (each row's "
-                      "first 113 uniform draws in a step; later ones, and normal draws, row by row as 1.x)")
+                      "first 113 uniform draws in a step; later ones, and normal draws, row by row as asim1)")
 class VectorizedRandom(StepRandom):
     """
-    1.x's numbers without its loop: each row's stream is seeded and drawn
-    from for all rows at once (``_first_doubles``), in batches of rows so
-    the working arrays stay small. Rows whose stream is past its first 113
-    draws in the step, and normal draws, go through ``StepRandom``'s
-    per-row loop.
+    The reference's numbers without its loop: each row's stream is seeded
+    and drawn from for all rows at once (``_first_doubles``), in batches of
+    rows so the working arrays stay small. Rows whose stream is past its
+    first 113 draws in the step, and normal draws, go through the
+    reference's per-row loop.
     """
 
     BATCH_ROWS = 1 << 16  # fastest measured: fewer NumPy calls per row, arrays still in cache
@@ -262,3 +294,37 @@ class VectorizedRandom(StepRandom):
         return out
 
 
+def _splitmix64(x: np.ndarray) -> np.ndarray:
+    """SplitMix64 finalizer: a well-known 64-bit mixing function (vectorized)."""
+    with np.errstate(over="ignore"):
+        z = x + np.uint64(0x9E3779B97F4A7C15)
+        z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+        z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+        return z ^ (z >> np.uint64(31))
+
+
+@register("random", "counter", agreement="statistical",
+          description="vectorized counter-based draws: SplitMix64 hash of (row seed, draw number); "
+                      "no per-row loop")
+class CounterRandom(StepRandom):
+    """
+    Same seeds and stream bookkeeping as the reference, but each draw is a
+    hash of (row seed, draw number), computed for all rows at once. Draws are
+    different from 1.x's, so results match 1.x only statistically.
+
+    Experimental: the hash's statistical quality is good for simulation use,
+    but would need review before production use.
+    """
+
+    def _draw(self, seeds: np.ndarray, offsets: np.ndarray, n: int) -> np.ndarray:
+        counters = (seeds.astype(np.uint64) << np.uint64(32))[:, None] + (
+            offsets.astype(np.uint64)[:, None] + np.arange(n, dtype=np.uint64)[None, :]
+        )
+        bits = _splitmix64(counters)
+        return (bits >> np.uint64(11)).astype(np.float64) * (1.0 / (1 << 53))
+
+    def _draw_normal(self, seeds: np.ndarray, offsets: np.ndarray, n: int) -> np.ndarray:
+        # Box-Muller transform of two independent counter-based uniforms
+        u1 = self._draw(seeds, offsets, n)
+        u2 = self._draw(seeds ^ np.int64(0x5DEECE66D), offsets, n)
+        return np.sqrt(-2.0 * np.log1p(-u1)) * np.cos(2.0 * np.pi * u2)

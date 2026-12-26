@@ -43,18 +43,20 @@ them and every departure is stored as an integer (1.x).
 Two seams, both with the same results as 1.x:
 
 * ``trip_attempts``: how an attempt's departures are worked out. ``arrays``
-  finds each trip's row of the probability table once and does the rounds on
-  NumPy arrays, adding up each row's probabilities left to right as pandas
-  does in 1.x, so every number is the same.
+  (the default) finds each trip's row of the probability table once and does
+  the rounds on NumPy arrays, adding up each row's probabilities left to
+  right as pandas does here, so every number is the same; ``pandas`` is 1.x's
+  code as ported (a merge with the probability table in every round).
 * ``trip_retries``: which retried trips go through each attempt.
-  ``skip_certain_failures`` holds back, while any outbound trip is still
-  being retried, the inbound trips of tours whose outbound trips are not:
-  with ``logic_version`` 1 they have no earliest period, so they fail on
+  ``skip_certain_failures`` (the default) holds back, while any outbound trip
+  is still being retried, the inbound trips of tours whose outbound trips are
+  not: with ``logic_version`` 1 they have no earliest period, so they fail on
   every such attempt whatever is drawn (1.x finding 18). They rejoin when no
   outbound trip is left or on the last attempt, their streams moved on by the
-  draws they skipped. 1.x runs them through every attempt. (The one case the
-  two could differ: a held trip's skipped draw exactly 0.0, which would pick
-  the first period instead of failing; about one chance in 10**16 per draw.)
+  draws they skipped. ``every_attempt`` runs them through every attempt, as
+  1.x. (The one case the two could differ: a held trip's skipped draw exactly
+  0.0, which would pick the first period instead of failing; about one chance
+  in 10**16 per draw.)
 """
 
 from __future__ import annotations
@@ -241,7 +243,7 @@ def schedule_attempts(ctx, attempts, max_iterations: int, logic_version: int, st
 @register("trip_retries", "skip_certain_failures", reference=True,
           description="while outbound trips are retried, the inbound trips of tours whose outbound trips are not "
                       "(logic_version 1) sit out the attempts they are certain to fail, their streams moved on by "
-                      "the draws skipped (the same departures as 1.x, which tries them every attempt)")
+                      "the draws skipped (the default since the trip scheduling measurement; the same departures)")
 def retries_skip_certain_failures(tour_id: np.ndarray, outbound: np.ndarray, logic_version: int) -> np.ndarray:
     """
     Trips certain to fail this attempt whatever is drawn: with logic_version
@@ -256,6 +258,12 @@ def retries_skip_certain_failures(tour_id: np.ndarray, outbound: np.ndarray, log
     return ~outbound & ~np.isin(tour_id, tour_id[outbound])
 
 
+@register("trip_retries", "every_attempt", agreement="exact",
+          description="every retried trip through every attempt, as 1.x (the default before; the same departures)")
+def retries_every_attempt(tour_id: np.ndarray, outbound: np.ndarray, logic_version: int) -> np.ndarray:
+    return np.zeros(len(tour_id), dtype=bool)
+
+
 def _trip_arrays(trips: pd.DataFrame):
     """The columns the attempts driver uses: IDs, tours, direction, and which trips are drawn for."""
     outbound = trips.outbound.to_numpy(dtype=bool)
@@ -264,11 +272,32 @@ def _trip_arrays(trips: pd.DataFrame):
     return trips.index.to_numpy(), trips.tour_id.to_numpy(), outbound, ~not_drawn
 
 
+@register("trip_attempts", "pandas", agreement="exact",
+          description="1.x's pandas code as ported: a merge with the probability table in every round of every "
+                      "attempt (the default before the trip scheduling measurement; the same departures)")
+class PandasAttempts:
+    """Each attempt run with 1.x's functions (run_trip_scheduling and those it calls)."""
+
+    def __init__(self, ctx, trips, tours, probs_spec, join_cols, base, logic_version, stats):
+        self.ctx, self.tours, self.probs_spec, self.join_cols = ctx, tours, probs_spec, join_cols
+        self.base, self.logic_version, self.stats = base, logic_version, stats
+        self.trips = trips.copy()
+        set_tour_hour(self.trips, tours)
+        self.ids, self.tour_id, self.outbound, self.drawn = _trip_arrays(self.trips)
+
+    def attempt(self, m: np.ndarray, last: bool) -> np.ndarray:
+        chunk = self.trips.iloc[m].copy()
+        choices = run_trip_scheduling(self.ctx, chunk, self.tours, self.probs_spec, self.join_cols, self.base, last,
+                                      self.logic_version, self.stats)
+        return choices.reindex(chunk.index).to_numpy(dtype=np.float64)
+
+
 @register("trip_attempts", "arrays", reference=True,
           description="each trip's row of the probability table found once, rounds on NumPy arrays, row sums added "
-                      "left to right as pandas does (the same departures as 1.x's pandas code)")
+                      "left to right as pandas does (the default since the trip scheduling measurement; the same "
+                      "departures)")
 class ArrayAttempts:
-    """1.x's run_trip_scheduling (departure mode) on arrays: the same rounds, windows, draws and arithmetic."""
+    """The same attempts as PandasAttempts, on arrays: the same rounds, windows, draws and arithmetic."""
 
     def __init__(self, ctx, trips, tours, probs_spec, join_cols, base, logic_version, stats):
         self.ctx, self.base, self.logic_version, self.stats = ctx, base, logic_version, stats
@@ -413,10 +442,91 @@ def update_tour_earliest(trips: pd.DataFrame, outbound_choices: pd.Series, logic
     trips["earliest"] = tmp["earliest"].reindex(trips.index)
 
 
+def run_trip_scheduling(ctx, trips, tours, probs_spec, join_cols, base, last, logic_version, stats) -> pd.Series:
+    set_tour_hour(trips, tours)
+    set_stop_num(trips)
+    results = []
+    if trips.outbound.any():
+        out = schedule_trips_in_leg(ctx, True, trips[trips.outbound].copy(), probs_spec, join_cols, base, last, stats)
+        results.append(out)
+        update_tour_earliest(trips, out, logic_version)
+    if (~trips.outbound).any():
+        results.append(schedule_trips_in_leg(ctx, False, trips[~trips.outbound].copy(), probs_spec, join_cols, base,
+                                             last, stats))
+    return _concat(results)
+
+
+def schedule_trips_in_leg(ctx, outbound, trips, probs_spec, join_cols, base, last, stats) -> pd.Series:
+    """1.x's schedule_trips_in_leg (departure mode): departures for one direction's trips."""
+    to_from_origin = (trips.trip_num == 1) if outbound else (trips.trip_num == trips.trip_count)
+    do_not_schedule = to_from_origin | (trips.primary_purpose == "atwork")
+    choices = trips.tour_hour[do_not_schedule]
+    if do_not_schedule.all():
+        return choices
+    results = [choices]
+    trips = trips[~do_not_schedule].sort_index()
+    if outbound:
+        trips["next_trip_id"] = np.roll(trips.index, -1)
+        is_final = trips.trip_num == trips.trip_count
+        adjust = "earliest"
+    else:
+        trips["next_trip_id"] = np.roll(trips.index, 1)
+        is_final = trips.trip_num == 1
+        adjust = "latest"
+    trips.next_trip_id = trips.next_trip_id.where(~is_final, NO_TRIP_ID)
+    first = True
+    for i in range(trips.trip_num.min(), trips.trip_num.max() + 1):
+        nth = trips[trips.trip_num == i] if outbound else trips[trips.trip_num == trips.trip_count - i]
+        choices = scheduling_choices(ctx, nth, probs_spec, join_cols, base, first)
+        if last:  # choose_most_initial
+            choices = choices.reindex(nth.index)
+            stats["coerced"] += int(choices.isna().sum())
+            choices = choices.fillna(trips[adjust])
+        has_next = nth.next_trip_id != NO_TRIP_ID
+        if has_next.any():
+            next_ids = nth.next_trip_id[has_next]
+            trips.loc[next_ids, adjust] = choices.reindex(next_ids.index).fillna(trips[adjust]).values
+        results.append(choices)
+        first = False
+    return _concat(results)
+
+
 def _concat(parts):
     """pd.concat, leaving out empty parts (as pandas does today when working out the type)."""
     kept = [p for p in parts if len(p)] or parts[:1]
     return pd.concat(kept)
+
+
+def scheduling_choices(ctx, nth, probs_spec, join_cols, base, first_in_leg) -> pd.Series:
+    """1.x's make_scheduling_choices (departure mode): departures, without the trips that failed."""
+    choosers = pd.merge(nth.reset_index(), probs_spec, on=join_cols, how="left").set_index(nth.index.name)
+    probs_cols = [c for c in probs_spec.columns if c not in join_cols]
+    probs = choosers[probs_cols]
+    if probs.isna().any(axis=None):
+        raise ValueError(f"{STEP}: trips with no row in the probabilities table, "
+                         f"e.g. {probs.index[probs.isna().any(axis=1)][:5].tolist()}")
+    # 1.x's _clip_probs: scaled to 1, then nothing outside the trip's window
+    probs = probs.div(probs.sum(axis=1), axis=0)
+    n_rows, n_cols = probs.shape
+    periods = np.tile(np.arange(0, n_cols), n_rows).reshape(n_rows, n_cols) + base
+    mask = ((periods >= nth.earliest.values.reshape(n_rows, 1))
+            & (periods <= nth.latest.values.reshape(n_rows, 1))) * 1
+    probs = probs * mask
+    if first_in_leg:
+        probs = probs.div(probs.sum(axis=1), axis=0).fillna(0)
+    probs["fail"] = 1 - probs.sum(axis=1).clip(0, 1)
+    p = probs.to_numpy(dtype=np.float64)
+    bad = np.abs(p.sum(axis=1) - 1) > 0.001  # 1.x's make_choices check
+    if bad.any():
+        raise ValueError(f"{STEP}: probabilities that don't add up to 1, e.g. trips {probs.index[bad][:5].tolist()}")
+    rands = ctx.random.uniform(CHANNEL, probs.index.to_numpy())
+    raw = ctx.engine.choose(p, rands)
+    failed = raw == probs.columns.get_loc("fail")
+    choices = pd.Series(raw + base, index=probs.index).where(~failed, -1)
+    choices = choices[~failed]
+    if not ((choices >= nth.earliest[~failed]).all() and (choices <= nth.latest[~failed]).all()):
+        raise ValueError(f"{STEP}: departures outside the trips' windows")
+    return choices
 
 
 # --- relative mode (1.x's scheduling_mode: relative) ------------------------------

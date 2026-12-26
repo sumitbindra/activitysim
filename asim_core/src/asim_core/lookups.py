@@ -31,6 +31,13 @@ def skim_lookup(matrix: np.ndarray, orig: np.ndarray, dest: np.ndarray, pairs=No
     return matrix.reshape(-1).take(flat)
 
 
+@register("skim_lookup", "index_2d", agreement="exact",
+          description="NumPy two-dimensional indexing: matrix[orig, dest] (the default until the "
+                      "skim experiment)")
+def skim_lookup_2d(matrix: np.ndarray, orig: np.ndarray, dest: np.ndarray, pairs=None) -> np.ndarray:
+    return matrix[orig, dest]
+
+
 # --- sampling every zone for each chooser (trip destination) ----------------------------
 
 
@@ -39,6 +46,13 @@ def skim_lookup(matrix: np.ndarray, orig: np.ndarray, dest: np.ndarray, pairs=No
                       "skims), as 1.x's drop_unused_columns does before sampling")
 def sample_columns_spec_reads(available, read, alt_col, period_col, uses_period) -> list[str]:
     return [k for k in available if k != alt_col and (k in read or (uses_period and k == period_col))]
+
+
+@register("sample_columns", "all_columns", agreement="exact",
+          description="every column the choosers carry (the default until the trip destination "
+                      "measurement; the same results)")
+def sample_columns_all(available, read, alt_col, period_col, uses_period) -> list[str]:
+    return [k for k in available if k != alt_col]
 
 
 class ColumnsByPosition:
@@ -85,7 +99,51 @@ def size_lookup_by_position(table, zone_rows, repeated, zones):
     return ColumnsByPosition(table, zone_rows, repeated)
 
 
+@register("size_lookup", "match", agreement="exact",
+          description="every row's zone and purpose matched in the size table, as 1.x's "
+                      "DataFrameMatrix.get (the default until the trip destination measurement)")
+def size_lookup_match(table, zone_rows, repeated, zones):
+    return table
+
+
 # --- trip matrices: how the trips are held while each matrix is added up -----------------
+
+
+class OneTableTrips:
+    """
+    Every column the trips carry and the preprocessor made, in one pandas
+    table, as 1.x holds them; each matrix's columns cut from it; a file's
+    matrices all made, then written.
+    """
+
+    def __init__(self, cols, ids):
+        df = pd.DataFrame({k: v for k, v in cols.items() if np.ndim(v)}, index=pd.Index(ids, name="trip_id"))
+        for k, v in cols.items():
+            if not np.ndim(v):  # a constant from the preprocessor
+                df[k] = v
+        self.df = df
+
+    @property
+    def columns(self) -> set[str]:
+        return set(self.df.columns)
+
+    def __len__(self) -> int:
+        return len(self.df)
+
+    def get(self, name: str) -> pd.Series:
+        return self.df[name]
+
+    def set(self, name: str, values) -> None:
+        self.df[name] = values
+
+    def keep_rows(self, mask) -> None:
+        self.df = self.df[mask]
+
+    def frame(self, names, weight: str | None) -> pd.DataFrame:
+        work = self.df[list(names)].copy()  # 1.x: trips_df[[ocol, dcol, col]].copy()
+        if weight:
+            work[weight] = self.df[weight]
+        return work
 
 
 class PerMatrixTrips:
@@ -135,4 +193,10 @@ class PerMatrixTrips:
 def trip_matrix_table_per_matrix(cols, ids, keep):
     return PerMatrixTrips(cols, ids, keep)
 
+
+@register("trip_matrix_table", "one_table", agreement="exact",
+          description="every trip column and preprocessor result in one pandas table, as 1.x (the default "
+                      "until the trip matrices memory change)")
+def trip_matrix_table_one_table(cols, ids, keep):
+    return OneTableTrips(cols, ids)
 
