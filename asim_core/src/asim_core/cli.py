@@ -339,6 +339,7 @@ def _day_state(configs, components, models) -> tuple[list[str], list[str]]:
 
 def _check_calibration(args, configs, settings: dict, output_dir) -> None:
     """Stop if the run's calibration couldn't start."""
+    from .calibration import starts_partway
     from .checkpoints import Checkpoints
 
     models = list(settings.get("models") or [])
@@ -346,7 +347,7 @@ def _check_calibration(args, configs, settings: dict, output_dir) -> None:
     if wrong:
         raise SystemExit("asim_core: the calibration can't run:\n  " + "\n  ".join(wrong))
     after = args.resume or settings.get("resume_after")
-    if after:
+    if after and starts_partway(calibration, output_dir):
         try:
             _check_resume(Checkpoints(output_dir / "asim_core" / "checkpoints"), after, models, calibration)
         except ValueError as err:
@@ -537,7 +538,8 @@ def _check_model(args, settings_dir: Path) -> int:
         status = 1
     elif calibration is not None:
         lines.append("\nCalibration (calibration.yaml) is on: a run changes the coefficients of "
-                     + ", ".join(calibration.run.calibrate_models) + " in the configs folders")
+                     + ", ".join(calibration.run.calibrate_models) + " in the configs folders"
+                     + (", and ends with the whole model once more" if calibration.run.final_run else ""))
     try:
         tests = _sensitivity(args, folders, data_dirs)
         if tests is not None:
@@ -786,16 +788,18 @@ def _start(model, resume_after: str | None, calibration) -> tuple[list[str], obj
     ``resume_after``, those after the step of a checkpoint."""
     from . import log
 
-    if not resume_after:
+    if calibration is not None:  # it starts the checkpoints over itself, as one that is done keeps them
+        from .calibration import starts_partway
+
+        if not resume_after or not starts_partway(calibration, model.output_dir):
+            return model.models, None
+    elif not resume_after:
         model.checkpoints.start_over()
-        steps, point = model.models, None
-    else:
-        _check_resume(model.checkpoints, resume_after, model.models, calibration)
-        step, steps, point = model.resume(resume_after)
-        log.setup().info("run: resuming after %s: %s", step, log.tables_rows(point.store, list(point.store.tables)))
-        model.check_all()  # (the skims the whole model declares)
-    if calibration is not None:  # its steps run many times: it keeps its own place (calibration/loop.py)
-        model.checkpoints.steps = False
+        return model.models, None
+    _check_resume(model.checkpoints, resume_after, model.models, calibration)
+    step, steps, point = model.resume(resume_after)
+    log.setup().info("run: resuming after %s: %s", step, log.tables_rows(point.store, list(point.store.tables)))
+    model.check_all()  # (the skims the whole model declares)
     return steps, point
 
 

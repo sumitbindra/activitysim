@@ -1,5 +1,5 @@
 """
-The order a calibration runs things in, 1.x's:
+The order a calibration runs things in, 1.x's but for the last:
 
 1. the steps before the first calibrated one, once;
 2. round after round (``global_iterations``), always from the tables as they
@@ -10,13 +10,21 @@ The order a calibration runs things in, 1.x's:
    as soon as every target is met;
 3. the steps after the last calibrated one, in the last round (in every
    round with ``complete_steps``). A round where every step meets its targets
-   is the last.
+   is the last;
+4. in place of 3 in the last round, the final run (``final_run``, on unless
+   it is turned off): the whole model from its input files, with the last
+   coefficients. The steps before the first calibrated one can use them too
+   (e.g. workplaces, by the tour modes), so only then is every table the one
+   that these coefficients give. It keeps its checkpoints as any other run,
+   and each step's targets are looked at again, reported as one more round in
+   which nothing moves.
 
 Coefficients are written to the model's own files after every move, and the
 model's steps read them from there. ``calibration_progress.json`` says how
 far it is: a run that stopped starts again with the round it was in, from the
-coefficients in the files then (nothing is rolled back); one that is done
-does nothing more unless ``global_iterations`` asks for more rounds.
+coefficients in the files then (nothing is rolled back), and one that stopped
+in the final run starts that again; one that is done does nothing more unless
+``global_iterations`` asks for more rounds.
 """
 
 from __future__ import annotations
@@ -78,6 +86,13 @@ def plan_restart(progress: dict | None, rounds: int) -> Restart:
     return Restart("finish" if following > rounds else "run", following, 1, completed)
 
 
+def starts_partway(config: CalibrationConfig, output_dir: str | Path) -> bool:
+    """Whether a calibration would use the checkpoint that ``resume_after`` names: not one that is done, or that
+    has only its final run left."""
+    action = plan_restart(read_progress(output_dir), config.run.global_iterations).action
+    return action == "run" or (action == "finish" and not config.run.final_run)
+
+
 class StepCalibration:
     """One step's calibration: its targets, its coefficients and the names its formulas see."""
 
@@ -106,26 +121,34 @@ class StepCalibration:
             last = iteration > most  # the run with the coefficients the last move left: looked at, not moved
             if moved:  # (else, e.g. all at their bounds, it would give the same tables again)
                 after = model.run(steps, start)
-            context = self.names.context(after.store, calibration_global_iteration=round_,
-                                         calibration_attempt=attempt, calibration_component_iteration=iteration)
-            records, summary, met = evaluate(
-                self.step, self.targets, self.coefficients, context,
-                {"global_iter": round_, "attempt": attempt, "component_iter": iteration}, update=not last)
-            moved = any(r["coef_delta"] for r in records)
+            name = f"round {round_}, run {iteration}{' (the last coefficients)' if last else ''}"
+            moved, met = self.look(after, reports, name, round_, attempt, iteration, update=not last)
             if moved:
-                self.coefficients.write()
                 model.files_changed()
-            reports.iteration(self.step, records, summary, self.settings.reports.generic)
-            logger.info("calibration: %s: round %d, run %d%s: %d of %d targets met; furthest off: %s, by %.4g",
-                        self.step, round_, iteration, " (the last coefficients)" if last else "",
-                        summary["num_converged_iter"], len(records), summary["max_difference_coefficient"],
-                        summary["max_difference"])
-            if self.names.bespoke is not None:
-                self.names.bespoke(context)
             if met:
                 break
         reports.plots(self.step)
         return after, {"attempt": attempt, "converged": met, "component_iterations": min(iteration, most)}
+
+    def look(self, after: Point, reports: Reports, name: str, round_: int, attempt: int = 1, iteration: int = 1,
+             update: bool = False) -> tuple[bool, bool]:
+        """Compare a run of the step (``after``: the point after it) with the targets, and report it; with
+        ``update``, move the coefficients too. Whether any moved, and whether every target is met."""
+        context = self.names.context(after.store, calibration_global_iteration=round_,
+                                     calibration_attempt=attempt, calibration_component_iteration=iteration)
+        records, summary, met = evaluate(
+            self.step, self.targets, self.coefficients, context,
+            {"global_iter": round_, "attempt": attempt, "component_iter": iteration}, update=update)
+        moved = any(r["coef_delta"] for r in records)
+        if moved:
+            self.coefficients.write()
+        reports.iteration(self.step, records, summary, self.settings.reports.generic)
+        logger.info("calibration: %s: %s: %d of %d targets met; furthest off: %s, by %.4g", self.step, name,
+                    summary["num_converged_iter"], len(records), summary["max_difference_coefficient"],
+                    summary["max_difference"])
+        if self.names.bespoke is not None:
+            self.names.bespoke(context)
+        return moved, met
 
 
 def calibration_problems(config: CalibrationConfig, configs: Sequence[str | Path], models: Sequence[str],
@@ -172,22 +195,43 @@ def run_calibration(config: CalibrationConfig, model: ModelRun, configs: Sequenc
                     "to go on, or delete %s to start over", restart.completed, rounds, reports.folder / PROGRESS)
         return None
     model.check_all()
+    # the steps run many times here, so only the final run keeps its tables after each step
+    checkpoints, model.checkpoints = model.checkpoints, None
+    if checkpoints is not None and start is None:
+        checkpoints.start_over()
 
     def step_calibration(step):
         return StepCalibration(step, config.model_settings[step], configs, reports.step_folder(step), model.skims,
                                bridge_spec)
 
+    def final_run(completed: int) -> tuple[Point, bool]:
+        """The whole model with the last coefficients, and whether it meets every target."""
+        logger.info("calibration: the final run: the whole model from its input files, with the last coefficients")
+        model.checkpoints = checkpoints
+        if checkpoints is not None:
+            checkpoints.start_over()
+        earlier = len(model.models) - len(models)  # the steps up to the checkpoint that the rounds started from
+        at, begin, met = None, 0, True
+        for step in calibrated:
+            end = earlier + ends[step]
+            at, begin = model.run(model.models[begin:end], at), end
+            met = step_calibration(step).look(at, reports, "final run", completed + 1)[1] and met
+            reports.plots(step)
+        return model.run(model.models[begin:], at), met
+
     def finish(completed: int, met: bool, attempt: int, done: dict) -> None:
         reports.final_coefficients({s: step_calibration(s).coefficients.table for s in calibrated})
         reports.write_progress(complete=True, in_progress_iteration=None, next_global_iteration=completed + 1,
                                last_completed_global_iteration=completed, converged=met,
-                               configured_global_iterations=rounds, attempt=attempt, completed_components=done)
+                               configured_global_iterations=rounds, attempt=attempt, completed_components=done,
+                               final_run=config.run.final_run)
 
     if restart.action == "finish":
         logger.info("calibration: %d rounds done, %d asked for: running the model with its coefficients as they are",
                     restart.completed, rounds)
-        end = model.run(models, start)
-        finish(restart.completed, bool(progress.get("converged")), int(progress.get("attempt", 1)), {})
+        met = bool(progress.get("converged"))
+        end, met = final_run(restart.completed) if config.run.final_run else (model.run(models, start), met)
+        finish(restart.completed, met, int(progress.get("attempt", 1)), progress.get("completed_components", {}))
         return end
     if restart.attempt > 1:
         logger.warning("calibration: an earlier run stopped in round %d: starting it again, with the coefficients in "
@@ -214,14 +258,24 @@ def run_calibration(config: CalibrationConfig, model: ModelRun, configs: Sequenc
             met = met and done[step]["converged"]
             in_progress()
         is_last = met or round_ == rounds
-        if is_last or config.run.complete_steps:
+        if not config.run.final_run if is_last else config.run.complete_steps:
             at = model.run(models[ends[calibrated[-1]]:], at)
         if is_last:
             break
         reports.write_progress(in_progress_iteration=None, next_global_iteration=round_ + 1,
                                last_completed_global_iteration=round_, converged=met, attempt=0,
                                completed_components={})
+    met_in_rounds = met
+    if config.run.final_run:
+        # (started again after a stop, it does only this: no round is left)
+        reports.write_progress(in_progress_iteration=None, next_global_iteration=rounds + 1,
+                               last_completed_global_iteration=round_, converged=met, attempt=attempt,
+                               completed_components=done)
+        before = at = None  # (their memory)
+        at, met = final_run(round_)
     finish(round_, met, attempt, done)
     logger.info("calibration: done after round %d of %d: %s", round_, rounds,
-                "every target met" if met else "not every target met (calibration_iteration_summary.csv)")
+                "every target met" if met else
+                ("every target met then, but not in the final run" if met_in_rounds else "not every target met")
+                + " (calibration_iteration_summary.csv)")
     return at
