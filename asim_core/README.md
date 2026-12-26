@@ -1,0 +1,255 @@
+# asim_core
+
+asim_core runs an ActivitySim 1.x model, from the model's own configs, data
+and extensions, and writes the same output files. It is the same model,
+computed the same way: the same formulas, the same random number streams,
+the same choice rules, so on the models it has been checked against, every
+output file is 1.x's, value for value. It is built for speed and memory:
+
+- each model's formulas are translated once, when the model loads, into
+  NumPy code;
+- skims are imported from the OMX files into one memory-mapped file that
+  every process shares (one copy in memory, however many processes run);
+- mode choice logsums shared by many choosers are computed once;
+- steps work through their rows in batches, so there is nothing to tune
+  (1.x's chunk settings are accepted and ignored).
+
+It needs only NumPy, pandas, PyArrow, Pydantic and PyYAML (and PyTables to
+read OMX skims). It doesn't use sharrow, numba, xarray or dask, and never
+imports numexpr (pandas uses numexpr inside `pandas.eval` when it is
+installed; asim_core calls `pandas.eval` for 1.x-style arithmetic formulas,
+as 1.x does, so the arithmetic matches).
+
+The rest of this page is for an agency that runs an ActivitySim 1.x model
+and wants to run it with asim_core.
+
+## 1. Install it into your model's environment
+
+asim_core is installed with [uv](https://docs.astral.sh/uv/), as ActivitySim
+is (uv 0.13.4 or newer: ActivitySim's install guide says how to install and
+update it). It lives in the `asim_core` folder of this repository and is
+installed from there. Everything it needs (NumPy, pandas, PyArrow, Pydantic,
+PyYAML, and PyTables for OMX files) comes with ActivitySim, so installing it
+changes nothing else in your environment.
+
+**In the uv project your model runs ActivitySim from** (the folder with its
+`pyproject.toml` and `uv.lock`, set up with `uv init` and `uv add
+activitysim`), add it as you added ActivitySim:
+
+```bash
+uv add "asim-core @ git+https://github.com/sumitbindra/activitysim.git@asim_core#subdirectory=asim_core"
+```
+
+**In any other environment your model runs ActivitySim in** (a virtual
+environment or a conda environment, including one with your own build of
+ActivitySim), activate it, then:
+
+```bash
+uv pip install --no-deps "asim-core @ git+https://github.com/sumitbindra/activitysim.git@asim_core#subdirectory=asim_core"
+```
+
+(`--python <that environment's python>` instead of activating it does the
+same.) `--no-deps` leaves every other package as it is. In an environment
+that `uv sync` manages (a clone of ActivitySim's repository), a later
+`uv sync` removes what its lockfile doesn't list: install asim_core again
+after it.
+
+**In a new environment**, set up as ActivitySim's install guide sets one up:
+
+```bash
+uv init --python 3.11 asim_project
+cd asim_project
+uv add activitysim
+uv add "asim-core @ git+https://github.com/sumitbindra/activitysim.git@asim_core#subdirectory=asim_core"
+```
+
+Name the Python version, as here: uv fetches that Python if the machine
+doesn't have it. Otherwise uv uses whichever Python it finds first, and on
+Python 3.9 `uv add activitysim` quietly installs ActivitySim 1.2.2, the last
+release for 3.9. asim_core itself needs Python 3.11 or newer, as ActivitySim
+does, and on an older one uv says so at once.
+
+From a local clone of this repository, `uv pip install --no-deps -e asim_core`
+installs it from the clone instead. It runs on Windows, Linux and macOS.
+
+## 2. Run your model
+
+`asim_core run` takes `activitysim run`'s arguments:
+
+```bash
+asim_core run -w path/to/model -c configs -d data -o output -e extensions
+```
+
+(`python -m asim_core run ...` does the same.) In a uv project, put
+`uv run` in front of this and the other commands on this page
+(`uv run asim_core run ...`, `uv run python ...`), or activate its `.venv`
+first. The settings are your
+model's own: `models`, `households_sample_size`, `rng_base_seed`,
+`multiprocess`, `num_processes` and `multiprocess_steps`. `-m N` sets the
+number of processes, as 1.x's does; `--households_sample_size N` the sample;
+`-s settings_mp.yaml` takes the settings from another file, as 1.x's `-s` does.
+`hh_ids: my_households.csv` in `settings.yaml` runs the households listed in
+that file (a `household_id` column; in a data or configs folder) instead of a
+sample, as in 1.x.
+Settings that only tune 1.x (chunking, sharrow and its cache) are accepted
+and ignored. Where the settings ask for something else asim_core doesn't
+have (`trace_hh_id`'s trace files, for one), the run and `asim_core check`
+say so.
+
+The run writes 1.x's output files to the output folder: the final tables,
+trip matrices, summaries, the data dictionary, `activitysim.log` (as your
+`logging.yaml` asks), `timing_log.csv`, and for multiprocess runs each
+worker's log. Progress also goes to the console.
+
+**A launcher script.** If your model starts 1.x from its own Python
+program (`from activitysim.cli.run import add_run_args, run`), change that
+one line to
+
+```python
+from asim_core.cli import add_run_args, run
+```
+
+Extension steps the program imported itself are used without `-e`, as 1.x
+uses them. As with 1.x on Windows, the program's code must sit under
+`if __name__ == "__main__":`, since worker processes import it again.
+
+**Skims.** At the start of a run asim_core builds its skim file from your
+OMX files, as 1.x's `network_los.yaml` describes them. Where
+`network_los.yaml` asks 1.x for a skim cache (`read_skim_cache`,
+`write_skim_cache`), the file is kept and reused by the next run while the
+OMX files are unchanged; otherwise it is removed at the end of the run.
+
+**Explicit error terms.** `use_explicit_error_terms: True` in
+`settings.yaml` (off by default, as in 1.x) gives every alternative of a
+choice its own random term and takes the one with the largest sum, instead
+of working out probabilities and drawing one random number. Totals come out
+the same. What changes is the comparison of two scenarios: a person's random
+terms stay the same in both, so a choice changes only where the scenario
+changes it. In the full-zone Bay Area example with 20,000 households, driving
+made 10% dearer changed some trip in 6% of households with error terms and in
+24% without, for about the same change in mode shares. It takes about 6%
+longer there, and no more memory.
+
+The settings that go with it work as in 1.x, with or without error terms:
+`sample_method` (`inverse_cdf`, `eet` or `poisson`, also per model under
+`compute_settings`), `bias_location_choice_logsums_for_poisson_sampling` and
+`disable_destination_sampling`. Everything 1.x still does by probability with
+error terms on (trip purposes, probabilistic trip scheduling, the last members
+of large households in CDAP and a few more) asim_core does too.
+
+**Start partway.** As in 1.x, a run keeps the tables after every step
+(`checkpoints` in `settings.yaml`: `True`, the default; `False`; or the steps
+to keep), and a later run with the same output folder can start after one of
+them: `-r STEP`, or `resume_after: STEP` in `settings.yaml`, with `_` for the
+last step done. It runs the steps after that one, with today's settings and
+coefficients, and gives what the whole run would have given, value for value.
+The steps before aren't run again, so a change to one of them has no effect.
+The checkpoints are in `asim_core/checkpoints` in the output folder; each
+holds only the columns its step added or changed (`cleanup_pipeline_after_run:
+True` removes them once a run has succeeded). In a multiprocess run, the
+steps that run together in several processes leave one, after the last of
+them, unless `checkpoints` names a step between them.
+
+**Before a run**, to see which steps run in asim_core and which with 1.x's
+code, to check every step's formulas against the run's columns, and to check
+the input data and skims, all without running anything:
+
+```bash
+asim_core check -w path/to/model -c configs -d data -e extensions
+```
+
+The input checks compare the input tables with their definitions
+(`src/asim_core/inputs/standard_tables.yaml` for the columns every region
+has, and an `input_tables.yaml` in the model's configs folder for the
+region's own: types, ranges, allowed values, missing values, unique IDs,
+references between tables, household sizes against their persons), the size
+terms with the land use, and the skims with the model files and the zones
+(missing or infinite values, a skim a model uses that isn't there for one of
+its time periods, the zone order). Each problem is listed once, with how many
+rows have it, examples and the config files that use the column. Errors make
+the check fail; warnings don't. Reading every skim takes a while at full
+scale: `--no-skim-checks` checks the tables only, and `--no-input-checks`
+skips these checks. `python -m asim_core.inputs -c configs -d data` runs the
+input checks on their own and also lists the columns that have no
+definition.
+
+## 3. What runs where
+
+asim_core has 50 of 1.x's 54 steps. A step asim_core has runs in asim_core.
+Any other step runs with ActivitySim 1.x's own code inside the same run
+(`bridge.py`): your region's own steps in its `extensions` folder, the four
+1.x steps asim_core doesn't have (`initialize_tours`, `tour_od_choice` and
+`tour_scheduling_probabilistic`, used by visitor and cross-border models,
+and `coalesce_estimation_data_bundles`), and any setting of a step that
+asim_core doesn't support yet. A bridged step's results are 1.x's own; it
+needs 1.x in the environment and runs at 1.x's speed. `--bridge STEP` sends
+a step to 1.x even where asim_core has it, e.g. a step your own build of
+1.x changes.
+
+A formula asim_core doesn't recognise is evaluated as 1.x evaluates it, for
+that formula only (`spec/fallback.py`); each run lists these in
+`formula_fallbacks.csv`.
+
+As with 1.x's `skip_failed_choices` (on by default), a household whose
+choice fails is set aside (`households_skipped`) instead of stopping the
+run, up to 1.x's `fraction_of_failed_choices_allowed`.
+
+Your region's own steps can also be rewritten for asim_core, in your own
+`extensions` folder, to run at asim_core's speed and memory:
+[docs/region_steps.md](docs/region_steps.md).
+
+## 4. Compare with 1.x
+
+To check a run against 1.x's on the same inputs, file by file:
+
+```bash
+python asim_core/harness/compare_outputs.py path/to/asim_core/output path/to/1.x/output
+```
+
+Results are exact against 1.x run with sharrow off, with one thread per
+process, and with pandas' numexpr arithmetic off. `harness/run_asim1.py`
+runs 1.x that way (`--patch no_numexpr`), with every step saved, from the
+same folders and settings; see `tests/README.md` for examples. Against 1.x
+with sharrow on, results are close but not identical: sharrow computes in
+32-bit floats.
+
+With explicit error terms, one case differs: a chooser with a missing (NaN)
+utility gets that alternative in 1.x, while asim_core counts the choice as
+failed, as both do without error terms.
+
+One output is meant to differ. In a two-zone model whose settings renumber
+the zones (`recode_pipeline_columns: True`), 1.x looks trips up by the wrong
+zone numbers when it writes the trip matrices, so trips are left out, often
+all of them (38 in the [1.x findings](../asim1_findings/README.md)). asim_core
+writes the same matrices as with the original numbers.
+
+A two-zone model with `disable_destination_sampling: True` is another: in 1.x
+some trips fail there (40 in the same list), in asim_core they don't.
+
+## 5. Not supported yet
+
+Annotations of tours and trips outside mode choice,
+Parquet skim files, three-zone (TAP) systems, estimation, and peak-memory
+measurement on macOS. The loader names any unsupported setting it finds
+instead of running a partial model, and `asim_core check` lists them before a
+run.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `src/asim_core/inputs/` | Input tables: definitions (`standard_tables.yaml`), the reader, and checks before the run (`asim_core check`, or on their own `python -m asim_core.inputs`). |
+| `src/asim_core/store.py` | The tables: each an ID index plus NumPy columns, held once; saved as Parquet. |
+| `src/asim_core/spec/` | Reading 1.x's settings, specs and coefficients (`legacy.py`) into checked model definitions (`definition.py`), and translating their formulas to NumPy code (`translate.py`, with `fallback.py`). |
+| `src/asim_core/skims.py`, `two_zone.py`, `omx.py` | Skims: OMX files imported into one memory-mapped file shared by every process; two-zone (MAZ) lookups. |
+| `src/asim_core/logit.py`, `random.py`, `seams.py` | Utilities, probabilities and choices with 1.x's arithmetic; 1.x's random number streams; the registry of these pieces (`seams.py`). |
+| `src/asim_core/choices.py`, `sampling.py` | Choosing by probabilities or with explicit error terms; the three ways of sampling destinations. |
+| `src/asim_core/components/` | The model steps. |
+| `src/asim_core/cli.py`, `runner.py`, `multiprocess.py`, `bridge.py`, `extension.py` | The run command, running steps in order or in processes, 1.x's code for the steps asim_core doesn't have, and a region's own steps. |
+| `src/asim_core/model_run.py`, `checkpoints.py` | Running the steps from the input files or from a checkpoint; the tables kept after each step. |
+| `example_extensions/` | Example models' own steps written for asim_core (SANDAG's, SEMCOG's). |
+| `harness/` | Scripts that run 1.x and compare its outputs with asim_core's (these import 1.x). |
+| `tests/` | The tests (`tests/README.md`). |
+
+The issues found in ActivitySim 1.6 while building and checking asim_core
+are written up in [../asim1_findings/README.md](../asim1_findings/README.md).

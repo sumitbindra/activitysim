@@ -30,6 +30,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ..choices import FORCED, UNAVAILABLE, UTIL_MIN, available
 from ..component import Component, MissingInputError, StepContext
 from ..logit import FormulaValues
 from ..spec.legacy import load_choice_model, load_global_constants, load_top_settings, read_settings
@@ -180,7 +181,7 @@ def joint_tour_participation(configs_dirs: Sequence[str | Path],
                 cols[target] = _update(cols.get(target), np.asarray(v[target]))
         with np.errstate(divide="ignore", invalid="ignore"):
             utils = ctx.engine.utilities(FormulaValues(terms_fn, cols), coef, n)
-        probs, bad = ctx.engine.probabilities(utils, shift=shift)
+        bad = available(utils)[1] if ctx.explicit_error_terms else ctx.engine.probabilities(utils, shift=shift)[1]
         if bad.any():  # skipped with their households (1.x's skip_failed_choices), or the step stops
             failed_hh = candidates.household_id.to_numpy()[bad]
             ctx.failed_choices(f"{STEP}: {int(bad.sum())} candidates have no usable probabilities, "
@@ -188,11 +189,11 @@ def joint_tour_participation(configs_dirs: Sequence[str | Path],
             # their households' tours left out of the rounds (1.x keeps drawing for them until it gives up
             # on the tours; the other tours' rounds are the same either way)
             keep = ~np.isin(candidates.household_id.to_numpy(), failed_hh)
-            candidates, probs, pid = candidates[keep], probs[keep], pid[keep]
+            candidates, utils, pid = candidates[keep], utils[keep], pid[keep]
         sat_frame = pd.DataFrame({"tour_id": candidates.tour_id.to_numpy(),
                                   "composition": candidates.composition.to_numpy(),
                                   "adult": candidates.adult.to_numpy()}, index=candidates.index)
-        choices = choose_participants(ctx, probs, pid, sat_frame, participate_alt, max_iterations, force)
+        choices = choose_participants(ctx, utils, pid, sat_frame, participate_alt, max_iterations, force, shift)
         participate = choices == participate_alt
         if not tour_satisfaction(sat_frame, participate).all():
             raise ParticipationError(f"{STEP}: tours without a valid party")
@@ -267,13 +268,13 @@ def tour_satisfaction(candidates: pd.DataFrame, participate: np.ndarray) -> pd.S
     return sat.reindex(tour_ids, fill_value=False).astype(bool)
 
 
-def choose_participants(ctx: StepContext, probs: np.ndarray, pid: np.ndarray, candidates: pd.DataFrame,
-                        participate_alt: int, max_iterations: int, force: bool) -> np.ndarray:
+def choose_participants(ctx: StepContext, utils: np.ndarray, pid: np.ndarray, candidates: pd.DataFrame,
+                        participate_alt: int, max_iterations: int, force: bool, shift: bool = False) -> np.ndarray:
     """1.x's participants_chooser: rounds of draws until every tour's party is valid."""
     n = len(pid)
     out = np.full(n, -1, dtype=np.int64)
     remaining = np.arange(n)
-    probs = np.array(probs, dtype=np.float64)
+    utils = np.array(utils, dtype=np.float64)
     tours = candidates.tour_id.to_numpy()
     left = len(np.unique(tours))
     rounds = 0
@@ -284,12 +285,10 @@ def choose_participants(ctx: StepContext, probs: np.ndarray, pid: np.ndarray, ca
                 raise ParticipationError(f"{STEP}: {left} tours could not be satisfied after {rounds} rounds")
             if rounds > max_iterations + 1:
                 raise ParticipationError(f"{STEP}: {left} tours could not be satisfied even with forcing")
-            p = probs[remaining]
-            p[:, participate_alt] = np.where(p[:, participate_alt] > 0, 1, 0)
-            p[:, 1 - participate_alt] = 1 - p[:, participate_alt]
-            probs[remaining] = p
-        rands = ctx.random.uniform(CHANNEL, pid[remaining])
-        chosen = ctx.engine.choose(probs[remaining], rands)
+            can = utils[remaining, participate_alt] > UTIL_MIN
+            utils[remaining, participate_alt] = np.where(can, FORCED, UNAVAILABLE)
+            utils[remaining, 1 - participate_alt] = np.where(can, UNAVAILABLE, FORCED)
+        chosen = ctx.choose(utils[remaining], CHANNEL, pid[remaining], shift=shift).positions
         sat = tour_satisfaction(candidates.iloc[remaining], chosen == participate_alt)
         done = int(sat.sum())
         if done:

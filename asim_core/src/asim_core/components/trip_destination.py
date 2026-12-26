@@ -62,8 +62,10 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
+from ..choices import Numbered
 from ..component import SKIMS, Component, MissingInputError, StepContext
 from ..logit import FormulaValues
+from ..sampling import Sampler, sample_plan
 from ..skims import time_periods_from_settings
 from ..spec.legacy import (
     find_config_file,
@@ -77,7 +79,7 @@ from ..store import Table
 from . import annotate
 from .runtime import TableLookup, plain
 from .location_choice import wants_presampling
-from .tour_destination import DEST_TAZ, LOGSUM_ROWS, PAD_UTILITY, _dedupe, _size_terms, _size_weights, maz_for_taz
+from .tour_destination import DEST_TAZ, LOGSUM_ROWS, PAD_UTILITY, _size_terms, _size_weights, maz_for_taz, taz_draws
 from .tour_mode_choice import SkimLookup
 from .trip_mode_choice import TOURS_VIEW, merged_tour_columns, tours_merged_columns, trip_mode_choice_model
 
@@ -156,12 +158,6 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
     for key in ("annotate_trips", "annotate_tours", "annotate_persons", "annotate_households"):
         if settings.get(key):
             unsupported.append(f"{key} (annotation after the model)")
-    method = (settings.get("compute_settings") or {}).get("sample_method") or top.get("sample_method")
-    if method not in (None, "inverse_cdf"):
-        unsupported.append(f"sample_method: {method}")
-    for key in ("use_explicit_error_terms", "disable_destination_sampling"):
-        if top.get(key):
-            unsupported.append(key)
     testing_fail = bool(top.get("testing_fail_trip_destination"))
     if top.get("want_dest_choice_sample_tables") and settings.get("DEST_CHOICE_SAMPLE_TABLE_NAME"):
         unsupported.append("saving the destination sample table")
@@ -176,7 +172,7 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
     cleanup = bool(settings["CLEANUP"])
     orig_col, alt_col = settings["TRIP_ORIGIN"], settings["ALT_DEST_COL_NAME"]
     primary_orig, primary_dest = settings["PRIMARY_ORIGIN"], settings["PRIMARY_DEST"]
-    sample_size = int(settings["SAMPLE_SIZE"])
+    plan = sample_plan(top, settings, settings_file)
     logsum_column = settings.get("DEST_CHOICE_LOGSUM_COLUMN_NAME")
 
     # size terms: one column per 'trip' segment (purpose), in the file's order
@@ -330,6 +326,8 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
         for t, c in tours_view.items():
             needs.setdefault(t, set()).update(c)
         needs.setdefault("land_use", set()).update(size_columns)
+        if presample and plan.by_zone:  # 1.x: every TAZ, those without MAZs too
+            needs.setdefault("land_use_taz", set())
         if skims:
             needs[SKIMS] = skims
         resolved["escort"] = "school_escort_trips" in available
@@ -399,7 +397,10 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
         zones, sizes = _size_terms(ctx, size_weights, size_columns)
         size_terms = SizeTerms(zones, purposes, np.column_stack([sizes[p] for p in purposes]))
         objs = SimpleNamespace(size_terms=size_terms)
-        space = sample_space(ctx, zones, size_terms, presample, resolved["bound_alts"])
+        space = sample_space(ctx, zones, size_terms, presample, resolved["bound_alts"],
+                             ctx.ids("land_use_taz") if presample and plan.by_zone else None)
+        if logsum_column:
+            plan.warn(ctx)
         stats = info["stats"] = {"sample_rows": 0, "failed": 0}
         primary = trips.primary_purpose
         order = list(primary.cat.categories) if isinstance(primary.dtype, pd.CategoricalDtype) \
@@ -436,11 +437,11 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
                         raise ValueError(f"{STEP}: no coefficients for primary purpose '{purpose}'")
                     z, ls = choose_destinations(ctx, purpose, sel, ids[rows], cols, space, objs,
                                                 sample_defs[purpose][1], choice_defs[purpose][1], model,
-                                                resolved["bound"], sample_size, max_rows, alt_col, orig_col,
+                                                resolved["bound"], plan, max_rows, alt_col, orig_col,
                                                 primary_orig, primary_dest, periods, stats,
                                                 sample_reads=sample_reads[purpose])
                     chosen[sel] = z
-                    seg_logsums[sel] = ls
+                    seg_logsums[sel] = plan.logsums(ls)
                 bad = chosen == NO_DESTINATION
                 stats["failed"] += int(bad.sum())
                 ok = ~bad
@@ -461,8 +462,8 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
     component = Component(
         STEP, run, provides={"trips": ["destination", "origin"] + ([logsum_column] if logsum_column else [])},
         resolve_needs=resolve_needs, resolve_provides=resolve_provides, replaces=("trips",),
-        description=f"trip destinations: {sample_size} sampled {'TAZs (then a MAZ in each)' if presample else 'zones'}"
-                    f" per stop, {len(spec_purposes)} purposes"
+        description=f"trip destinations: {plan.size or 'all'} sampled "
+                    f"{'TAZs (then a MAZ in each)' if presample else 'zones'} per stop, {len(spec_purposes)} purposes"
                     f"{', two mode choice logsums per sampled zone' if model else ''}",
     )
     info.update(trace_table="trips", sample_specs={k: v[0] for k, v in sample_defs.items()},
@@ -471,14 +472,15 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
     return SimpleNamespace(component=component, choose=choose)
 
 
-def sample_space(ctx, zones, size_terms: SizeTerms, presample: bool, bound_alts) -> SimpleNamespace:
+def sample_space(ctx, zones, size_terms: SizeTerms, presample: bool, bound_alts, all_tazs=None) -> SimpleNamespace:
     """
     The zones sampled from (1.x's alternatives): every zone with its sizes
     per purpose; with presampling every TAZ, its sizes the sums of its MAZs'
     (pandas' groupby sum, as 1.x), with the MAZs to draw from in each
     (``maz``: by TAZ, then MAZ, with their sizes per purpose). ``alt_values``:
     the columns alts_preprocessor_sample adds, one value per zone sampled
-    from.
+    from. ``all_tazs``: the TAZs to sample from, those without MAZs too (1.x
+    with explicit error terms).
     """
     frame = pd.DataFrame(size_terms.values, index=pd.Index(zones), columns=size_terms.columns)
     maz = None
@@ -487,6 +489,8 @@ def sample_space(ctx, zones, size_terms: SizeTerms, presample: bool, bound_alts)
         maz = pd.concat([pd.DataFrame({"zone_id": zones, DEST_TAZ: taz}), frame.reset_index(drop=True)], axis=1)
         maz = maz.sort_values([DEST_TAZ, "zone_id"]).reset_index(drop=True)
         frame = frame.groupby(taz).sum()
+        if all_tazs is not None:
+            frame = frame.reindex(np.sort(all_tazs), fill_value=0)
     alt_values: dict = {}
     if bound_alts is not None:
         c = {k: frame[k].to_numpy() for k in bound_alts.columns_used() - {INDEX}}
@@ -502,7 +506,7 @@ def sample_space(ctx, zones, size_terms: SizeTerms, presample: bool, bound_alts)
 
 
 def choose_destinations(ctx, purpose, sel, trip_ids, cols, space, objs, sample_terms, choice_terms,
-                        model, bound, sample_size, max_rows, alt_col, orig_col, primary_orig, primary_dest,
+                        model, bound, plan, max_rows, alt_col, orig_col, primary_orig, primary_dest,
                         periods, stats, sample_reads=None):
     """1.x's choose_trip_destination for one round's trips of one primary purpose."""
     seg_ids = trip_ids[sel]
@@ -518,12 +522,12 @@ def choose_destinations(ctx, purpose, sel, trip_ids, cols, space, objs, sample_t
         for col in (orig_col, primary_dest):
             c_taz[col] = ctx.taz_of(np.asarray(c_seg[col], dtype=np.int64))
         taz_pos = {"o": c_taz[orig_col], "p": c_taz[primary_dest]}  # TAZ IDs (n: not looked up, see above)
-        taz_sample = sample_zones(ctx, seg_ids, c_taz, taz_pos, space.zones, space.objs, sample_terms, sample_size,
+        taz_sample = sample_zones(ctx, seg_ids, c_taz, taz_pos, space.zones, space.objs, sample_terms, plan,
                                   max_rows, alt_col, periods, reads=sample_reads, alt_values=space.alt_values,
                                   taz=True)
-        sample = _maz_sample(ctx, seg_ids, c_seg, taz_sample, space, max_rows)
+        sample = _maz_sample(ctx, seg_ids, c_seg, taz_sample, space, plan, max_rows)
     else:
-        sample = sample_zones(ctx, seg_ids, c_seg, pos, space.zones, space.objs, sample_terms, sample_size, max_rows,
+        sample = sample_zones(ctx, seg_ids, c_seg, pos, space.zones, space.objs, sample_terms, plan, max_rows,
                               alt_col, periods, reads=sample_reads, alt_values=space.alt_values)
     stats["sample_rows"] += len(sample["tour"])
     if not len(sample["tour"]):
@@ -555,27 +559,26 @@ def choose_destinations(ctx, purpose, sel, trip_ids, cols, space, objs, sample_t
     # 3. choose among the sampled zones
     has = np.unique(rows_of)
     z, ls = choose_among_sample(ctx, has, seg_ids, c_seg, pos, sample, objs, choice_terms, max_rows, alt_col,
-                                periods)
+                                periods, all_zones=space.size_terms.zones)
     chosen[has] = z
     logsums[has] = ls
     return chosen, logsums
 
 
-def _maz_sample(ctx, seg_ids, c_seg, taz_sample, space, max_rows) -> dict:
+def _maz_sample(ctx, seg_ids, c_seg, taz_sample, space, plan, max_rows) -> dict:
     """1.x's choose_MAZ_for_TAZ for trips: a MAZ for each TAZ drawn, by the MAZs' sizes for the trip's
     purpose, with one random number per draw from the trip's stream (after its TAZ draws)."""
+    purpose_col = space.size_terms.column_positions(c_seg["purpose"])  # 1.x: the size term varies by purpose
+    if not plan.size:  # every TAZ: those with nothing for the trip's purpose have no MAZ to draw
+        sizes = space.objs.size_terms
+        size = sizes.values[pd.Index(sizes.zones).get_indexer(taz_sample["zone"]), purpose_col[taz_sample["tour"]]]
+        taz_sample = {k: v[size > 0] for k, v in taz_sample.items()}
     if not len(taz_sample["tour"]):
         return {"tour": taz_sample["tour"], "zone": taz_sample["zone"], "prob": taz_sample["prob"].astype(np.float64),
                 "pick_count": taz_sample["pick_count"].astype(np.int64)}
-    reps = taz_sample["pick_count"].astype(np.int64)
-    row_trip = np.repeat(taz_sample["tour"], reps)
-    trips, per_trip = np.unique(row_trip, return_counts=True)
-    most = int(per_trip.max())
-    rands = np.asarray(ctx.random.uniform(CHANNEL, seg_ids[trips], most))
-    rands = rands[np.arange(most) < per_trip[:, None]]
-    purpose_col = space.size_terms.column_positions(c_seg["purpose"])  # 1.x: the size term varies by purpose
-    return maz_for_taz(row_trip, np.repeat(taz_sample["zone"], reps), np.repeat(taz_sample["prob"], reps), rands,
-                       space.maz, max_rows, STEP, row_size_col=purpose_col[row_trip])
+    row_trip, row_taz, row_prob, rands = taz_draws(ctx, taz_sample, plan, CHANNEL, seg_ids, space.zones)
+    return maz_for_taz(row_trip, row_taz, row_prob, rands, space.maz, max_rows, STEP,
+                       row_size_col=purpose_col[row_trip])
 
 
 class _TazContext:
@@ -599,7 +602,7 @@ def _skims(ctx, pos_rows, dest_pos, period_labels, periods, taz=False):
                       wrappers=SAMPLE_SKIMS, zones=zones)
 
 
-def sample_zones(ctx, seg_ids, c_seg, pos, zones, objs, terms, sample_size, max_rows, alt_col, periods,
+def sample_zones(ctx, seg_ids, c_seg, pos, zones, objs, terms, plan, max_rows, alt_col, periods,
                  reads=None, alt_values=None, taz=False):
     """
     1.x's interaction_sample for trips: every zone, zero-probability trips
@@ -611,12 +614,13 @@ def sample_zones(ctx, seg_ids, c_seg, pos, zones, objs, terms, sample_size, max_
     """
     terms_fn, coefs, _ = terms
     n_alts = len(zones)
-    sample_size = min(sample_size, n_alts)  # 1.x caps the draws at the number of zones
+    sampler = Sampler(ctx, plan, zones, CHANNEL)
+    if not plan.size:
+        return sampler.everything(np.arange(len(seg_ids)))
     dest_pos_alts = zones if taz else ctx.skim_positions(zones)
     per_batch = max(1, max_rows // n_alts)
     columns, uses_period = reads if reads is not None else (set(c_seg), True)
     copied = ctx.engine.sample_columns(list(c_seg), columns, alt_col, PERIOD, uses_period)
-    parts = []
     for b in range(0, len(seg_ids), per_batch):
         batch = np.arange(b, min(b + per_batch, len(seg_ids)))
         n_b = len(batch)
@@ -636,20 +640,16 @@ def sample_zones(ctx, seg_ids, c_seg, pos, zones, objs, terms, sample_size, max_
         n = n_b * n_alts
         with np.errstate(all="ignore"):
             utils = ctx.engine.interaction_utilities(FormulaValues(terms_fn, c, n, batch_objs, s), coefs, n)
-        probs, bad = ctx.engine.probabilities(utils.reshape(n_b, n_alts), shift=False)  # allow_zero_probs
+        utils = np.asarray(utils).reshape(n_b, n_alts)
+        probs, bad = ctx.engine.probabilities(utils, shift=False)  # allow_zero_probs
         good = np.flatnonzero(~bad)
-        if not len(good):
-            continue
-        rands = ctx.random.uniform(CHANNEL, seg_ids[batch[good]], sample_size)
-        picks, picked_probs = ctx.engine.sample(probs[good], rands)
-        parts.append(_dedupe(batch[good], picks, picked_probs, zones))
-    if not parts:
-        return {"tour": np.empty(0, dtype=np.int64), "zone": np.empty(0, dtype=zones.dtype),
-                "prob": np.empty(0, dtype=np.float32), "pick_count": np.empty(0, dtype=np.uint32)}
-    return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+        if len(good):
+            sampler.add(batch[good], seg_ids[batch[good]], utils[good], probs[good])
+    return sampler.result()
 
 
-def choose_among_sample(ctx, sel, seg_ids, c_seg, pos, sample, objs, terms, max_rows, alt_col, periods):
+def choose_among_sample(ctx, sel, seg_ids, c_seg, pos, sample, objs, terms, max_rows, alt_col, periods,
+                        all_zones=None):
     """1.x's interaction_sample_simulate for trips (zero probabilities allowed: no choice)."""
     terms_fn, coefs, _ = terms
     of = sample["tour"]
@@ -676,17 +676,15 @@ def choose_among_sample(ctx, sel, seg_ids, c_seg, pos, sample, objs, terms, max_
         counts = np.bincount(local, minlength=len(bt))
         offsets = np.concatenate([[0], np.cumsum(counts)[:-1]])
         padded = np.full((len(bt), width), PAD_UTILITY)
-        padded[local, np.arange(n) - offsets[local]] = utils
-        probs, bad, ls = ctx.engine.probabilities(padded, shift=False, with_logsums=True)
-        rands = ctx.random.uniform(CHANNEL, seg_ids[sel[bt]])  # 1.x draws for every chooser
-        positions = ctx.engine.choose(np.where(bad[:, None], 0.0, probs), rands)
-        # a trip without a choice (1.x: no destination) has position -99: its zone isn't looked up (in a short
-        # sample, e.g. failed trips chosen again, the position is out of range)
-        ok = ~bad
+        places = np.arange(n) - offsets[local]
+        padded[local, places] = utils
+        choice = ctx.choose(padded, CHANNEL, seg_ids[sel[bt]], logsums=True,
+                            numbered=Numbered.zones(local, places, sample["zone"][rows], all_zones))
+        ok = ~choice.bad  # (1.x: the others get no destination)
         picked = np.full(len(bt), NO_DESTINATION, dtype=np.int64)
-        picked[ok] = sample["zone"][rows][offsets[ok] + np.minimum(positions[ok], counts[ok] - 1)]
+        picked[ok] = sample["zone"][rows][offsets[ok] + np.minimum(choice.positions[ok], counts[ok] - 1)]
         chosen[bt] = picked
-        logsums[bt] = np.where(bad, np.nan, ls)
+        logsums[bt] = np.where(ok, choice.logsums, np.nan)
     return chosen, logsums
 
 
