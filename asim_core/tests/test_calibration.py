@@ -20,13 +20,22 @@ import pytest
 import yaml
 
 from asim_core.calibration.expressions import Context, From1x, SkimDict, number
-from asim_core.calibration.loop import Restart, calibration_problems, plan_restart, run_calibration, starts_partway
+from asim_core.calibration.loop import (
+    Restart,
+    _earlier_users,
+    calibration_problems,
+    plan_restart,
+    run_calibration,
+    starts_partway,
+)
 from asim_core.calibration.reports import read_outcome
 from asim_core.calibration.settings import read_calibration_settings
 from asim_core.calibration.targets import Coefficients, change, evaluate, read_targets, utility_coefficients
 from asim_core.checkpoints import Checkpoints
 from asim_core.component import Component
+from asim_core.model import build_steps
 from asim_core.model_run import ModelRun
+from asim_core.spec.legacy import read_settings
 from asim_core.store import Store, Table
 
 REPO = Path(__file__).resolve().parents[2]
@@ -75,10 +84,13 @@ class Small:
         self.stops = False  # whether own_car fails once the first round is done
         self.breaks = None  # a step that fails
         self.upstream = 0.0  # how much the step before it all depends on own_car's coefficient
+        self.reads = set()  # other steps that are made from own_car's coefficients file
         self.model = ModelRun(MODELS, self.build, self.build(MODELS), tmp_path / "run", tmp_path / "output")
 
     def build(self, steps):
-        coef = Coefficients([self.configs], {"COEFFICIENTS": "own_car_coefficients.csv"})["coef_car"]
+        coef = 0.0
+        if {"own_car", *self.reads, *(["make_households"] if self.upstream else [])} & set(steps):
+            coef = self.coefficient()
 
         def make(ctx):
             self.ran.append("make_households")
@@ -192,7 +204,58 @@ def test_bounds_and_hold_fast(configs):
     assert [r["coef_delta"] for r in records] == [0, 0, 0]
 
 
+OPTIONS = ["bus", "bike", "walk", "drive"]  # drive has no constant
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_the_option_without_a_constant_is_met_if_it_is_checked(configs, check):
+    """Three options start above their targets, and drive below its: each of the three can be within its tolerance
+    while drive is off by what they leave together."""
+    aims = dict(zip(OPTIONS, [0.2, 0.1, 0.1, 0.6], strict=True))
+    rows = [f"{o},coef_{o},share['{o}'],{aims[o]},False,,,0.6,log_ratio,0.01" for o in OPTIONS[:3]]
+    if check:
+        rows.append("drive,,share['drive'],0.6,,,,,,0.01")
+    (configs / "targets.csv").write_text(HEADER + "\n".join(rows) + "\n")
+    (configs / "own_car_coefficients.csv").write_text(
+        "coefficient_name,value\n" + "".join(f"coef_{o},0.0\n" for o in OPTIONS[:3]))
+    targets = read_targets([configs], "targets.csv")
+    coefficients = Coefficients([configs], {"COEFFICIENTS": "own_car_coefficients.csv"})
+    for _ in range(30):
+        u = np.exp([*(coefficients[f"coef_{o}"] for o in OPTIONS[:3]), 0.0])
+        share = dict(zip(OPTIONS, u / u.sum(), strict=True))
+        records, summary, met = evaluate("own_car", targets, coefficients, {"share": share}, {}, True)
+        if met:
+            break
+    assert met and max(abs(share[o] - aims[o]) for o in OPTIONS[:3]) <= 0.01
+    assert (abs(share["drive"] - 0.6) <= 0.01) == check  # (without the row: "every target met", and it isn't)
+    if check:
+        assert (records[3]["coefficient"], records[3]["model_value"]) == ("check: drive", share["drive"])
+        assert math.isnan(records[3]["next_coefficient"]) and records[3]["coef_delta"] == 0
+        assert summary["num_converged_iter"] == 4 and "check: drive" not in coefficients
+
+
+def test_with_a_checked_row_what_is_met_moves_too(configs):
+    rows = ["met,coef_car,0.5,0.505,False,,,1,log_ratio,0.01", "met at 0,coef_other,0,0.005,False,,,1,log_ratio,0.01",
+            "met and held,coef_third,0.5,0.505,True,,,1,log_ratio,0.01"]
+    (configs / "own_car_coefficients.csv").write_text(
+        "coefficient_name,value\ncoef_car,0\ncoef_other,1\ncoef_third,2\n")
+
+    def moves(*checks):
+        (configs / "targets.csv").write_text(HEADER + "\n".join([*rows, *checks]) + "\n")
+        records, _, met = evaluate("own_car", read_targets([configs], "targets.csv"),
+                                   Coefficients([configs], {"COEFFICIENTS": "own_car_coefficients.csv"}), {}, {}, True)
+        return [r["coef_delta"] for r in records][:3], met
+
+    assert moves() == ([0, 0, 0], True)
+    # default_increment would take the one at 0 away from its target
+    assert moves("the rest,,0.4,0.5,,,,,,0.01") == ([pytest.approx(math.log(1.01)), 0, 0], False)
+    assert moves("the rest,,0.5,0.5,,,,,,0.01") == ([0, 0, 0], True)
+
+
 @pytest.mark.parametrize("row, says", [
+    (",,0.4,0.5,,,,,,0.01\n", "description of its own"),
+    ("the rest,,0.4,0.5,,,,,,0.01\nthe rest,,0.4,0.6,,,,,,0.01\n", "description of its own"),
+    ("the rest,,0.4,0.5,,,,,,\n", "tolerance"),
     (SHARE.replace("odds_ratio", "ratio"), "log_ratio or odds_ratio"),
     (SHARE.replace(",1,odds", ",-1,odds"), "damping"),
     (SHARE.replace("0.011", ""), "tolerance"),
@@ -201,6 +264,11 @@ def test_a_mistake_in_the_targets_is_named(configs, row, says):
     (configs / "targets.csv").write_text(HEADER + row)
     with pytest.raises(ValueError, match=says):
         read_targets([configs], "targets.csv")
+
+
+def test_settings_with_files_by_segment_say_what_to_do(configs):
+    with pytest.raises(ValueError, match="for each segment.*model_settings_file"):
+        Coefficients([configs], {"SPEC_SEGMENTS": {"work": {"COEFFICIENTS": "own_car_coefficients.csv"}}})
 
 
 def test_the_coefficients_file_keeps_its_other_columns_and_rows(configs):
@@ -376,6 +444,71 @@ def test_the_final_run_is_the_whole_model_with_the_last_coefficients(configs, tm
     again.upstream = small.upstream
     assert again.calibrate().store["households"]["car"].mean() == 0.8 and again.progress()["converged"]
     assert not read_outcome(small.model.output_dir)["slipped"].any()
+
+
+def test_rounds_begin_with_the_first_step_that_uses_the_coefficients(configs, tmp_path):
+    """The target is met in the first round, with the tables that make_households gave before the coefficient moved."""
+    _settings(configs, final_run=True, global_iterations=4)
+    small = Small(configs, tmp_path)
+    small.upstream = 0.02
+    end = small.calibrate()
+    records = small.records()
+    first = records.groupby("global_iter").first()["model_value"]
+    # the second round finds the target missed, and moves on; the third moves nothing, and so does the final run
+    assert list(first) == [0.5, 0.77, 0.8, 0.8] and small.progress()["last_completed_global_iteration"] == 3
+    assert small.ran[:7] == ["make_households", "before", ("own_car", 0.0), ("own_car", 1.386),
+                             "make_households", "before", ("own_car", 1.386)]
+    assert end.store["households"]["car"].mean() == 0.8 and small.progress()["converged"]
+
+
+def test_only_the_steps_from_the_first_user_on_are_run_again(configs, tmp_path, caplog):
+    _settings(configs, final_run=True, global_iterations=4)
+    small = Small(configs, tmp_path)
+    small.reads = {"before"}
+    with caplog.at_level("INFO", "asim_core"):
+        small.calibrate()
+    # the second round moves nothing, so what "before" gave it is what the coefficient gives: it is the last
+    assert small.ran == ["make_households", "before", ("own_car", 0.0), ("own_car", 1.386),
+                         "before", ("own_car", 1.386), *ONCE]
+    assert "use the coefficients that moved too (before): the next round" in caplog.text
+    # where only later steps use the coefficients, the round that meets the target is the last
+    (configs / "own_car_coefficients.csv").write_text("coefficient_name,value\ncoef_car,0.0\ncoef_other,1.25\n")
+    other = Small(configs, tmp_path / "other")
+    other.reads = {"after"}
+    other.calibrate()
+    assert other.ran == ["make_households", "before", ("own_car", 0.0), ("own_car", 1.386), *ONCE]
+
+
+def test_the_steps_up_to_a_checkpoint_use_the_new_coefficients_in_the_final_run(configs, tmp_path, caplog):
+    settings = _settings(configs, final_run=True, global_iterations=3)
+    small = Small(configs, tmp_path)
+    small.reads = {"before"}
+    small.model.checkpoints = Checkpoints(tmp_path / "kept")
+    small.model.run(MODELS[:2])
+    small.ran.clear()
+    _, after, start = small.model.resume("before")
+    run_calibration(settings, small.model, [configs], steps=after, start=start)
+    assert small.ran == [("own_car", 0.0), ("own_car", 1.386), *ONCE]
+    assert "steps before the checkpoint use the coefficients too (before)" in caplog.text
+
+
+def test_the_steps_that_use_the_tour_modes_coefficients(tmp_path):
+    """In the MTC example: found from the files that each step is made from."""
+    configs = [MTC / "configs"]
+    models = read_settings(configs, "settings.yaml")["models"]
+    models = models[:models.index("tour_mode_choice_simulate") + 1]
+
+    def build(steps):
+        return {c.name: c for c in build_steps(configs, [MTC / "data"], 100, only=set(steps), models=steps)}
+
+    model = ModelRun(models, build, {}, tmp_path, tmp_path)
+    model.files_changed()
+    users = _earlier_users(model, {
+        "tour_mode_choice_simulate": Coefficients(configs, read_settings(configs, "tour_mode_choice.yaml")),
+        "auto_ownership_simulate": Coefficients(configs, read_settings(configs, "auto_ownership.yaml"))})
+    assert users == {"auto_ownership_simulate": [], "tour_mode_choice_simulate": [
+        "school_location", "workplace_location", "mandatory_tour_scheduling", "joint_tour_destination",
+        "non_mandatory_tour_destination"]}
 
 
 def test_a_final_run_that_stopped_is_all_that_is_run_again(configs, tmp_path):

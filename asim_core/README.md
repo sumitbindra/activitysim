@@ -321,8 +321,21 @@ coefficients, so every output table is the one that an ordinary run with them
 gives. 1.x runs only the steps after the last calibrated one, and the steps
 before the first keep what the old coefficients gave. The targets are looked at
 again in this final run: the records have it as one more round, in which nothing
-moves. `final_run: False` under `run` in `calibration.yaml` leaves it out, and
-the tables and records are 1.x's too (1.x refuses a file with this setting).
+moves.
+
+**Rounds after the first run the steps before a calibrated one again**, from the
+first that uses its coefficients (workplaces, by the tour modes), which 1.x
+doesn't. They are found from the files that each step reads.
+
+`final_run: False` under `run` in `calibration.yaml` leaves both out: the
+coefficients, tables and records are 1.x's then (1.x refuses a file with this
+setting).
+
+**The option without a constant** can have a row in the targets too, with no
+coefficient: it is checked, and counts as a target. In a file with such a row,
+every coefficient goes on moving until every row is met. Without one, each row
+can be within its tolerance while the option without a constant is off by what
+they leave together.
 
 ```bash
 asim_core run -c calibrate -c configs -d data -o output

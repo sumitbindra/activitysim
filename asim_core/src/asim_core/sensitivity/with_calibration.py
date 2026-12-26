@@ -181,6 +181,8 @@ class Calibrated:
             moves = f"{number(t.coefficient_before)} to {number(t.next_coefficient)}{limit}"
             if t.hold_fast:
                 moves = f"{number(t.next_coefficient)} (held)"
+            if t.check:
+                moves = "only checked"
             rows.append(
                 _row(
                     t.description if isinstance(t.description, str) else t.coefficient,
@@ -190,16 +192,18 @@ class Calibrated:
                         number(t.model_before),
                         number(t.model_value),
                         "met" if t.converged else '<td class="bad"><b>not met</b></td>',
-                        f"<code>{escape(t.coefficient)}</code>",
+                        "" if t.check else f"<code>{escape(t.coefficient)}</code>",
                         moves,
                     ],
                 )
             )
         head = ["What", "Step", "Target", "Before calibration", "After calibration", "Result", "Coefficient", "Moved"]
+        checks = " A row without one is only checked." if self.outcome.check.any() else ""
         wrote = "; ".join(f"<code>{escape(file)}</code> ({escape(step)})" for step, file in self.files.items())
         return (
             f"<h2>Does it match its targets?</h2><p>{self.met} of {self.targets} targets are met. Each one has a "
-            f"coefficient that the calibration moves until the model gives the target.</p>{_table(head, rows, 'text')}"
+            f"coefficient that the calibration moves until the model gives the target.{checks}</p>"
+            f"{_table(head, rows, 'text')}"
             f"<p>The coefficients are in the model's own files now: {wrote}.</p>"
         )
 
@@ -210,7 +214,8 @@ def read_calibrated(config: CalibrationConfig, configs: Sequence[Path], output: 
     for step in config.run.calibrate_models:
         own = config.model_settings[step]
         files[step] = str(Coefficients(configs, read_settings(configs, own.settings_file(step))).path)
-        close.append(read_targets(configs, own.calibration_spec)[["coefficient", "tolerance"]].assign(component=step))
+        targets = read_targets(configs, own.calibration_spec)
+        close.append(targets[["coefficient", "tolerance", "check"]].assign(component=step))
     outcome = read_outcome(output)
     if outcome is not None:
         outcome = outcome.merge(pd.concat(close), on=["component", "coefficient"])

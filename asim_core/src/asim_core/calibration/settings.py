@@ -20,7 +20,9 @@ class RunSettings(_Settings):
     calibrate_models: list[str]  # the steps to calibrate
     global_iterations: int = Field(default=1, ge=1)  # rounds over all of them
     complete_steps: bool = False  # whether every round runs the model to its end, not only the last
-    final_run: bool = True  # the whole model once more at the end, with the last coefficients (1.x has no such run)
+    # the whole model once more at the end, with the last coefficients, and before it, rounds that begin with the first
+    # step that uses them; False: 1.x's order, which has neither
+    final_run: bool = True
     invalidate_tables: list[str] | None = None  # 1.x: no longer used; accepted
 
     @model_validator(mode="after")

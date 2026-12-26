@@ -4,7 +4,9 @@ The files calibration writes to ``output/calibration``, as 1.x writes them:
 * ``calibration_progress.json``: how far it is, read when it starts again;
 * ``calibration_iteration_records.csv`` and ``calibration_iteration_summary.csv``:
   every target after every run of its step, and one line per run (the final
-  run, which 1.x doesn't have, as one more round);
+  run, which 1.x doesn't have, as one more round). A target that is only
+  checked has ``check: `` and its description for a coefficient, and no
+  values of one;
 * ``final_calibrated_coefficients.csv``: the calibrated steps' coefficients
   at the end;
 * ``<step>/``: its own records, ``generic_report.csv``, three plots (where
@@ -114,15 +116,17 @@ class Reports:
 
     def _plot(self, folder: Path, number: int, records: pd.DataFrame) -> None:
         plt = self._plt
-        moves = records.pivot(index=ITERATION, columns="coefficient", values="next_coefficient")
-        start = records.drop_duplicates("coefficient").set_index("coefficient")["prev_coefficient"]
-        labels = ["Start", *(f"G{g}-A{a}-C{c}" for g, a, c in moves.index)]
-        lines = pd.concat([start.reindex(moves.columns).to_frame().T, moves], ignore_index=True)
-        ax = lines.plot(figsize=(10, 5))
-        ax.set_xticks(range(len(labels)), labels, rotation=45, ha="right")
-        ax.set(xlabel="Calibration update (global-attempt-component)", ylabel="Coefficient value")
-        ax.legend(title="Coefficient label", loc="center left", bbox_to_anchor=(1.02, 0.5))
-        self._save(ax, folder / f"coefficient_progress_set_{number}.png")
+        moving = records.dropna(subset="next_coefficient")  # (without those that are only checked)
+        if len(moving):
+            moves = moving.pivot(index=ITERATION, columns="coefficient", values="next_coefficient")
+            start = moving.drop_duplicates("coefficient").set_index("coefficient")["prev_coefficient"]
+            labels = ["Start", *(f"G{g}-A{a}-C{c}" for g, a, c in moves.index)]
+            lines = pd.concat([start.reindex(moves.columns).to_frame().T, moves], ignore_index=True)
+            ax = lines.plot(figsize=(10, 5))
+            ax.set_xticks(range(len(labels)), labels, rotation=45, ha="right")
+            ax.set(xlabel="Calibration update (global-attempt-component)", ylabel="Coefficient value")
+            ax.legend(title="Coefficient label", loc="center left", bbox_to_anchor=(1.02, 0.5))
+            self._save(ax, folder / f"coefficient_progress_set_{number}.png")
 
         last = records[(records[ITERATION] == records[ITERATION].iloc[-1]).all(axis=1)].set_index("coefficient")
         ax = last[["target_value", "model_value"]].plot.bar(figsize=(10, 5))

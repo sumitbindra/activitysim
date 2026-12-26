@@ -13,6 +13,11 @@ a coefficient whose model value is further from its target than its
 within ``min`` and ``max``; where that isn't defined (e.g. a model value of
 0) it moves by ``default_increment``. A row marked ``hold_fast`` is
 reported and never moved.
+
+A row without a coefficient is only checked: e.g. the share of the option
+that has no constant, which is off by all that the others leave. In a file
+with such a row, every coefficient goes on moving, also those within their
+tolerance, until every row is met. (1.x has no such rows.)
 """
 
 from __future__ import annotations
@@ -35,12 +40,13 @@ logger = logging.getLogger("asim_core")
 COLUMNS = ["description", "coefficient", "model_value", "target_value", "hold_fast", "min", "max", "damping",
            "method", "tolerance"]
 DEFAULT_INCREMENT = 2.0
+CHECK = "check: "  # a row without a coefficient goes by this and its description, in place of one
 # a spec's columns that aren't utilities
 _NOT_UTILITIES = {"Description", "Expression", "Label", "description", "expression", "label"}
 
 
 def read_targets(configs: Sequence[Path], file_name: str) -> pd.DataFrame:
-    """A ``calibration_spec`` file, checked, its values ready to use."""
+    """A ``calibration_spec`` file, checked, its values ready to use; ``check``: whether a row is only checked."""
     df = pd.read_csv(find_config_file(configs, file_name), comment="#")
     missing = [c for c in COLUMNS if c not in df.columns]
     if missing:
@@ -48,11 +54,17 @@ def read_targets(configs: Sequence[Path], file_name: str) -> pd.DataFrame:
     if "default_increment" not in df.columns:
         df["default_increment"] = DEFAULT_INCREMENT
     df = df[[*COLUMNS, "default_increment"]].copy()
-    blank = df["default_increment"].isna() | (df["default_increment"].astype(str).str.strip() == "")
-    increments = pd.to_numeric(df["default_increment"].mask(blank, DEFAULT_INCREMENT), errors="coerce")
+    increments = pd.to_numeric(df["default_increment"].mask(_blank(df["default_increment"]), DEFAULT_INCREMENT),
+                               errors="coerce")
     if (~np.isfinite(increments) | (increments < 0)).any():
         raise ValueError(f"{file_name}: default_increment must be a number, 0 or more")
     df["default_increment"] = increments
+    df["check"] = _blank(df["coefficient"])
+    df["coefficient"] = df["coefficient"].mask(df["check"], CHECK + df["description"].astype(str))
+    if (df["check"] & (_blank(df["description"]) | df["coefficient"].duplicated(keep=False))).any():
+        raise ValueError(f"{file_name}: a row without a coefficient (only checked) needs a description of its own")
+    for c in ("damping", "method"):  # (not needed there)
+        df[c] = df[c].astype(object).mask(df["check"] & _blank(df[c]), 0 if c == "damping" else "log_ratio")
     for c in ("description", "coefficient"):
         df[c] = df[c].astype(str)
     held = df["hold_fast"]
@@ -72,13 +84,19 @@ def read_targets(configs: Sequence[Path], file_name: str) -> pd.DataFrame:
     return df
 
 
+def _blank(column: pd.Series) -> pd.Series:
+    return column.isna() | (column.astype(str).str.strip() == "")
+
+
 class Coefficients:
     """The coefficients file of a step (its settings' ``COEFFICIENTS``): the first found in the configs folders."""
 
     def __init__(self, configs: Sequence[Path], settings: dict):
         name = settings.get("COEFFICIENTS")
         if not name:
-            raise ValueError("the step's settings name no COEFFICIENTS file")
+            raise ValueError("the step's settings name no COEFFICIENTS file. If they name one for each segment, put "
+                             "the segment's SPEC and COEFFICIENTS in a settings file of their own in the configs "
+                             "folder, and name that file as the step's model_settings_file in calibration.yaml")
         self.path = find_config_file(configs, name)
         read_coefficients(self.path)  # its checks
         self.table = pd.read_csv(self.path, comment="#", index_col="coefficient_name")
@@ -126,12 +144,12 @@ def utility_coefficients(configs: Sequence[Path], settings: dict) -> set[str]:
 
 def unused_coefficients(targets: pd.DataFrame, used: set[str]) -> list[str]:
     """Coefficients with a target that no utility uses: moving them would change nothing."""
-    return sorted(set(targets["coefficient"]) - used)
+    return sorted(set(targets["coefficient"][~targets["check"]]) - used)
 
 
 def add_missing(step: str, targets: pd.DataFrame, coefficients: Coefficients) -> bool:
     """Coefficients with a target the file doesn't have yet, added to it at 0; whether there were any."""
-    missing = [c for c in targets["coefficient"].unique() if c not in coefficients]
+    missing = [c for c in targets["coefficient"][~targets["check"]].unique() if c not in coefficients]
     for name in missing:
         logger.warning("calibration: %s: %s has no %s: added, at 0", step, coefficients.path.name, name)
         coefficients[name] = 0.0
@@ -141,7 +159,7 @@ def add_missing(step: str, targets: pd.DataFrame, coefficients: Coefficients) ->
 
 
 def warn_outside_bounds(step: str, targets: pd.DataFrame, coefficients: Coefficients) -> None:
-    for row in targets.itertuples():
+    for row in targets[~targets["check"]].itertuples():
         value = coefficients[row.coefficient]
         if value < row.min or value > row.max:  # (a blank bound compares False)
             logger.warning("calibration: %s: %s starts at %s, outside its bounds (%s to %s)", step, row.coefficient,
@@ -170,19 +188,24 @@ def evaluate(step: str, targets: pd.DataFrame, coefficients: Coefficients, conte
     iteration's summary; ``numbers``: their first columns, which iteration it is) and whether every target
     is met.
     """
-    records, by_default = [], []
+    values = []
     for row in targets.itertuples():
         what = f"{step} / {row.description}"
-        before = coefficients[row.coefficient]
         model = number(row.model_value, context, what, "model_value")
         target = number(row.target_value, context, what, "target_value")
+        values.append((row, model, target, abs(target - model) <= row.tolerance))
+    # whether to move the coefficients whose own target is met too (see the module)
+    all_of_them = targets["check"].any() and not all(converged for *_, converged in values)
+    records, by_default = [], []
+    for row, model, target, converged in values:
         difference = target - model
-        converged = abs(difference) <= row.tolerance
-        after = before
-        # the bounds limit a move; a coefficient held, or whose target is met, stays even outside them
-        if update and not row.hold_fast and not converged:
+        after = before = math.nan if row.check else coefficients[row.coefficient]
+        # the bounds limit a move; a coefficient that is held or doesn't have to move stays even outside them
+        if update and not row.check and not row.hold_fast and (all_of_them or not converged):
             by, defined = change(row.method, model, target, row.damping, row.default_increment)
-            if not defined:
+            if not defined and converged:
+                by = 0.0  # (default_increment would take it away from its target)
+            elif not defined:
                 by_default.append(row.coefficient)
             after = before + by
             if after <= row.min:
@@ -194,7 +217,8 @@ def evaluate(step: str, targets: pd.DataFrame, coefficients: Coefficients, conte
         records.append({**numbers, "description": row.description, "component": step, "coefficient": row.coefficient,
                         "target_value": target, "model_value": model, "difference": difference,
                         "pct_difference": percent, "hold_fast": bool(row.hold_fast), "prev_coefficient": before,
-                        "coef_delta": abs(after - before), "next_coefficient": after, "converged": converged,
+                        "coef_delta": 0.0 if row.check else abs(after - before), "next_coefficient": after,
+                        "converged": converged,
                         "at_min": bool(after <= row.min), "at_max": bool(after >= row.max)})
     if by_default:
         logger.warning("calibration: %s: %d coefficients moved by default_increment (a model or target value of 0, or, "

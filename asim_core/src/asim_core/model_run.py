@@ -28,6 +28,7 @@ from .component import Component, StepRecord
 from .profiler import Profiler
 from .runner import Runner
 from .skipped import SkippedHouseholds
+from .spec.legacy import files_found
 from .store import Store
 
 
@@ -89,6 +90,12 @@ class ModelRun:
     def files_changed(self) -> None:
         """The model's files changed (e.g. a coefficient): each step is made again before it next runs."""
         self._stale = set(self.models)
+
+    def files_of(self, step: str) -> set[Path]:
+        """The files of the configs folders that a step is made from (it is made again, to see them)."""
+        with files_found() as files:
+            self._rebuild([step])
+        return files
 
     def run(self, steps: Sequence[str], start: Point | None = None) -> Point:
         """Run ``steps`` (a stretch of the models list) from ``start``, which stays as it is; the point after them."""
