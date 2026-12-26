@@ -92,7 +92,9 @@ number of processes, as 1.x's does; `--households_sample_size N` the sample;
 that file (a `household_id` column; in a data or configs folder) instead of a
 sample, as in 1.x.
 Settings that only tune 1.x (chunking, sharrow and its cache) are accepted
-and ignored.
+and ignored. Where the settings ask for something else asim_core doesn't
+have (`trace_hh_id`'s trace files, for one), the run and `asim_core check`
+say so.
 
 The run writes 1.x's output files to the output folder: the final tables,
 trip matrices, summaries, the data dictionary, `activitysim.log` (as your

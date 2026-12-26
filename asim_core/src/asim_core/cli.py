@@ -350,10 +350,12 @@ def _check_model(args, settings_dir: Path) -> int:
     status = 1 if missing else 0
     from .components.initialize import household_list
     from .skims import skim_setup_problems
+    from .spec.legacy import left_out
 
     _, note = household_list(settings, configs, data_dirs, int(households or 0))
     if note:
         lines.append(f"\nHouseholds: {note}")
+    lines += [f"\nsettings.yaml's {what} (asim_core doesn't have this setting)" for what in left_out(settings)]
 
     skim_problems = skim_setup_problems(configs, data_dirs)
     if skim_problems:
@@ -491,6 +493,7 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
     from .model_run import ModelRun
     from .seams import Engine
     from .skims import prepare_skims_from_settings, remove_skim_cache, wants_skim_cache
+    from .spec.legacy import left_out
 
     logger = log.setup()
     t0 = time.perf_counter()
@@ -510,6 +513,8 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
         if not asim1_available():
             raise SystemExit("asim_core: steps " + ", ".join(bridged) + " need ActivitySim 1.x's own code, but "
                              "ActivitySim isn't installed here (uv pip install activitysim, or the region's build)")
+    for what in left_out(settings):
+        logger.warning("run: settings.yaml's %s (asim_core doesn't have this setting)", what)
     skims_t0 = time.perf_counter()
     skims = prepare_skims_from_settings(configs, data_dirs, output_dir)
     skims_s = time.perf_counter() - skims_t0
