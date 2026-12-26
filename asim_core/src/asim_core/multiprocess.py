@@ -82,6 +82,7 @@ class ModelFiles:
     # 1.x's skip_failed_choices and fraction_of_failed_choices_allowed (skipped.py; 1.x's defaults)
     skip_failed_choices: bool = True
     fraction_of_failed_choices_allowed: float = 0.001
+    explicit_error_terms: bool = False  # 1.x's use_explicit_error_terms (choices.py)
 
 
 @dataclass
@@ -93,6 +94,7 @@ class Group:
     slice_tables: list[str] | None = None
     exclude: list[str] | bool | None = None
     num_processes: int = 1
+    goes_on: bool = False  # its first steps only: the rest run next, split between the processes the same way
 
     @property
     def sliced(self) -> bool:
@@ -324,6 +326,7 @@ def _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, ou
                     skims=skims, engine=Engine(dict(model.seams)), save_outputs=False, declared_skims=declared,
                     output_dir=output_dir, processes=group, skip_failed_choices=model.skip_failed_choices,
                     fraction_of_failed_choices_allowed=model.fraction_of_failed_choices_allowed,
+                    explicit_error_terms=model.explicit_error_terms,
                     on_step_done=_step_done(name or f"process_{k}"))
     try:
         runner.run(steps, store, profiler, start_note=f"process {k}")
@@ -399,11 +402,23 @@ def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_d
     # 1.x decides how to put the tables together from process 0's tables, with the group's slice rules
     rules_after = slice_rules(stores[0], group.slice_tables, group.exclude)
     merged = coalesce(stores, rules_after, before=list(store.tables))
+    if group.goes_on:
+        split = group.slice_tables[0]
+        merged.add(dealt(merged[split], [len(s[split]) for s in stores]))
     del stores
     release_arrow_memory()  # the workers' tables, read and now merged
     result = GroupResult(group.name, n, time.perf_counter() - t0, [r["wall_s"] for r in results],
                          [r["profile"] for r in results])
     return merged, result
+
+
+def dealt(table: Table, sizes: Sequence[int]) -> Table:
+    """The split table's rows, put back together process by process, in the order the split deals them out
+    (process 0's first, process 1's first, ..., process 0's second, ...): the next split then gives every
+    process the rows it had. ``sizes``: each process's rows."""
+    turn = np.concatenate([np.arange(n) for n in sizes])
+    process = np.repeat(np.arange(len(sizes)), sizes)
+    return take_rows(table, np.lexsort((process, turn)))
 
 
 def reorder_as_split(store: Store, group: Group) -> Store:
@@ -463,7 +478,9 @@ def group_record(name: str, store: Store) -> StepRecord:
 def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, store: Store, out_dir: Path,
                   skims=None, engine=None, profiler: Profiler | None = None,
                   threads_per_process: int | None = None, save_outputs: bool = True,
-                  on_group=None, output_dir: Path | None = None) -> tuple[Store, list[StepRecord], list[dict]]:
+                  on_group=None, output_dir: Path | None = None, history: Sequence[StepRecord] | None = None,
+                  declared: frozenset[str] | None = None,
+                  checkpoints=None) -> tuple[Store, list[StepRecord], list[dict]]:
     """
     Run a model's groups in order, as 1.x's multiprocess run does; returns
     the final store, the checkpoints (as 1.x names them in multiprocess runs:
@@ -473,7 +490,11 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
     ``save_outputs``: the main process's steps save the columns they write
     (``Runner``); ``on_group(group, timing)``: called as each group starts
     (timing None) and ends. ``output_dir``: where the steps write their files
-    (default: ``<out_dir>/run/output``).
+    (default: ``<out_dir>/run/output``). When the groups are a stretch of a
+    longer run (``model_run.py``): ``history``, the checkpoints before them,
+    and ``declared``, the skims the whole model declares. ``checkpoints``
+    (``checkpoints.py``): the tables are kept after each step of a group that
+    runs in the main process, and at the end of the others.
     """
     from .runner import Runner
 
@@ -483,13 +504,17 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
     profiler = profiler or Profiler(split_memory=True)
     use_system_arrow_allocator()  # this process merges the workers' tables (see the function)
     # 1.x's first multiprocess checkpoint; the first group runs in a new process
-    history: list[StepRecord] = [StepRecord("init", datetime.now(), {}, group_end=True)]
+    history = list(history) if history else [StepRecord("init", datetime.now(), {}, group_end=True)]
     timings = []
-    declared = whole_model_skims(groups, components, store, skims, out_dir)
+    if declared is None:
+        declared = whole_model_skims(groups, components, store, skims, out_dir)
     prepared = False
     for g in groups:
         if on_group is not None:
             on_group(g, None)
+        starts = history[-1].group_end and history[-1].step != g.name
+        if history[-1].step == g.name:  # its first steps ran before: one group, with one record at its end
+            history = history[:-1]
         in_processes = g.sliced and g.slice_tables[0] in IN_PROCESSES and g.num_processes > 1
         logger.info("group %s: %s (%d step%s) %s", g.name,
                     g.steps[0] if len(g.steps) == 1 else f"{g.steps[0]} .. {g.steps[-1]}", len(g.steps),
@@ -503,13 +528,16 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
                         skims=skims, engine=engine, declared_skims=declared, save_outputs=save_outputs,
                         output_dir=output_dir, skip_failed_choices=model.skip_failed_choices,
                         fraction_of_failed_choices_allowed=model.fraction_of_failed_choices_allowed,
+                        explicit_error_terms=model.explicit_error_terms,
+                        checkpoints=None if g.sliced else checkpoints,
                         # 1.x runs it in a process named for the group: its line as each step finishes
                         on_step_done=lambda step, secs, name=g.name: log.mp_step_done(name, step, secs))
         process_steps: list = []
         if not g.sliced:  # in the main process, step by step
             # 1.x runs each group in a fresh process that reloads every table: the first checkpoint of
             # any group but the first saves them all again
-            runner.run(g.steps, store, profiler, start_note=g.name, history=history, reloaded=bool(store.tables))
+            runner.run(g.steps, store, profiler, start_note=g.name, history=history,
+                       reloaded=bool(store.tables) and starts)
             history = runner.history + [StepRecord(g.name, datetime.now(), {}, group_end=True)]
             where, per_process = "main process", []
         elif g.slice_tables[0] in IN_PROCESSES and g.num_processes > 1:  # in worker processes
@@ -525,9 +553,12 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
                                "peak_mb": r.peak_mb} for r in prof] for prof in res.profiles]
         else:  # split by zones, or one process: once here, the rows put in the split's order (none for one)
             runner.run(g.steps, store, profiler, start_note=g.name, history=history)
-            store = reorder_as_split(store, g)
+            if not g.goes_on:
+                store = reorder_as_split(store, g)
             history = history + [group_record(g.name, store)]
             where, per_process = "main process (rows in the split's order)", []
+        if g.sliced and checkpoints is not None:
+            checkpoints.save(g.steps[-1], store, history, None)
         timings.append({"group": g.name, "steps": list(g.steps), "first_step": g.steps[0], "last_step": g.steps[-1],
                         "where": where,
                         "wall_s": time.perf_counter() - t0, "process_wall_s": per_process,

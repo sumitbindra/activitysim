@@ -31,6 +31,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ..choices import Numbered
 from ..component import SKIMS, Component, MissingInputError, StepContext
 from ..logit import FormulaValues
 from ..skims import time_periods_from_settings
@@ -179,7 +180,7 @@ def parking_location(configs_dirs: Sequence[str | Path], settings_file: str = "p
         alt_zones = zones[is_alt]
         alt_values = {c: np.asarray(plain(ctx.column("land_use", c)))[is_alt] for c in resolved["alt_used"]}
         alt_pos = ctx.skim_positions(alt_zones)
-        n_alts = len(alt_zones)
+        n_alts, n_numbers = len(alt_zones), int(zones.max()) + 1
         out = np.full(n, NO_ZONE, dtype=np.int64)
         choosing = np.flatnonzero(np.asarray(plain(cols[filter_col]), dtype=object) == True)  # noqa: E712
         choosing = choosing[np.argsort(ids[choosing], kind="stable")]  # 1.x sorts the choosers by trip ID
@@ -213,12 +214,9 @@ def parking_location(configs_dirs: Sequence[str | Path], settings_file: str = "p
                 with np.errstate(divide="ignore", invalid="ignore"):
                     utils = ctx.engine.interaction_utilities(FormulaValues(terms_fn, c, m, None, s), coefs, m)
                 utils = np.asarray(utils, dtype=np.float64).reshape(len(rows), n_alts)
-                probs, bad = ctx.engine.probabilities(utils, shift=False)  # 1.x: zero probabilities allowed
-                rands = ctx.random.uniform("trips", ids[rows])  # 1.x draws for every chooser
-                positions = ctx.engine.choose(np.where(bad[:, None], 0.0, probs), rands)
-                # a trip without a choice has position -99: its zone isn't looked up (out of range if fewer
-                # than 99 parking zones)
-                out[rows] = np.where(bad, NO_ZONE, alt_zones[np.where(bad, 0, positions)])
+                choice = ctx.choose(utils, "trips", ids[rows], numbered=Numbered.alike(len(rows), alt_zones, n_numbers))
+                # 1.x: a trip may have no usable zone
+                out[rows] = np.where(choice.bad, NO_ZONE, alt_zones[choice.positions])
         return {"trips": {alt_col: out}}
 
     return Component(

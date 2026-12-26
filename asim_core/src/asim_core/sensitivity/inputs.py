@@ -270,7 +270,8 @@ class RunFiles:
         for name, i in config.inputs.items():
             if values[name] != i.default:
                 self._apply(i, values[name])
-        self._differ(self.model.settings_file, config.settings)
+        # each run is a whole one, so there is nothing to keep its tables after every step for
+        self._differ(self.model.settings_file, {"checkpoints": False, **config.settings})
         self._travel_times()
         # the run itself is a normal one
         self.yaml[SENSITIVITY_SETTINGS_FILE_NAME] = {"enable": False}
