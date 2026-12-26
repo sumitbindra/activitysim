@@ -1,10 +1,12 @@
 """Sampling of alternatives against ActivitySim 1.x's sampler."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
-from asim_core.components.tour_destination import _dedupe
 from asim_core.logit import sample
+from asim_core.sampling import SamplePlan, Sampler
 
 
 def random_probs(rng, n, k, zeros=0.2):
@@ -28,11 +30,15 @@ def test_matches_activitysim_1x_sampler():
     assert picked.dtype == np.float32
 
 
-def test_dedupe_counts_and_orders_by_zone():
+def test_a_zone_drawn_twice_is_one_row_and_rows_are_by_zone():
     picks = np.array([[2, 0, 2, 1], [3, 3, 3, 3]])
     probs = np.array([[0.5, 0.1, 0.5, 0.2], [0.9, 0.9, 0.9, 0.9]], dtype=np.float32)
     zones = np.array([10, 11, 12, 13])
-    out = _dedupe(np.array([7, 9]), picks, probs, zones)
+    ctx = SimpleNamespace(engine=SimpleNamespace(sample=lambda *a: (picks, probs)),
+                          random=SimpleNamespace(uniform=lambda *a: None))
+    sampler = Sampler(ctx, SamplePlan(4), zones, "tours")
+    sampler.add(np.array([7, 9]), np.array([70, 90]), None, None)
+    out = sampler.result()
     assert out["tour"].tolist() == [7, 7, 7, 9]
     assert out["zone"].tolist() == [10, 11, 12, 13]
     assert out["pick_count"].tolist() == [1, 1, 2, 4]

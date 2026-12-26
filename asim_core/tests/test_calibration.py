@@ -23,6 +23,7 @@ from asim_core.calibration.expressions import Context, From1x, SkimDict, number
 from asim_core.calibration.loop import Restart, calibration_problems, plan_restart, run_calibration
 from asim_core.calibration.settings import read_calibration_settings
 from asim_core.calibration.targets import Coefficients, change, evaluate, read_targets, utility_coefficients
+from asim_core.checkpoints import Checkpoints
 from asim_core.component import Component
 from asim_core.model_run import ModelRun
 from asim_core.store import Store, Table
@@ -147,15 +148,13 @@ def test_everything_that_would_stop_a_calibration_is_found_before_it(configs, tm
     config = _settings(configs)
     assert calibration_problems(config, [configs], MODELS) == []
     (configs / "targets.csv").write_text(HEADER + SHARE + SHARE.replace("coef_car", "coef_other"))
-    (configs / "settings.yaml").write_text("resume_after: before\n")
     out = tmp_path / "output" / "calibration"
     out.mkdir(parents=True)
     (out / "calibration_progress.json").write_text(json.dumps({"in_progress_iteration": 2}))
-    resume, stopped, unused = calibration_problems(config, [configs], MODELS, tmp_path / "output")
-    assert "resume_after" in resume
+    stopped, unused = calibration_problems(config, [configs], MODELS, tmp_path / "output")
     assert "stopped in round 2" in stopped
     assert unused.startswith("own_car: ") and "['coef_other']" in unused
-    assert "isn't in settings.yaml's models" in calibration_problems(config, [configs], ["drive"])[1]
+    assert "isn't in settings.yaml's models" in calibration_problems(config, [configs], ["drive"])[0]
 
 
 # --- targets and coefficients -----------------------------------------------------------------------------
@@ -357,6 +356,21 @@ def test_stretches_give_the_whole_runs_tables_and_leave_their_start_as_it_was(co
 
 def _calibration_of_1x(module):
     return pytest.importorskip(f"activitysim.core.calibration.{module}", reason="needs ActivitySim 1.x's calibration")
+
+
+def test_a_calibration_can_start_from_a_checkpoint(configs, tmp_path):
+    whole = Small(configs, tmp_path / "whole")
+    whole.model.checkpoints = Checkpoints(tmp_path / "kept")
+    whole.model.run(MODELS)
+    small = Small(configs, tmp_path)
+    small.model.checkpoints = Checkpoints(tmp_path / "kept")
+    _, after, start = small.model.resume("before")
+    small.model.checkpoints.steps = False
+    settings = read_calibration_settings([configs])
+    end = run_calibration(settings, small.model, [configs], steps=after, start=start)
+    assert "make_households" not in small.ran and "before" not in small.ran and small.ran[-1] == "after"
+    assert small.coefficient() == pytest.approx(1.386, abs=1e-3)
+    assert [r.step for r in end.history] == MODELS
 
 
 def test_restarts_as_1x():

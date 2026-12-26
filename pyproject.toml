@@ -83,6 +83,9 @@ filterwarnings = [
 log_cli = true
 tb = "native"
 
+[tool.black]
+force-exclude = '^/asim_core/'  # it has its own style: asim_core/pyproject.toml
+
 [tool.ruff]
 line-length = 140
 exclude = [

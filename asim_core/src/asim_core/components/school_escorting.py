@@ -1282,12 +1282,13 @@ def school_escorting(configs_dirs: Sequence[str | Path], settings_file: str = "s
                 with np.errstate(divide="ignore", invalid="ignore"):
                     utils = ctx.engine.interaction_utilities(FormulaValues(terms_fn, rows, m), coefs, m)
                 utils = np.asarray(utils, dtype=np.float64).reshape(len(batch), n_alts)
-                probs, bad = ctx.engine.probabilities(utils, shift=shift)
+                choice = ctx.choose(utils, "households", ids[batch], shift=shift)
+                bad = choice.bad
                 if bad.any():  # 1.x: skipped with their households, or the step stops
                     ctx.failed_choices(f"{STEP} ({stage}): {int(bad.sum())} households have no usable "
                                        f"probabilities, e.g. {ids[batch][bad][:5].tolist()}",
                                        household_ids=ids[batch][bad])
-                chosen[batch] = np.where(bad, 0, ctx.engine.choose(probs, ctx.random.uniform("households", ids[batch])))
+                chosen[batch] = choice.positions
             choices = pd.Series(alts.index.to_numpy()[chosen], index=choosers.index)
             name = f"{STEP}_{stage}"
             out_hh[name] = choices.reindex(hh_ids).fillna(ms.no_escorting_alterative).to_numpy()

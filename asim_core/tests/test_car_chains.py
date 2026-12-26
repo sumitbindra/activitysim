@@ -6,8 +6,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from asim_core.car_chains import CarChains, choose_together, mode_classes
+from asim_core.car_chains import CarChains, choose_together, log_odds, mode_classes
+from asim_core.choices import by_probabilities, with_error_terms
 from asim_core.components.household_vehicle_trips import tour_sequences
+from asim_core.seams import Engine
 
 MODES = ["DRIVE", "RIDE", "WALK", "TAXI", "PNR"]
 WHAT = mode_classes(MODES, ["DRIVE"], ["RIDE"], ["PNR"])
@@ -16,6 +18,13 @@ HOME, COFFEE, WORK, LUNCH = 1, 2, 3, 4
 
 def _choose(p, draws):
     return np.minimum((np.cumsum(p, axis=1) <= np.reshape(draws, (-1, 1))).sum(axis=1), p.shape[1] - 1)
+
+
+def _again(numbers, explicit=False):
+    """The trips that choose again, by probabilities or with error terms; ``numbers(n, k)``: their random numbers."""
+    way = with_error_terms if explicit else by_probabilities
+    return lambda trips, odds: way(Engine(), None, log_odds(odds), None, None, drawn=numbers(
+        len(trips), odds.shape[1] if explicit else 1)).positions
 
 
 def _chains(stops, copies=1, outbound=1, subtour=()):
@@ -86,8 +95,9 @@ def test_drive_to_transit_fetches_the_car_from_the_lot():
     assert not _works(c, "DRIVE", "PNR")
 
 
+@pytest.mark.parametrize("explicit", [False, True])
 @pytest.mark.parametrize("seed", range(4))
-def test_the_odds_are_those_of_every_set_that_works(seed):
+def test_the_odds_are_those_of_every_set_that_works(seed, explicit):
     """Against listing every set: each tour's odds of working, and how often each set is chosen."""
     rng = np.random.default_rng(seed)
     stops = rng.integers(1, 5, rng.integers(1, 4)).tolist()
@@ -107,8 +117,7 @@ def test_the_odds_are_those_of_every_set_that_works(seed):
     probs = np.tile(p, (copies, 1))
     choices = _choose(probs, rng.random(len(probs)))
     first = choices.copy()
-    counts = choose_together(many, choices, probs, WHAT, _choose, lambda rows: rng.random(len(rows)),
-                             _by_place(many))
+    counts = choose_together(many, choices, probs, WHAT, _again(lambda *size: rng.random(size), explicit), _by_place(many))
     assert many.works(WHAT[choices[many.trip]]).all()
     assert counts["worked"] + counts["again"] == copies and counts["unused"] == counts["none"] == 0
     worked = many.works(WHAT[first[many.trip]])
@@ -127,7 +136,7 @@ def test_a_tour_that_cannot_use_its_car_or_has_no_set_that_works():
     probs[2, MODES.index("DRIVE")] = probs[3, MODES.index("WALK")] = 1.0  # the second's drive there and walk home
     assert c.possible(probs, WHAT).tolist() == [True, False]
     choices = _choose(probs, np.full(4, 0.5))
-    n = choose_together(c, choices, probs, WHAT, _choose, lambda rows: np.full(len(rows), 0.5), _by_place(c))
+    n = choose_together(c, choices, probs, WHAT, _again(lambda *size: np.full(size, 0.5)), _by_place(c))
     assert (n["unused"], n["none"], n["changed"]) == (1, 1, 0)
     assert [MODES[m] for m in choices] == ["WALK", "WALK", "DRIVE", "WALK"]
 
@@ -146,7 +155,7 @@ def test_only_modes_in_time_unless_none_of_them_works_for_the_car():
 
     for draw in np.linspace(0.01, 0.99, 25):
         choices = np.array([MODES.index(m) for m in ("WALK", "DRIVE", "DRIVE")])
-        choose_together(c, choices, probs, WHAT, _choose, lambda rows, d=draw: np.full(len(rows), d), in_order, fits)
+        choose_together(c, choices, probs, WHAT, _again(lambda *size, d=draw: np.full(size, d)), in_order, fits)
         assert MODES[choices[0]] == "DRIVE"
         assert MODES[choices[1]] in ("DRIVE", "RIDE")
         assert c.works(WHAT[choices]).all()

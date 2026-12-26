@@ -235,13 +235,12 @@ def schedule_legs(ctx, tours: pd.DataFrame, terms, shift, day=None, trips=None) 
             travel = leg_travel(ctx, day, tours, trips).loc[indirect.index].iloc[rows]
             fits = split_fits(schedules, indirect.duration.to_numpy(dtype=np.float64)[rows], travel)
             only_what_fits(day, ctx.step, padded, rows, np.arange(n) - offsets[rows], fits)
-        probs, bad = ctx.engine.probabilities(padded, shift=shift)
+        choice = ctx.choose(padded, CHANNEL, indirect.index.to_numpy(), shift=shift)
+        bad = choice.bad
         if bad.any():  # 1.x: skipped with their households, or the step stops
             ctx.failed_choices(f"{STEP}: tours with no usable probabilities, e.g. {indirect.index[bad][:5].tolist()}",
                                table="tours", ids=indirect.index.to_numpy()[bad])
-        positions = ctx.engine.choose(probs, ctx.random.uniform(CHANNEL, indirect.index.to_numpy()))
-        positions = np.where(bad, 0, positions)  # 1.x clips failed choices to the first option
-        chosen = schedules.iloc[offsets + positions]
+        chosen = schedules.iloc[offsets + choice.positions]
         tours.update(chosen[[MAIN, OB, IB]])
     tours[[MAIN, OB, IB]] = tours[[MAIN, OB, IB]].astype(np.int8)
     return tours
