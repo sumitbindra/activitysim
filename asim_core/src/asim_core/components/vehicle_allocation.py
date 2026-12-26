@@ -147,14 +147,11 @@ def vehicle_allocation(configs_dirs: Sequence[str | Path], settings_file: str = 
         for occ, name, (d, fn, coef, nests, _, _) in zip(levels, outputs, compiled):
             with np.errstate(divide="ignore", invalid="ignore"):
                 utils = ctx.engine.utilities(FormulaValues(fn, cols), coef, n)
-            if nests is None:
-                probs, bad = ctx.engine.probabilities(utils, shift=shift)
-            else:
-                probs, bad, _ = ctx.engine.nested_probabilities(utils, d.alternatives, nests)
+            choice = ctx.choose(utils, "tours", ids, shift=shift, alternatives=d.alternatives, nests=nests)
+            choices, bad = choice.positions, choice.bad
             if bad.any():  # 1.x: skipped with their households, or the step stops
                 ctx.failed_choices(f"{STEP}: {int(bad.sum())} tours have no usable probabilities (occupancy {occ}), "
                                    f"e.g. {ids[bad][:5].tolist()}", table="tours", ids=ids[bad])
-            choices = ctx.engine.choose(probs, ctx.random.uniform("tours", ids))
             chosen = np.full(n, np.nan, dtype=object)
             for j, alt in enumerate(veh_cols):  # the vehicle in the chosen alternative's column
                 sel = choices == j

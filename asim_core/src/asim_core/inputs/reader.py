@@ -3,9 +3,10 @@ Reading the input tables.
 
 Which file holds each table, and how its columns are renamed, comes from
 the region's settings.yaml (``input_table_list``), exactly as 1.x reads it:
-``filename``, ``index_col``, ``drop_columns``, ``rename_columns``,
-``keep_columns``, ``recode_columns``. Files are read with PyArrow (CSV,
-compressed CSV or Parquet), only the columns that are kept.
+``filename`` (or the settings' ``input_store``), ``index_col``,
+``drop_columns``, ``rename_columns``, ``keep_columns``, ``recode_columns``.
+Files are read with PyArrow (CSV, compressed CSV or Parquet; HDF5 with
+pandas), only the columns that are kept.
 
 ``read_tables`` gives the tables as the checks see them: renamed, kept
 columns plus the ID, original values (nothing recoded). ``to_pandas`` gives
@@ -72,7 +73,10 @@ def input_tables_from_settings(configs_dirs: Sequence[str | Path]) -> list[Input
     from ..spec.legacy import load_top_settings
 
     settings = load_top_settings(configs_dirs)
-    return [InputTable(**t) for t in settings.get("input_table_list") or []]
+    tables = [InputTable(**t) for t in settings.get("input_table_list") or []]
+    for t in tables:  # 1.x: a table without a file of its own is in the input_store (an HDF5 file)
+        t.filename = t.filename or settings.get("input_store")
+    return tables
 
 
 def find_data_file(name: str, data_dirs: Sequence[str | Path]) -> Path:

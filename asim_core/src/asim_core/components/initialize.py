@@ -9,7 +9,8 @@ persons inputs, and annotating them.
    columns, recodes; asim_core's reader, tested to give 1.x's tables), sorted
    by zone if it isn't;
 2. annotate it (``initialize_landuse.yaml``'s ``annotate_tables``);
-3. make the empty ``accessibility`` table (its index is the land use's).
+3. make the empty ``accessibility`` table (its index is the land use's), or read it if
+   ``input_table_list`` has it (a table from an earlier run, for a model without ``compute_accessibility``).
 
 ``initialize_households`` (``abm/tables/households.py``, ``persons.py``,
 ``time_windows.py``, ``shadow_pricing.add_size_tables``):
@@ -17,7 +18,7 @@ persons inputs, and annotating them.
 1. read households and persons; sample households as 1.x does
    (``households_sample_size``: NumPy's RandomState seeded with the base seed
    and ``hash32('sample_households')``, ``choice`` without replacement, in the
-   order drawn), add ``sample_rate``, keep the persons of the sampled
+   order drawn; or the households listed in ``hh_ids``), add ``sample_rate``, keep the persons of the sampled
    households (in file order) and check that every person has a household
    and every household a person;
 2. ``households_skipped``: no rows, the households' columns;
@@ -36,6 +37,7 @@ correctly rounded instead (1.x findings, #11).
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -50,6 +52,8 @@ from ..store import Table
 from . import annotate
 from .annotate import Annotation
 from .shadow_pricing import full_model_run
+
+logger = logging.getLogger(__name__)
 
 
 class InitializeError(ValueError):
@@ -152,6 +156,17 @@ def _zone_system(configs_dirs) -> int:
         return 1
 
 
+def _in_land_use_order(accessibility: pd.DataFrame, land_use: pd.DataFrame) -> pd.DataFrame:
+    """The rows of an accessibility file next to the land use's. As in 1.x, its zones can be
+    those of the land use file or, if the model renumbers them, the new ones."""
+    original = f"_original_{land_use.index.name}"
+    for zones in (land_use.index, land_use[original] if original in land_use else None):
+        if zones is not None and len(accessibility) == len(land_use) and accessibility.index.isin(zones).all() \
+                and accessibility.index.is_unique:
+            return accessibility.loc[zones.to_numpy()].set_axis(land_use.index)
+    raise InitializeError("the zones of the accessibility input table are not those of the land use")
+
+
 def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[str | Path],
                        settings_file: str = "initialize_landuse.yaml", csv_reader: str = "asim1") -> Component:
     configs_dirs = [Path(d) for d in configs_dirs]
@@ -182,10 +197,12 @@ def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
         how.startswith("land_use_taz.") for how in (_spec(specs, "land_use").recode_columns or {}).values())
     if two_zone and "TAZ" not in _columns(columns, annotations, "land_use"):
         raise ValueError("a two-zone model's land use needs a TAZ column")
+    from_file = next((s for s in specs if s.tablename == "accessibility"), None)
+    accessibility_columns = table_columns(from_file, data_dirs, recode=recode) if from_file else []
     resolved: dict = {}
 
     def resolve_needs(available):
-        # 1.x makes the (empty) accessibility table the first time a step asks for it: here, unless an
+        # 1.x makes the accessibility table (empty, or from its file) the first time a step asks for it: here, unless an
         # earlier step did (SANDAG's initialize_proto_population), in which case it's left as it is
         resolved["make_accessibility"] = "accessibility" not in available
         resolved["make_taz"] = two_zone and "land_use_taz" not in available
@@ -198,7 +215,7 @@ def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
             if taz_first:
                 out = {"land_use_taz": taz_columns, **out}
         if "accessibility" not in available:
-            out["accessibility"] = []
+            out["accessibility"] = accessibility_columns
         return out
 
     provides = resolve_provides({})
@@ -228,12 +245,16 @@ def initialize_landuse(configs_dirs: Sequence[str | Path], data_dirs: Sequence[s
             out["land_use_taz"] = (Table("land_use_taz", np.arange(len(tazs)), "TAZ", {"_original_TAZ": tazs})
                                    if recode else Table("land_use_taz", tazs, "TAZ", {}))
         if resolved.get("make_accessibility", True):
-            out["accessibility"] = Table("accessibility", lu.index.to_numpy(), lu.index.name or "zone_id")
+            if from_file:
+                df = _read(specs, {"accessibility"}, data_dirs, csv_reader, recode)["accessibility"]
+                out["accessibility"] = Table.from_pandas("accessibility", _in_land_use_order(df, lu))
+            else:
+                out["accessibility"] = Table("accessibility", lu.index.to_numpy(), lu.index.name or "zone_id")
         return out
 
     return Component(
         step, run, resolve_needs=resolve_needs, resolve_provides=resolve_provides, provides=provides,
-        description="read and annotate the land use table; make the empty accessibility table",
+        description="read and annotate the land use table; make the empty accessibility table, or read it",
         info={"annotations": annotations, "generated_source": "\n".join(b.bound.source for b in bound)},
     )
 
@@ -250,8 +271,6 @@ def initialize_households(configs_dirs: Sequence[str | Path], data_dirs: Sequenc
     data_dirs = [Path(d) for d in data_dirs]
     step = "initialize_households"
     top = load_top_settings(configs_dirs)
-    if top.get("override_hh_ids"):
-        raise NotImplementedError("settings.yaml: override_hh_ids")
     sample_size = int(top.get("households_sample_size") or 0) if households_sample_size is None \
         else int(households_sample_size)
     trace = top.get("trace_hh_id") if trace_hh_id is None else trace_hh_id
@@ -314,8 +333,14 @@ def initialize_households(configs_dirs: Sequence[str | Path], data_dirs: Sequenc
         frames, wanted = _read_frames(specs, {"households", "persons"}, data_dirs, csv_reader, recode)
         hh_spec, per_spec = _spec(specs, "households"), _spec(specs, "persons")
         total = len(frames["households"])
+        listed, note = household_list(top, configs_dirs, data_dirs, sample_size)
+        if note:
+            (logger.info if listed is not None else logger.error)(f"{step}: {note}")
         rows = choose_households(frames["households"][hh_spec.id_column].to_numpy().astype(np.int64),
-                                 sample_size, trace, base_seed)
+                                 sample_size, trace, base_seed, listed)
+        if listed is not None and len(rows) < len(listed):
+            logger.warning(f"{step}: {len(rows)} of the {len(listed)} households in {top['hh_ids']} are in the "
+                           "households table")
         # the sample's rows are picked right after reading, so the rest works on them only; the
         # same rows as 1.x picks after its whole read (unless a recode numbers all rows)
         early, persons_done = rows is not None and not _zero_based(hh_spec, recode), False
@@ -456,15 +481,43 @@ def sample_households(hh_full: pd.DataFrame, persons_full: pd.DataFrame, sample_
     return finish_sample(hh, persons_full, sample_size, len(hh_full), rows is not None)
 
 
-def choose_households(household_ids: np.ndarray, sample_size: int, trace=None, base_seed: int = 0):
+def household_list(top: dict, configs_dirs, data_dirs, sample_size: int) -> tuple[np.ndarray | None, str | None]:
+    """
+    The households to run (settings.yaml's ``hh_ids``: a CSV file with a ``household_id`` column, in a data
+    or configs folder), and what to say about it. As 1.x, a list that can't be used is reported and the run
+    goes on without it (None).
+    """
+    name = top.get("hh_ids")
+    if not name:
+        return None, None
+    path = next((p for d in [*data_dirs, *configs_dirs] if (p := Path(d) / name).exists()), None)
+    without = f"so the run uses households_sample_size ({sample_size})"
+    if path is None:
+        return None, f"hh_ids: {name} isn't in the data or configs folders, {without}"
+    df = pd.read_csv(path, comment="#")
+    if "household_id" not in df.columns:
+        return None, f"hh_ids: {path} has no household_id column, {without}"
+    ids = df.household_id.astype(int).unique()
+    if not len(ids):
+        return None, f"hh_ids: {path} lists no households, {without}"
+    return ids, f"running the {len(ids)} households listed in {path} (hh_ids)"
+
+
+def choose_households(household_ids: np.ndarray, sample_size: int, trace=None, base_seed: int = 0, listed=None):
     """
     The positions (in file order) of the households 1.x keeps, in its order;
-    None for all. 1.x: the traced household only, if ``households_sample_size``
-    is 1; else ``sample_size`` households drawn without replacement by NumPy's
+    None for all. 1.x: the ``listed`` ones, if there is a list (``hh_ids``);
+    else the traced household only, if ``households_sample_size`` is 1; else
+    ``sample_size`` households drawn without replacement by NumPy's
     RandomState seeded with the base seed and ``hash32('sample_households')``,
     the traced household replacing the first one drawn if it wasn't.
     """
     total = len(household_ids)
+    if listed is not None:
+        rows = np.flatnonzero(np.isin(household_ids, listed))
+        if not len(rows):
+            raise InitializeError("none of the households in the hh_ids list are in the households table")
+        return rows
     if trace and sample_size == 1:
         return np.flatnonzero(household_ids == trace)
     if total > sample_size > 0:
