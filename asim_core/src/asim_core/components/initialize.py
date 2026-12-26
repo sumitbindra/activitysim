@@ -18,7 +18,7 @@ persons inputs, and annotating them.
 1. read households and persons; sample households as 1.x does
    (``households_sample_size``: NumPy's RandomState seeded with the base seed
    and ``hash32('sample_households')``, ``choice`` without replacement, in the
-   order drawn), add ``sample_rate``, keep the persons of the sampled
+   order drawn; or the households listed in ``hh_ids``), add ``sample_rate``, keep the persons of the sampled
    households (in file order) and check that every person has a household
    and every household a person;
 2. ``households_skipped``: no rows, the households' columns;
@@ -37,6 +37,7 @@ correctly rounded instead (1.x findings, #11).
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -51,6 +52,8 @@ from ..store import Table
 from . import annotate
 from .annotate import Annotation
 from .shadow_pricing import full_model_run
+
+logger = logging.getLogger(__name__)
 
 
 class InitializeError(ValueError):
@@ -268,8 +271,6 @@ def initialize_households(configs_dirs: Sequence[str | Path], data_dirs: Sequenc
     data_dirs = [Path(d) for d in data_dirs]
     step = "initialize_households"
     top = load_top_settings(configs_dirs)
-    if top.get("override_hh_ids"):
-        raise NotImplementedError("settings.yaml: override_hh_ids")
     sample_size = int(top.get("households_sample_size") or 0) if households_sample_size is None \
         else int(households_sample_size)
     trace = top.get("trace_hh_id") if trace_hh_id is None else trace_hh_id
@@ -332,8 +333,14 @@ def initialize_households(configs_dirs: Sequence[str | Path], data_dirs: Sequenc
         frames, wanted = _read_frames(specs, {"households", "persons"}, data_dirs, csv_reader, recode)
         hh_spec, per_spec = _spec(specs, "households"), _spec(specs, "persons")
         total = len(frames["households"])
+        listed, note = household_list(top, configs_dirs, data_dirs, sample_size)
+        if note:
+            (logger.info if listed is not None else logger.error)(f"{step}: {note}")
         rows = choose_households(frames["households"][hh_spec.id_column].to_numpy().astype(np.int64),
-                                 sample_size, trace, base_seed)
+                                 sample_size, trace, base_seed, listed)
+        if listed is not None and len(rows) < len(listed):
+            logger.warning(f"{step}: {len(rows)} of the {len(listed)} households in {top['hh_ids']} are in the "
+                           "households table")
         # the sample's rows are picked right after reading, so the rest works on them only; the
         # same rows as 1.x picks after its whole read (unless a recode numbers all rows)
         early, persons_done = rows is not None and not _zero_based(hh_spec, recode), False
@@ -474,15 +481,43 @@ def sample_households(hh_full: pd.DataFrame, persons_full: pd.DataFrame, sample_
     return finish_sample(hh, persons_full, sample_size, len(hh_full), rows is not None)
 
 
-def choose_households(household_ids: np.ndarray, sample_size: int, trace=None, base_seed: int = 0):
+def household_list(top: dict, configs_dirs, data_dirs, sample_size: int) -> tuple[np.ndarray | None, str | None]:
+    """
+    The households to run (settings.yaml's ``hh_ids``: a CSV file with a ``household_id`` column, in a data
+    or configs folder), and what to say about it. As 1.x, a list that can't be used is reported and the run
+    goes on without it (None).
+    """
+    name = top.get("hh_ids")
+    if not name:
+        return None, None
+    path = next((p for d in [*data_dirs, *configs_dirs] if (p := Path(d) / name).exists()), None)
+    without = f"so the run uses households_sample_size ({sample_size})"
+    if path is None:
+        return None, f"hh_ids: {name} isn't in the data or configs folders, {without}"
+    df = pd.read_csv(path, comment="#")
+    if "household_id" not in df.columns:
+        return None, f"hh_ids: {path} has no household_id column, {without}"
+    ids = df.household_id.astype(int).unique()
+    if not len(ids):
+        return None, f"hh_ids: {path} lists no households, {without}"
+    return ids, f"running the {len(ids)} households listed in {path} (hh_ids)"
+
+
+def choose_households(household_ids: np.ndarray, sample_size: int, trace=None, base_seed: int = 0, listed=None):
     """
     The positions (in file order) of the households 1.x keeps, in its order;
-    None for all. 1.x: the traced household only, if ``households_sample_size``
-    is 1; else ``sample_size`` households drawn without replacement by NumPy's
+    None for all. 1.x: the ``listed`` ones, if there is a list (``hh_ids``);
+    else the traced household only, if ``households_sample_size`` is 1; else
+    ``sample_size`` households drawn without replacement by NumPy's
     RandomState seeded with the base seed and ``hash32('sample_households')``,
     the traced household replacing the first one drawn if it wasn't.
     """
     total = len(household_ids)
+    if listed is not None:
+        rows = np.flatnonzero(np.isin(household_ids, listed))
+        if not len(rows):
+            raise InitializeError("none of the households in the hh_ids list are in the households table")
+        return rows
     if trace and sample_size == 1:
         return np.flatnonzero(household_ids == trace)
     if total > sample_size > 0:

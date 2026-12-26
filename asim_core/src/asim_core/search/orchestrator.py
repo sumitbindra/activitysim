@@ -30,10 +30,11 @@ from .settings import SearchConfig
 logger = logging.getLogger("asim_core")
 
 
-def check(model: Model, config: SearchConfig) -> SensitivityConfig:
-    """Stop before the long runs if they couldn't work; returns what the runs are."""
+def check(model: Model, config: SearchConfig, resume: str | None = None) -> SensitivityConfig:
+    """Stop before the long runs if they couldn't work; returns what the runs are.
+    ``resume``: the step that the command (-r) asks to start after."""
     inputs = config.as_inputs(model)
-    check_tests(model, inputs)
+    check_tests(model, inputs, resume=resume)
     for name, change in config.changes.items():
         if raised(inputs.inputs, name, change.times[0]) == inputs.inputs[name].default:
             raise RuntimeError(f"changes: {name} is 0 today, so it can't be changed by multiplying it")
@@ -55,7 +56,7 @@ def run_search(model: Model, config: SearchConfig, args: argparse.Namespace, out
     ``args``: the arguments of the run command. ``start_dir``: the folder in which it was
     started.
     """
-    inputs = check(model, config)
+    inputs = check(model, config, args.resume)
     folder = output.resolve() / "search"
     folder.mkdir(parents=True, exist_ok=True)
     runner = Runner(model, inputs, folder, args, start_dir, config.runs.start_after, list(config.changes))

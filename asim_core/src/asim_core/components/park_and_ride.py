@@ -61,6 +61,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ..choices import UTIL_MIN
 from ..component import SKIMS, Component, MissingInputError, Needs, StepContext
 from ..logit import FormulaValues
 from ..skims import time_periods_from_settings
@@ -427,9 +428,7 @@ class LotChoice:
         orig_pos, dest_pos = ctx.skim_positions(orig_zone), ctx.skim_positions(dest[rows])
         lot_pos = ctx.skim_positions(lots)
         terms_fn, coefs, _ = b.terms
-        rands = ctx.random.uniform(TEMP_CHANNEL if temp else channel, draw[rows])
-        if temp:
-            ctx.random.drop(TEMP_CHANNEL)
+        draw_channel = TEMP_CHANNEL if temp else channel
         chosen = np.empty(m, dtype=np.int64)
         failing = np.zeros(m, dtype=bool)
         traced = None
@@ -454,26 +453,21 @@ class LotChoice:
             with np.errstate(all="ignore"):
                 utils = ctx.engine.interaction_utilities(FormulaValues(terms_fn, ci, size, None, s), coefs, size)
             del ci, zones, s
-            probs, bad = ctx.engine.probabilities(utils.reshape(mb, k), shift=self.shift)
-            zero = probs.sum(axis=1) == 0
-            fail = (bad & ~zero) | (zero & (not self.allow_zero_probs))
-            failing[sl] = fail
-            probs[fail] = 0.0
-            probs[fail, 0] = 1.0  # (their rows go: any lot)
-            probs[zero, 0] = 1.0  # 1.x: a temporary choice, replaced by -1 below
-            pos = ctx.engine.choose(probs, rands[sl])
-            if (pos < 0).any():
-                raise ValueError(f"{ctx.step}: park-and-ride lot choice: probabilities that don't add up to 1")
-            block_chosen = lots[pos].astype(np.int64)
-            block_chosen[zero] = -1
+            u = np.asarray(utils).reshape(mb, k)
+            choice = ctx.choose(u, draw_channel, draw[rows[sl]], shift=self.shift)
+            block_chosen = lots[choice.positions].astype(np.int64)  # (failed choices' rows go: any lot)
+            none = choice.bad & (u <= UTIL_MIN).all(axis=1)
+            block_chosen[none] = -1
+            failing[sl] = choice.bad & ~(none & self.allow_zero_probs)
             chosen[sl] = block_chosen
             if traced:
-                u = utils.reshape(mb, k)
                 for r in range(mb):
                     if ids[rows][sl.start + r] in traced:
-                        trace_rows.append([ids[rows][sl.start + r]] + list(u[r]) + list(probs[r])
-                                          + [rands[sl.start + r, 0], block_chosen[r]])
-            del utils, probs
+                        trace_rows.append([ids[rows][sl.start + r]] + list(u[r]) + list(choice.probs[r])
+                                          + [choice.rands[r, 0], block_chosen[r]])
+            del utils, u, choice
+        if temp:
+            ctx.random.drop(TEMP_CHANNEL)
         if failing.any():  # 1.x: skipped with their households (skip_failed_choices), or the step stops
             message = (f"{ctx.step}: park-and-ride lot choice: choosers with no usable probabilities "
                        f"(IDs {draw[rows][failing][:5].tolist()}); ALLOW_ZERO_PROBS gives -1 to those with all zero")

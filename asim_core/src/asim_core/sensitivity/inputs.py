@@ -287,7 +287,8 @@ class RunFiles:
         for name, i in config.inputs.items():
             if values[name] != i.default:
                 self._apply(i, values[name])
-        self._differ(self.model.settings_file, {**config.settings, **(settings or {})})
+        # each run is a whole one, so there is nothing to keep its tables after every step for
+        self._differ(self.model.settings_file, {"checkpoints": False, **config.settings, **(settings or {})})
         self._travel_times()
         self.yaml |= {file: {"enable": False} for file in self.model.off}
         for file, content in self.yaml.items():

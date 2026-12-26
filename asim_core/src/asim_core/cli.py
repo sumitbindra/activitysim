@@ -330,7 +330,7 @@ def _run_sensitivity(args, configs, data_dirs, output_dir, start_dir, run) -> in
         tests = _sensitivity(args, configs, data_dirs)
         if tests is not None and tests[1].calibrates:  # what would stop them, before the long part
             orchestrator, model, config = tests
-            orchestrator.check(model, config, _processes(args, model.top))
+            orchestrator.check(model, config, _processes(args, model.top), args.resume)
     except RuntimeError as err:
         raise SystemExit(f"asim_core: sensitivity tests: {err}") from err
     if tests is None or tests[1].calibrates:
@@ -431,7 +431,7 @@ def _check_model(args, settings_dir: Path) -> int:
 
     working, folders, data_dirs, ext = _model_paths(args)
     configs = _with_settings_file(args, folders, settings_dir)
-    settings, models, _, spec, components, not_built = _plan(args, configs, data_dirs, ext, working / "output")
+    settings, models, households, spec, components, not_built = _plan(args, configs, data_dirs, ext, working / "output")
     blocked = _cross_process(configs, models, components, _worker_steps(settings, models, args))
     rows = []
     for step in models:
@@ -459,7 +459,14 @@ def _check_model(args, settings_dir: Path) -> int:
         lines.append("\nIn full:")
         lines += [f"\n{step}: {why}" for step, why in long]
     status = 1 if missing else 0
+    from .components.initialize import household_list
     from .skims import skim_setup_problems
+    from .spec.legacy import left_out
+
+    _, note = household_list(settings, configs, data_dirs, int(households or 0))
+    if note:
+        lines.append(f"\nHouseholds: {note}")
+    lines += [f"\nsettings.yaml's {what} (asim_core doesn't have this setting)" for what in left_out(settings)]
 
     skim_problems = skim_setup_problems(configs, data_dirs)
     if skim_problems:
@@ -629,6 +636,7 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
     from .model_run import ModelRun
     from .seams import Engine
     from .skims import prepare_skims_from_settings, remove_skim_cache, wants_skim_cache
+    from .spec.legacy import left_out
     from .store import Store
 
     logger = log.setup()
@@ -652,15 +660,18 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
     calibration, wrong = _calibration(configs, models, output_dir)
     if wrong:
         raise SystemExit("asim_core: the calibration can't run:\n  " + "\n  ".join(wrong))
+    for what in left_out(settings):
+        logger.warning("run: settings.yaml's %s (asim_core doesn't have this setting)", what)
     skims_t0 = time.perf_counter()
     skims = prepare_skims_from_settings(configs, data_dirs, output_dir)
     skims_s = time.perf_counter() - skims_t0
     logger.info("run: skims ready in %.1f s", time.perf_counter() - t0)
     base_seed = int(settings.get("rng_base_seed") or 0)
     # 1.x's skip_failed_choices (on by default): households whose choices fail are set aside (skipped.py)
-    skip_settings = {"skip_failed_choices": bool(settings.get("skip_failed_choices", True)),
-                     "fraction_of_failed_choices_allowed": float(settings.get("fraction_of_failed_choices_allowed",
-                                                                              0.001))}
+    choice_settings = {"skip_failed_choices": bool(settings.get("skip_failed_choices", True)),
+                       "fraction_of_failed_choices_allowed": float(
+                           settings.get("fraction_of_failed_choices_allowed", 0.001)),
+                       "explicit_error_terms": bool(settings.get("use_explicit_error_terms"))}
     groups = files = None
     if bool(settings.get("multiprocess")) or args.multiprocess not in (False, None):
         from .multiprocess import ModelFiles, plan_groups
@@ -671,7 +682,7 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
                 g.num_processes = args.multiprocess
         files = ModelFiles(tuple(str(c) for c in configs), tuple(str(d) for d in data_dirs), str(skims.path),
                            (), base_seed, households, bridge=spec, ext=tuple(ext),
-                           data_model=tuple(str(d) for d in _data_model(args)), **skip_settings)
+                           data_model=tuple(str(d) for d in _data_model(args)), **choice_settings)
     # 1.x's trace_od: [origin, destination] traces that pair in compute_accessibility; asim_core writes the
     # origin's every destination, with each formula's value (asim_core/trace/compute_accessibility.*)
     trace_od = settings.get("trace_od")
@@ -680,7 +691,7 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
                      components, output_dir / "asim_core", output_dir, skims=skims, engine=Engine(),
                      base_seed=base_seed, trace_ids={"accessibility": [int(trace_od[0])]} if trace_od else None,
                      groups=groups, model_files=files, threads_per_process=args.threads_per_process,
-                     checkpoints=checkpoints, **skip_settings)
+                     checkpoints=checkpoints, **choice_settings)
     run_t0 = time.perf_counter()
     try:
         after, start = _start(model, args.resume or settings.get("resume_after"), calibration)
@@ -692,6 +703,8 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
         end = run_calibration(calibration, model, configs, spec, after, start)
     else:
         end = model.run(after, start)
+    if settings.get("cleanup_pipeline_after_run"):  # as 1.x, once a run has succeeded
+        checkpoints.start_over()
     store = Store() if end is None else end.store
     if end is not None and end.skipped is not None and end.skipped.ids:  # as 1.x's run summary
         logger.warning("run: %s", end.skipped.summary())

@@ -180,6 +180,18 @@ def test_a_resumed_run_gives_the_whole_runs_files(whole, tmp_path, name, step):
     assert steps == [c["step"] for c in json.loads((folder / name / kept / "index.json").read_text())]
 
 
+def test_cleaned_up_after_a_run(tmp_path):
+    overlay = tmp_path / "configs"
+    overlay.mkdir()
+    settings = {"inherit_settings": True, "models": ["initialize_landuse", "initialize_households"]}
+    line = ["run", "-c", str(overlay), "-c", str(MTC / "configs"), "-d", str(MTC / "data"),
+            "--households_sample_size", "20", "-o", str(tmp_path / "output")]
+    for cleanup in (False, True):
+        (overlay / "settings.yaml").write_text(yaml.safe_dump({**settings, "cleanup_pipeline_after_run": cleanup}))
+        assert cli.main(line) == 0
+        assert (tmp_path / "output/asim_core/checkpoints").exists() is not cleanup
+
+
 def test_resume_after_in_the_settings_and_no_checkpoints(whole, tmp_path):
     folder, lines = whole
     overlay = tmp_path / "configs"

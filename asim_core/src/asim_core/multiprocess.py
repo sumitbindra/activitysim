@@ -82,6 +82,7 @@ class ModelFiles:
     # 1.x's skip_failed_choices and fraction_of_failed_choices_allowed (skipped.py; 1.x's defaults)
     skip_failed_choices: bool = True
     fraction_of_failed_choices_allowed: float = 0.001
+    explicit_error_terms: bool = False  # 1.x's use_explicit_error_terms (choices.py)
 
 
 @dataclass
@@ -325,6 +326,7 @@ def _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, ou
                     skims=skims, engine=Engine(dict(model.seams)), save_outputs=False, declared_skims=declared,
                     output_dir=output_dir, processes=group, skip_failed_choices=model.skip_failed_choices,
                     fraction_of_failed_choices_allowed=model.fraction_of_failed_choices_allowed,
+                    explicit_error_terms=model.explicit_error_terms,
                     on_step_done=_step_done(name or f"process_{k}"))
     try:
         runner.run(steps, store, profiler, start_note=f"process {k}")
@@ -526,6 +528,7 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
                         skims=skims, engine=engine, declared_skims=declared, save_outputs=save_outputs,
                         output_dir=output_dir, skip_failed_choices=model.skip_failed_choices,
                         fraction_of_failed_choices_allowed=model.fraction_of_failed_choices_allowed,
+                        explicit_error_terms=model.explicit_error_terms,
                         checkpoints=None if g.sliced else checkpoints,
                         # 1.x runs it in a process named for the group: its line as each step finishes
                         on_step_done=lambda step, secs, name=g.name: log.mp_step_done(name, step, secs))

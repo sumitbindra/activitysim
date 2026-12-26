@@ -43,6 +43,7 @@ import numpy as np
 import pandas as pd
 
 from ..component import SKIMS, Component, MissingInputError, Needs, StepContext
+from ..sampling import SamplePlan, sample_plan
 from ..spec.legacy import (
     find_config_file,
     load_global_constants,
@@ -88,7 +89,7 @@ class _Config:
     filter_col: str
     orig_col: str
     alt_col: str
-    sample_size: int
+    sampling: SamplePlan
     size_selector: str
     sample_defs: dict
     choice_defs: dict
@@ -167,12 +168,6 @@ def _load_legacy(configs_dirs, settings_file, step, data_dirs=(), households_sam
     settings = read_settings(configs_dirs, settings_file)
     top = load_top_settings(configs_dirs)
     unsupported = [f"{k} ({why})" for k, why in _UNSUPPORTED.items() if settings.get(k)]
-    method = (settings.get("compute_settings") or {}).get("sample_method") or top.get("sample_method")
-    if method not in (None, "inverse_cdf"):
-        unsupported.append(f"sample_method: {method}")
-    for key in ("use_explicit_error_terms", "disable_destination_sampling"):
-        if top.get(key):
-            unsupported.append(key)
     if top.get("want_dest_choice_sample_tables") and settings.get("DEST_CHOICE_SAMPLE_TABLE_NAME"):
         unsupported.append("saving the destination sample table")
     if unsupported:
@@ -226,7 +221,7 @@ def _load_legacy(configs_dirs, settings_file, step, data_dirs=(), households_sam
     return _Config(
         segments=segments, segment_col=settings["CHOOSER_SEGMENT_COLUMN_NAME"],
         filter_col=settings["CHOOSER_FILTER_COLUMN_NAME"], orig_col=settings["CHOOSER_ORIG_COL_NAME"],
-        alt_col=settings["ALT_DEST_COL_NAME"], sample_size=int(settings["SAMPLE_SIZE"]),
+        alt_col=settings["ALT_DEST_COL_NAME"], sampling=sample_plan(top, settings, settings_file),
         size_selector=settings["MODEL_SELECTOR"], sample_defs=sample_defs, choice_defs=choice_defs,
         sample_fns={seg: d.utility_terms() for seg, d in sample_defs.items()},
         choice_fns={seg: d.utility_terms() for seg, d in choice_defs.items()},
@@ -409,8 +404,15 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
         if pricer is not None and procs.count > 1 and cfg.shadow.settings["WRITE_ITERATION_CHOICES"]:
             raise NotImplementedError(f"{step}: shadow_pricing.yaml's WRITE_ITERATION_CHOICES in worker processes")
 
-        def choose(ids, probs):  # 1.x's make_choices, each person's next random number
-            return ctx.engine.choose(probs, ctx.random.uniform(CHANNEL, ids))
+        # 1.x's make_choices, each person's next random number; with explicit error terms from streams of its
+        # own, as the persons' start again each time
+        pricing_channel = "shadow_pricing_persons" if ctx.explicit_error_terms else CHANNEL
+
+        def choose(ids, probs):
+            return ctx.engine.choose(probs, ctx.random.uniform(pricing_channel, ids))
+
+        if cfg.logsum_column:
+            cfg.sampling.warn(ctx)
 
         chosen = np.full(len(person_ids), np.nan)
         dc_logsums = np.full(len(person_ids), np.nan)
@@ -421,6 +423,8 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
                 pricer.update(segment_of, choose)
                 if pricer.method == "simulation":  # only the persons drawn choose again
                     active = np.isin(person_ids, pricer.sampled_persons.index.to_numpy())
+                if ctx.explicit_error_terms:  # 1.x: the same error terms each time
+                    ctx.random.restart(CHANNEL, person_ids[active])
             for seg, seg_id in cfg.segments.items():
                 sel = np.flatnonzero((seg_values == seg_id) & active)
                 if not len(sel):
@@ -452,12 +456,13 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
                         alt_values = {k: np.broadcast_to(np.asarray(v, dtype=float), alt_zones.shape).copy()
                                       for k, v in alt_values.items()}
                     sample = _presample(ctx, sel, person_ids, cols, np.asarray(cols[cfg.orig_col]), alt_zones,
-                                        alt_size, cfg.sample_fns[seg], cfg.sample_size, cfg.shift, max_rows,
-                                        channel=CHANNEL, step=step, alt_values=alt_values, closing=closing)
+                                        alt_size, cfg.sample_fns[seg], cfg.sampling, cfg.shift, max_rows,
+                                        channel=CHANNEL, step=step, alt_values=alt_values, closing=closing,
+                                        all_zones=zones)
                 else:
                     sample = _sample(ctx, sel, person_ids, cols, orig_pos, alt_zones, alt_size, cfg.sample_fns[seg],
-                                     cfg.sample_size, cfg.shift, max_rows, channel=CHANNEL, step=step,
-                                     alt_values=alt_values)
+                                     cfg.sampling, cfg.shift, max_rows, channel=CHANNEL, step=step,
+                                     alt_values=alt_values, all_zones=zones)
                 if ctx.skipping_failed_choices:  # 1.x: those whose sampling failed get no logsums nor choice
                     sel = sel[np.isin(sel, sample["tour"])]
                     if not len(sel):
@@ -472,9 +477,10 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
                 zone_size = pd.Series(alt_size, index=alt_zones)
                 seg_chosen, seg_logsums = _choose(ctx, sel, person_ids, cols, orig_pos, sample, zone_size,
                                                   cfg.choice_fns[seg], cfg.shift, max_rows, cfg.alt_col,
-                                                  "person_id", channel=CHANNEL, step=step, alt_values=zone_values)
+                                                  "person_id", channel=CHANNEL, step=step, alt_values=zone_values,
+                                                  all_zones=zones)
                 chosen[sel] = seg_chosen
-                dc_logsums[sel] = seg_logsums
+                dc_logsums[sel] = cfg.sampling.logsums(seg_logsums)
                 if cfg.mode_logsum_column:
                     key = pd.Series(sample[MODE_CHOICE_LOGSUM],
                                     index=pd.MultiIndex.from_arrays([sample["tour"], sample["zone"]]))
@@ -545,7 +551,7 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
         run=run,
         provides=provides,
         resolve_needs=resolve_needs,
-        description=f"{step.replace('_', ' ')}: {cfg.sample_size} sampled zones per person, "
+        description=f"{step.replace('_', ' ')}: {cfg.sampling.size or 'all'} sampled zones per person, "
                     f"{len(cfg.segments)} segments{', mode choice logsums' if cfg.model else ''}"
                     f"{f', shadow pricing ({cfg.shadow.method})' if cfg.shadow else ''}",
     )

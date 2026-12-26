@@ -233,6 +233,7 @@ def test_files_of_a_run(model, tmp_path):
     # settings: only what differs is new, and the rest is still the model's own
     assert run.top["households_sample_size"] == 2
     assert run.top["models"] == ["write_tables"]
+    assert run.top["checkpoints"] is False
     tour = run.settings("tour.yaml")
     assert tour["CONSTANTS"] == {"costPerMile": 30.0, "b": 2}
     assert tour["SPEC"] == "tour.csv"
@@ -953,6 +954,18 @@ def test_with_calibration_on_too(model, tmp_path, capsys):
     files = inputs.RunFiles(model, tmp_path / "run", tmp_path / "shared")
     files.write(config, {name: i.default for name, i in config.inputs.items()})
     assert yaml.safe_load((files.configs / "calibration.yaml").read_text()) == {"enable": False}
+
+
+def test_tests_do_not_resume(model, tmp_path, capsys):
+    folder = tmp_path / "configs"
+    (folder / "sensitivity.yaml").write_text(yaml.safe_dump({"enable": True, "inputs": INPUTS, "outputs": OUTPUTS}))
+    run = ["run", *_model_args(tmp_path), "-o", str(tmp_path / "output")]
+    with pytest.raises(SystemExit, match="can't start partway"):
+        cli.main([*run, "-r", "write_tables"])
+    with open(folder / "settings.yaml", "a") as f:
+        f.write("\nresume_after: write_tables\n")
+    with pytest.raises(SystemExit, match="can't start partway"):
+        cli.main(run)
 
 
 def test_verify_refuses_a_model_with_sensitivity_tests(model, tmp_path, capsys):

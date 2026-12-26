@@ -175,7 +175,7 @@ class Runner:
             files.write(
                 self.config,
                 inputs,
-                {"resume_after": self.start_after, "checkpoints": False} if self.start_after else {},
+                {"resume_after": self.start_after} if self.start_after else {},
             )
             (folder / "inputs.json").write_text(text, "utf-8")
             if not files.skims_changed:

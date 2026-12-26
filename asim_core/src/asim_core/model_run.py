@@ -45,7 +45,8 @@ class ModelRun:
     def __init__(self, models: Sequence[str], build: Callable[[Sequence[str]], dict[str, Component]],
                  components: dict[str, Component], run_dir: str | Path, output_dir: str | Path, skims=None,
                  engine=None, base_seed: int = 0, skip_failed_choices: bool = True,
-                 fraction_of_failed_choices_allowed: float = 0.001, trace_ids: dict | None = None,
+                 fraction_of_failed_choices_allowed: float = 0.001, explicit_error_terms: bool = False,
+                 trace_ids: dict | None = None,
                  groups=None, model_files=None, threads_per_process: int | None = None, checkpoints=None):
         """
         ``components``: the ``models``' steps, by name; ``build(steps)`` makes
@@ -65,6 +66,7 @@ class ModelRun:
         self.base_seed = base_seed
         self.skip_settings = {"skip_failed_choices": skip_failed_choices,
                               "fraction_of_failed_choices_allowed": fraction_of_failed_choices_allowed}
+        self.explicit_error_terms = explicit_error_terms
         self.trace_ids = trace_ids
         self.groups = groups
         self.model_files = model_files
@@ -109,7 +111,7 @@ class ModelRun:
         runner = Runner([self.components[s] for s in steps], self.run_dir, base_seed=self.base_seed,
                         save_outputs=False, trace_ids=self.trace_ids, engine=self.engine, skims=self.skims,
                         output_dir=self.output_dir, declared_skims=self.declared, checkpoints=self.checkpoints,
-                        **self.skip_settings)
+                        explicit_error_terms=self.explicit_error_terms, **self.skip_settings)
         if start.skipped is not None:
             runner.skipped = copy.deepcopy(start.skipped)
         note = ("every step from the input files" if steps == self.models else steps[0] if len(steps) == 1 else
