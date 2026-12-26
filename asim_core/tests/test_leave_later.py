@@ -163,6 +163,7 @@ def runs(tmp_path_factory):
                 pd.read_csv(w / "out" / "final_trips.csv", index_col="trip_id"),
                 checks.groupby("check")["count"].last())
 
+    tmp_path_factory.getbasetemp()  # (made once, before both runs ask for it)
     with ThreadPoolExecutor(2) as pool:
         return tuple(pool.map(one, (False, True)))
 
@@ -187,7 +188,8 @@ def test_a_run_changes_only_times(runs):
 
 def test_a_calibration_gives_the_same_day(tmp_path):
     """MWCOG's example with everything in its day_state.yaml on, run in one stretch, and again step by step as a
-    calibration does, whose coefficients are held: the same day. Late trips move once, after the last trip step."""
+    calibration does, whose coefficients are held, without its final run and with it: the same day. Late trips move
+    once in each, after the last trip step."""
     models = yaml.safe_load((MWCOG / "configs" / "settings.yaml").read_text(encoding="utf-8"))["models"]
     for step, after in CAR_STEPS.items():
         models.insert(models.index(after) + 1, step)
@@ -201,14 +203,14 @@ def test_a_calibration_gives_the_same_day(tmp_path):
             "inherit_settings": True, "households_sample_size": 1500, "multiprocess": False, "models": models},
             sort_keys=False), encoding="utf-8")
         (w / "day_state.yaml").write_bytes(DAY_STATE.read_bytes())
-        if name == "calibrated":
+        if name != "whole":
             for step, (file, coefficient) in held.items():
                 (w / file).write_bytes((MWCOG / "configs" / file).read_bytes())
                 (w / f"{step}_targets.csv").write_text(
                     "description,coefficient,model_value,target_value,hold_fast,min,max,damping,method,tolerance\n"
                     f"held,{coefficient},len(households),1,TRUE,,,1,log_ratio,0.1\n", encoding="utf-8")
             (w / "calibration.yaml").write_text(yaml.safe_dump({
-                "enable": True, "run": {"calibrate_models": list(held)},
+                "enable": True, "run": {"calibrate_models": list(held), "final_run": name == "final run"},
                 "model_settings": {step: {"calibration_spec": f"{step}_targets.csv", "submodel_max_iterations": 2}
                                    for step in held}}), encoding="utf-8")
         done = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(w), "-c", str(w), "-c",
@@ -217,10 +219,10 @@ def test_a_calibration_gives_the_same_day(tmp_path):
         assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
         return w / "out", done.stdout + done.stderr
 
-    with ThreadPoolExecutor(2) as pool:
-        (whole, _), (calibrated, log) = pool.map(run, ("whole", "calibrated"))
-    assert log.count("late trips leave later") == 1 and "household_vehicle_tracking_trips: late trips" in log
-    for file in ("final_households.csv", "final_persons.csv", "final_tours.csv", "final_trips.csv"):
-        assert (whole / file).read_bytes() == (calibrated / file).read_bytes(), file
-    checks = [pd.read_csv(out / "asim_core" / "day_checks.csv") for out in (whole, calibrated)]
-    pd.testing.assert_frame_equal(*checks)
+    with ThreadPoolExecutor(3) as pool:
+        (whole, _), *calibrated = pool.map(run, ("whole", "calibrated", "final run"))
+    for (out, log), times in zip(calibrated, (1, 2), strict=True):
+        assert log.count("late trips leave later") == times and "household_vehicle_tracking_trips: late trips" in log
+        for file in ("final_households.csv", "final_persons.csv", "final_tours.csv", "final_trips.csv"):
+            assert (whole / file).read_bytes() == (out / file).read_bytes(), file
+        pd.testing.assert_frame_equal(*(pd.read_csv(o / "asim_core" / "day_checks.csv") for o in (whole, out)))
