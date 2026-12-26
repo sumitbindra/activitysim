@@ -51,7 +51,7 @@ def leave_later(ctx, day: DayState, store: Store) -> tuple[dict, dict]:
         return tt.minutes(ctx, modes[rows], o[rows], d[rows], tt.hour_label[hours.astype(int)], out[rows])
 
     planned = seq.depart.to_numpy(dtype=np.float64)
-    together = _with_the_driver(store, trips).reindex(seq.trip_id.to_numpy()).to_numpy()
+    together = with_the_driver(store, trips).reindex(seq.trip_id.to_numpy()).to_numpy()
     hours, late = first_hours(seq.person_id.to_numpy(), planned, together, minutes, float(day_state.PERIOD),
                               day.dwell, float(day.schedules.end.max()))
 
@@ -107,7 +107,7 @@ def first_hours(person, planned, together, minutes, period, dwell, last) -> tupl
         hours = now
 
 
-def _with_the_driver(store: Store, trips: pd.DataFrame) -> pd.Series:
+def with_the_driver(store: Store, trips: pd.DataFrame) -> pd.Series:
     """By trip, the trip it leaves with: an escorted child's, the parent's; any other, itself."""
     ids = trips.index.to_numpy()
     if "school_escort_trips" not in store:

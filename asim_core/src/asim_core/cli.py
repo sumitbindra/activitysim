@@ -321,6 +321,7 @@ def _day_state(configs, components, models) -> tuple[list[str], list[str]]:
     from . import day_state_settings
     from .components.tour_mode_choice import STEP as TOUR_MODES
     from .components.trip_mode_choice import STEP as TRIP_MODES
+    from .spec.legacy import read_settings
 
     none = day_state_settings.missing(configs)
     if none:
@@ -331,7 +332,9 @@ def _day_state(configs, components, models) -> tuple[list[str], list[str]]:
     modes = [getattr(components[step].info.get("model"), "alternatives", None) if step in components else None
              for step in (TOUR_MODES, TRIP_MODES)]
     problems, notes = day_state_settings.mode_problems(settings, *modes)
-    return day_state_settings.step_problems(settings, models) + problems, notes
+    periods = read_settings([Path(c) for c in configs], "network_los.yaml", mandatory=False).get("skim_time_periods")
+    clock_problems, clock_notes = day_state_settings.clock(settings, day_state_settings.period_minutes(periods or {}))
+    return day_state_settings.step_problems(settings, models) + problems + clock_problems, notes + clock_notes
 
 
 def _check_calibration(args, configs, settings: dict, output_dir) -> None:

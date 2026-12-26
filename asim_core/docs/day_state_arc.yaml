@@ -9,6 +9,9 @@ DWELL_MINUTES: 0
 # of stops that fit"): the medians in a run of this example without the setting.
 MINUTES_PER_STOP: {BIKE: 3, DRIVEALONEFREE: 11, SHARED2FREE: 11, SHARED3FREE: 11, WALK: 12, WALK_ALLTRN: 19}
 LATE_TRIPS_LEAVE_LATER: True  # a trip that still can't leave in its half hour leaves in the first it can
+# The trips table also has the second each trip leaves and arrives, after midnight (depart_seconds, arrive_seconds).
+# They need the time of day period 1 starts at. TRIP_TIMES: False leaves them out.
+PERIOD_1_STARTS: "03:00"
 FASTEST_MODES: [DRIVEALONEFREE, WALK]
 VEHICLES:
   TIMES: minutes

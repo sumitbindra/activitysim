@@ -37,6 +37,8 @@ leave in their hour. ``day_state.yaml`` turns on (docs/day_state.md):
   out), trips that drive a car from where it isn't, cars left away from home.
 * ``LATE_TRIPS_LEAVE_LATER``: after the last trip step, a trip that can't
   leave in its hour leaves in the first one it can (``leave_later``).
+* ``TRIP_TIMES`` (on with ``FEASIBLE_ONLY`` unless set): after the last
+  trip step, the second each trip leaves and arrives (``trip_times``).
 * ``VEHICLES``: the household's cars, on the same day: the steps
   ``household_vehicle_tracking`` (after tour mode choice) and
   ``household_vehicle_tracking_trips`` (after trip mode choice) give each
@@ -154,7 +156,9 @@ class DayState:
     vehicles: Vehicles | None = None  # VEHICLES: the household cars' settings (household_vehicle_tracking*)
     minutes_per_stop: float | dict | None = None  # MINUTES_PER_STOP: stop frequency offers what fits (stop_counts)
     schedules: pd.DataFrame | None = None  # LATE_TRIPS_LEAVE_LATER: 1.x's scheduling options (leave_later)
-    moves_late_trips: str | None = None  # LATE_TRIPS_LEAVE_LATER: after this step (leave_later.last_step)
+    trip_times: bool = False  # TRIP_TIMES: a time of day for every trip (trip_times)
+    first_minute: int = 60  # PERIOD_1_STARTS: period 1's first minute, from midnight
+    last_trip_step: str | None = None  # late trips move, and trips get their times, after it (leave_later.last_step)
     counts: dict = field(default_factory=dict)  # step -> what happened (options offered, fallbacks)
 
     def note(self, step: str, **counts):
@@ -180,7 +184,7 @@ def load(configs_dirs) -> DayState | None:
     if s is None or not s.on:
         return None
     tp = read_settings([Path(d) for d in configs_dirs], "network_los.yaml").get("skim_time_periods") or {}
-    PERIOD = int(tp.get("period_minutes", 60))
+    PERIOD = day_state_settings.period_minutes(tp)
     HOURS = int(tp.get("time_window", 1440)) // PERIOD + 1
     return DayState(feasible_only=s.FEASIBLE_ONLY, checks=s.CHECKS, dwell=s.DWELL_MINUTES,
                     travel=TravelTimes(s, time_periods_from_settings(configs_dirs)), vehicles=s.VEHICLES,
@@ -188,9 +192,9 @@ def load(configs_dirs) -> DayState | None:
                     schedules=pd.read_csv(find_config_file([Path(d) for d in configs_dirs],
                                                            "tour_departure_and_duration_alternatives.csv"))
                     if s.LATE_TRIPS_LEAVE_LATER else None,
+                    trip_times=s.trip_times, first_minute=s.first_minute,
                     # from the whole models list: a run in stretches, or a multiprocess group, has a part of it
-                    moves_late_trips=last_step(load_top_settings(configs_dirs).get("models") or [])
-                    if s.LATE_TRIPS_LEAVE_LATER else None)
+                    last_trip_step=last_step(load_top_settings(configs_dirs).get("models") or []))
 
 
 def vehicle_settings(configs_dirs) -> tuple[DayState, Vehicles]:

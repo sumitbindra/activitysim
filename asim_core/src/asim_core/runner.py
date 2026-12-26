@@ -37,6 +37,7 @@ from .leave_later import leave_later
 from .profiler import Profiler
 from .seams import Engine
 from .store import Store, Table, write_frame
+from .trip_times import trip_times
 
 COMPUTED = "computed"
 REPLAYED = "replayed"
@@ -260,6 +261,7 @@ class Runner:
                         "" if mode == COMPUTED else ", replayed from 1.x")
             t0 = time.perf_counter()
             try:
+                settles = self.day is not None and step == self.day.last_trip_step
                 with profiler.step(step, mode):
                     if mode == COMPUTED:
                         written = self._run_component(step, store, resolved[step], computed_cols, report.warnings)
@@ -268,8 +270,8 @@ class Runner:
 
                             written = list(dict.fromkeys(written + drop_skipped(store, self.skipped)))
                             logger.warning("%s: %s so far in this process", step, self.skipped.summary())
-                        if self.day is not None and step == self.day.moves_late_trips:
-                            written = list(dict.fromkeys(written + self._leave_later(step, store)))
+                        if settles:
+                            written = list(dict.fromkeys(written + self._settle_times(step, store)))
                     else:
                         report.carried_over += self._replay_step(step, store, computed_cols)
                         written = [t for t in self.replay.written_at(step) if t in store]
@@ -286,7 +288,7 @@ class Runner:
                 self._check_day(step, store)
             if self.on_step_done is not None:
                 self.on_step_done(step, rec.wall_s if rec is not None else time.perf_counter() - t0)
-            if (mode == COMPUTED and (self.components[step].optional or self.components[step].dynamic)
+            if (mode == COMPUTED and (self.components[step].optional or self.components[step].dynamic or settles)
                     and i + 1 < len(plan)):
                 # the optional tables and columns it made: the later steps' needs worked out again with
                 # them (e.g. write_tables writes every column there is)
@@ -328,18 +330,26 @@ class Runner:
                            self.tracer, self.base_seed, skims=self.engine.skim_access(self.skims, names),
                            skim_names=_skim_file_names(self.skims), processes=self.processes)
 
-    def _leave_later(self, step, store: Store) -> list[str]:
-        """LATE_TRIPS_LEAVE_LATER, after the last trip step (``leave_later``): the tables it changed."""
+    def _settle_times(self, step, store: Store) -> list[str]:
+        """After the last trip step, LATE_TRIPS_LEAVE_LATER (``leave_later``), then TRIP_TIMES (``trip_times``):
+        the tables they changed."""
         if self.skims is None or "trip_mode" not in store["trips"].column_names:
             return []
-        t0 = time.perf_counter()
-        changed, counts = leave_later(self._day_context(f"{step} (late trips)", store), self.day, store)
-        for table, columns in changed.items():
-            for column, values in columns.items():
-                store[table].set_column(column, values)
-        log.setup().info("%s: late trips leave later (%.1f s): %s", step, time.perf_counter() - t0,
-                         ", ".join(f"{k} {v:,}" for k, v in counts.items()))
-        return list(changed)
+        written = []
+        for on, name, what, times in ((self.day.schedules is not None, f"{step} (late trips)",
+                                       "late trips leave later", leave_later),
+                                      (self.day.trip_times, "trip_times", "a time of day for every trip", trip_times)):
+            if not on:
+                continue
+            t0 = time.perf_counter()
+            changed, counts = times(self._day_context(name, store), self.day, store)
+            for table, columns in changed.items():
+                for column, values in columns.items():
+                    store[table].set_column(column, values)
+            written += changed
+            log.setup().info("%s: %s (%.1f s): %s", step, what, time.perf_counter() - t0,
+                             ", ".join(f"{k} {v:,}" for k, v in counts.items()))
+        return list(dict.fromkeys(written))
 
     def _check_day(self, step, store: Store) -> None:
         """Every person's day after ``step`` (day_state.py): each check's count, logged and kept."""

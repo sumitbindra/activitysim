@@ -725,8 +725,9 @@ def test_mtc_extended_school_drop_offs_by_car(tmp_path):
     assert (trips.loc[aboard, "vehicle_tracking"] == "drove").all()
     legs = ["household_id", "origin", "destination", "depart", "escort_participants"]
     child = trips[trips["tour_id"].isin(tours.index[had]) & trips["escort_participants"].notna()]
-    both = child.merge(trips[aboard][legs + ["trip_mode"]], on=legs, suffixes=("", "_adult"))
+    both = child.merge(trips[aboard][legs + ["trip_mode", "depart_seconds"]], on=legs, suffixes=("", "_adult"))
     assert len(both) and (both["trip_mode"] == both["trip_mode_adult"]).all()
+    assert (both["depart_seconds"] == both["depart_seconds_adult"]).all()  # they leave together (TRIP_TIMES)
     # the adult goes on by park and ride, and every car's day works
     rest = trips[trips["tour_id"].isin(trips.loc[aboard, "tour_id"]) & ~aboard]
     assert rest["trip_mode"].isin(transit).any()

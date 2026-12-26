@@ -25,7 +25,8 @@ cars are kept on one timeline, so its results differ from 1.x's. It needs a
 settings file from you, `day_state.yaml`, and two more steps in `models`; a run
 without them stops and says what to add. [docs/day_state.md](docs/day_state.md)
 explains both, with example files to start from, and how to run without them on
-purpose (the results are then 1.x's).
+purpose (the results are then 1.x's). The trips table also has the second each trip
+leaves and arrives, `depart_seconds` and `arrive_seconds`.
 
 The rest of this page is for an agency that runs an ActivitySim 1.x model
 and wants to run it with asim_core.

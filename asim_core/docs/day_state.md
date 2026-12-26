@@ -73,6 +73,10 @@ settings file sets them. MTC's file also turns on `SCHOOL_DROP_OFFS_BY_CAR`, as 
 extended has school escorting. Every table before "Late trips leave later" is
 without `LATE_TRIPS_LEAVE_LATER`.
 
+With `FEASIBLE_ONLY` on, the trips table also has the second each trip leaves and
+arrives ("A time of day for every trip", below). A model whose periods aren't an hour
+long has to say when its first one starts: `PERIOD_1_STARTS: "03:00"`.
+
 ## Mistakes in the settings file
 
 `src/asim_core/day_state_settings.py` lists every setting, its type, its default
@@ -762,6 +766,69 @@ Late trips, the example files without it and as they are:
   than before (ARC 124 against 132, MTC 201 against 210, SANDAG 7 and 7). The run's
   own check, which gives cars to tours in the order they leave, finds six households
   short of a car that weren't (two in ARC, four in MTC).
+
+## A time of day for every trip
+
+1.x gives a trip the hour, or half hour, it leaves in. With `FEASIBLE_ONLY`, the
+trips table (`final_trips.csv`) also has two columns, in whole seconds after midnight,
+the unit most traffic simulations read (`src/asim_core/trip_times.py`):
+
+- **`depart_seconds`**: when the trip leaves, within its `depart` period. 29840 is
+  8:17:20 am.
+- **`arrive_seconds`**: when it arrives, with the travel time of its own mode
+  (`TRAVEL_TIME`). An assignment or a simulation that works out its own travel times
+  should use `depart_seconds` and leave this one out.
+
+Past midnight they go on from 86400: 87000 is 12:10 am the next day. They are an
+approximation: the model chooses the period, and the time within it is a random draw.
+
+`TRIP_TIMES: False` leaves them out. A file without `FEASIBLE_ONLY` doesn't give
+them, as many people's trips overlap then.
+
+They are worked out once, after the run's last trip step and after late trips have
+moved. Nothing the model chose changes: `depart`, the modes, the tours and the trip
+matrices are the same with and without them.
+
+- A trip leaves at a random time in its period, among those that work for everyone.
+  Trips with the same spare time share it evenly.
+- A person leaves only after arriving from the trip before, and in time for the
+  trips after.
+- People who travel together leave together: a joint tour's people, an escorted child
+  and the parent, and two shared rides in one household car.
+- With `VEHICLES`, a car leaves on its next tour after it is back from the last.
+- Each trip has its own random number. A household that a scenario doesn't touch
+  leaves at the same times in both runs, in one process or several.
+
+Where no time does all of this, the car's rules give way first and the period next:
+nobody is ever in two places at once. The run's log says how often. With every
+household of the examples, and 50,000 of MTC's:
+
+| | MTC | SANDAG | ARC | MWCOG | PSRC |
+|---|---|---|---|---|---|
+| trips | 529,833 | 416,215 | 209,111 | 128,355 | 105,970 |
+| that leave before the person has arrived | 0 | 0 | 0 | 0 | 0 |
+| that leave after their period | 219 | 0 | 5 | 6 | 2 |
+| children leaving without their parent | 170 | | | | |
+| times a car isn't back for its next tour | 886 | 40 | 112 | 0 | 8 |
+| shared rides in one car leaving at two times | 76 | 18 | 5 | 0 | 2 |
+| seconds it takes | 1.5 | 1.4 | 0.7 | 0.4 | 0.3 |
+
+- **Time:** about 1% of a run, or less (MTC in two processes, the others in one).
+- **Cars:** nearly all of these can't work at any time within the hours the model
+  chose (MTC: 2% of the times a car goes from one tour to the next).
+- **Children:** a drop-off and a pick-up in the same hour, which the parent's day and
+  the child's list in opposite orders (51 of 9,443 households with escorting).
+
+**When period 1 starts.** 1.x's settings say how long the periods are, not what time
+of day the first one starts. Periods of an hour are numbered by the clock (8 is 8:00
+to 8:59). For any other length, say when period 1 starts, or the run stops before its
+first step and asks for it:
+
+```yaml
+PERIOD_1_STARTS: "03:00"  # MWCOG and ARC: half hours from 3 am, so 11 is 8:00 to 8:29
+```
+
+The run's log and `asim_core check` say what period 8 is taken to be, to check it by.
 
 ## Fewer late trips to begin with
 

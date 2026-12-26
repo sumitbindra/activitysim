@@ -10,11 +10,12 @@ and trip mode choice.
 from __future__ import annotations
 
 import difflib
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 SETTINGS_FILE = "day_state.yaml"
 CAR_STEPS = {"household_vehicle_tracking": "tour_mode_choice_simulate",  # each: the step it follows
@@ -102,6 +103,8 @@ class DaySettings(_Strict):
     DWELL_MINUTES: Minutes = 0.0
     MINUTES_PER_STOP: Minutes | dict[str, Minutes] | None = None
     LATE_TRIPS_LEAVE_LATER: bool = False
+    TRIP_TIMES: bool | None = None  # the trips' depart_seconds and arrive_seconds (None: with FEASIBLE_ONLY)
+    PERIOD_1_STARTS: int | None = None  # the time of day period 1 starts at, in minutes (None: see first_minute)
     FASTEST_MODES: list[str] | None = Field(None, min_length=1)  # DEFAULT_MODE unless given
     VEHICLES: Vehicles | None = None
     SKIMS_WITHOUT_PERIODS: list[str] = []
@@ -112,9 +115,32 @@ class DaySettings(_Strict):
     def on(self) -> bool:
         return self.FEASIBLE_ONLY or self.CHECKS or self.LATE_TRIPS_LEAVE_LATER or self.VEHICLES is not None
 
+    @property
+    def trip_times(self) -> bool:
+        return self.FEASIBLE_ONLY if self.TRIP_TIMES is None else self.TRIP_TIMES
+
+    @property
+    def first_minute(self) -> int:
+        """Period 1's first minute, from midnight. Periods of an hour are numbered by the clock (8 is 8:00 to 8:59)
+        unless the file says otherwise; for any other it has to say (``clock``)."""
+        return 60 if self.PERIOD_1_STARTS is None else self.PERIOD_1_STARTS
+
+    @field_validator("PERIOD_1_STARTS", mode="before")
+    @classmethod
+    def _time_of_day(cls, v):
+        """In minutes: "03:00", or 3:00 without the quotes, which YAML itself reads as 180 (a plain 3 is neither)."""
+        clock = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", v) if isinstance(v, str) else None
+        if clock:
+            return int(clock[1]) * 60 + int(clock[2])
+        if v is not None and (type(v) is not int or not 60 <= v < 1440):
+            raise ValueError(f'is a time of day, such as "03:00", not {v!r}')
+        return v
+
     @model_validator(mode="after")
     def _rules(self):
         problems = []
+        if self.TRIP_TIMES and not self.FEASIBLE_ONLY:
+            problems.append("TRIP_TIMES: needs FEASIBLE_ONLY: True: without it many people's trips overlap")
         if self.on:
             if self.DEFAULT_MODE is None:
                 problems.append("DEFAULT_MODE: missing: the mode whose minutes stand in where a mode isn't known")
@@ -190,6 +216,24 @@ def _said(err: dict) -> list[str]:
     if loc[-1] == "float" or "literal[" in loc[-1]:  # Treatment
         return [f"{where}: is 'unavailable' or a number (a utility penalty), not {given!r}"]
     return [f"{where}: {err['msg']}, not {given!r}"]
+
+
+def period_minutes(skim_time_periods: dict) -> int:
+    """How long the region's time periods are (network_los.yaml's ``skim_time_periods``; 1.x's default: an hour)."""
+    return int(skim_time_periods.get("period_minutes", 60))
+
+
+def clock(s: DaySettings, period: int) -> tuple[list[str], list[str]]:
+    """What the trips' times take the periods' numbers to mean: (errors, notes)."""
+    if not s.trip_times:
+        return [], []
+    if s.PERIOD_1_STARTS is None and period != 60:
+        return ["PERIOD_1_STARTS: missing: the time of day period 1 starts at, such as \"03:00\". The periods are "
+                f"{period} minutes long, and depart_seconds and arrive_seconds need it (TRIP_TIMES: False leaves them "
+                "out)"], []
+    start = s.first_minute + 7 * period
+    first, last = (f"{t // 60 % 24}:{t % 60:02}" for t in (start, start + period - 1))
+    return [], [f"TRIP_TIMES: period 8 is {first} to {last} (PERIOD_1_STARTS)"]
 
 
 def step_problems(s: DaySettings, models: Sequence[str]) -> list[str]:
