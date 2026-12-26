@@ -260,6 +260,9 @@ are `report.html` and `results.csv` in `output/sensitivity/`. The model's own
 files aren't changed, and the same command again does only the runs that are
 left.
 
+With `use_explicit_error_terms: True` the runs differ only where the inputs
+make them, so small effects show with fewer households.
+
 `src/asim_core/sensitivity/settings.py` describes every setting. 1.x's own
 sensitivity testing (proposed, not in a release yet) reads the same file, and
 makes the same runs, with the same results and report. What is different here:
