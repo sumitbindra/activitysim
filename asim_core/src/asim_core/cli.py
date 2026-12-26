@@ -318,7 +318,7 @@ def _check_model(args, settings_dir: Path) -> int:
 
     working, configs, data_dirs, ext = _model_paths(args)
     configs = _with_settings_file(args, configs, settings_dir)
-    settings, models, _, spec, components, not_built = _plan(args, configs, data_dirs, ext, working / "output")
+    settings, models, households, spec, components, not_built = _plan(args, configs, data_dirs, ext, working / "output")
     blocked = _cross_process(configs, models, components, _worker_steps(settings, models, args))
     rows = []
     for step in models:
@@ -346,7 +346,12 @@ def _check_model(args, settings_dir: Path) -> int:
         lines.append("\nIn full:")
         lines += [f"\n{step}: {why}" for step, why in long]
     status = 1 if missing else 0
+    from .components.initialize import household_list
     from .skims import skim_setup_problems
+
+    _, note = household_list(settings, configs, data_dirs, int(households or 0))
+    if note:
+        lines.append(f"\nHouseholds: {note}")
 
     skim_problems = skim_setup_problems(configs, data_dirs)
     if skim_problems:

@@ -88,6 +88,9 @@ model's own: `models`, `households_sample_size`, `rng_base_seed`,
 `multiprocess`, `num_processes` and `multiprocess_steps`. `-m N` sets the
 number of processes, as 1.x's does; `--households_sample_size N` the sample;
 `-s settings_mp.yaml` takes the settings from another file, as 1.x's `-s` does.
+`hh_ids: my_households.csv` in `settings.yaml` runs the households listed in
+that file (a `household_id` column; in a data or configs folder) instead of a
+sample, as in 1.x.
 Settings that only tune 1.x (chunking, sharrow and its cache) are accepted
 and ignored.
 
@@ -185,7 +188,7 @@ writes the same matrices as with the original numbers.
 
 ## 5. Not supported yet
 
-`override_hh_ids`, annotations of tours and trips outside mode choice,
+Annotations of tours and trips outside mode choice,
 Parquet skim files, three-zone (TAP) systems, starting a run from asim_core's
 own saved state (`--resume`), estimation, and peak-memory measurement on
 macOS. The loader names any unsupported setting it finds instead of running a
