@@ -133,14 +133,14 @@ def test_on_with_the_days_fixes_unless_said_otherwise():
 
 
 def test_the_time_of_day_the_periods_start_at():
-    assert clock(_parse(), 60) == ([], ["TRIP_TIMES: period 8 is 8:00 to 8:59 (PERIOD_1_STARTS)"])
-    errors, _ = clock(_parse(), 30)  # half hours: 1.x's settings don't say when the first starts
-    assert len(errors) == 1 and errors[0].startswith("PERIOD_1_STARTS: missing")
-    assert clock(_parse(TRIP_TIMES=False), 30) == ([], [])
-    for given in ("03:00", "3:00", yaml.safe_load("3:00")):
+    # without the setting: hours by the clock, any other length from 3 am
+    for period, eighth in ((60, "8:00 to 8:59"), (30, "6:30 to 6:59"), (15, "4:45 to 4:59")):
+        assert clock(_parse(), period) == [f"TRIP_TIMES: period 8 is {eighth} (if not, set PERIOD_1_STARTS)"]
+    assert clock(_parse(TRIP_TIMES=False), 30) == []
+    for given in ("04:00", "4:00", yaml.safe_load("4:00")):
         s = _parse(PERIOD_1_STARTS=given)
-        assert s.first_minute == 180 and clock(s, 30)[1] == ["TRIP_TIMES: period 8 is 6:30 to 6:59 (PERIOD_1_STARTS)"]
-    assert _parse(PERIOD_1_STARTS="0:30").first_minute == 30
+        assert s.first_minute(60) == s.first_minute(30) == 240 and "period 8 is 7:30 to 7:59" in clock(s, 30)[0]
+    assert _parse(PERIOD_1_STARTS="0:30").first_minute(30) == 30
     for given in (3, "3 am", "24:00", 3.5, True):
         with pytest.raises(SettingsError, match="PERIOD_1_STARTS: is a time of day"):
             _parse(PERIOD_1_STARTS=given)

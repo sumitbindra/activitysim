@@ -192,7 +192,7 @@ def load(configs_dirs) -> DayState | None:
                     schedules=pd.read_csv(find_config_file([Path(d) for d in configs_dirs],
                                                            "tour_departure_and_duration_alternatives.csv"))
                     if s.LATE_TRIPS_LEAVE_LATER else None,
-                    trip_times=s.trip_times, first_minute=s.first_minute,
+                    trip_times=s.trip_times, first_minute=s.first_minute(PERIOD),
                     # from the whole models list: a run in stretches, or a multiprocess group, has a part of it
                     last_trip_step=last_step(load_top_settings(configs_dirs).get("models") or []))
 

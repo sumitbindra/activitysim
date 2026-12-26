@@ -119,11 +119,12 @@ class DaySettings(_Strict):
     def trip_times(self) -> bool:
         return self.FEASIBLE_ONLY if self.TRIP_TIMES is None else self.TRIP_TIMES
 
-    @property
-    def first_minute(self) -> int:
-        """Period 1's first minute, from midnight. Periods of an hour are numbered by the clock (8 is 8:00 to 8:59)
-        unless the file says otherwise; for any other it has to say (``clock``)."""
-        return 60 if self.PERIOD_1_STARTS is None else self.PERIOD_1_STARTS
+    def first_minute(self, period: int) -> int:
+        """Period 1's first minute, from midnight, for periods of ``period`` minutes. Unless the file says otherwise,
+        as ActivitySim's models number them: hours by the clock (8 is 8:00 to 8:59), any other from 3:00 am."""
+        if self.PERIOD_1_STARTS is not None:
+            return self.PERIOD_1_STARTS
+        return 60 if period == 60 else 180
 
     @field_validator("PERIOD_1_STARTS", mode="before")
     @classmethod
@@ -223,17 +224,13 @@ def period_minutes(skim_time_periods: dict) -> int:
     return int(skim_time_periods.get("period_minutes", 60))
 
 
-def clock(s: DaySettings, period: int) -> tuple[list[str], list[str]]:
-    """What the trips' times take the periods' numbers to mean: (errors, notes)."""
+def clock(s: DaySettings, period: int) -> list[str]:
+    """A note of what the trips' times take the periods' numbers to mean."""
     if not s.trip_times:
-        return [], []
-    if s.PERIOD_1_STARTS is None and period != 60:
-        return ["PERIOD_1_STARTS: missing: the time of day period 1 starts at, such as \"03:00\". The periods are "
-                f"{period} minutes long, and depart_seconds and arrive_seconds need it (TRIP_TIMES: False leaves them "
-                "out)"], []
-    start = s.first_minute + 7 * period
+        return []
+    start = s.first_minute(period) + 7 * period
     first, last = (f"{t // 60 % 24}:{t % 60:02}" for t in (start, start + period - 1))
-    return [], [f"TRIP_TIMES: period 8 is {first} to {last} (PERIOD_1_STARTS)"]
+    return [f"TRIP_TIMES: period 8 is {first} to {last} (if not, set PERIOD_1_STARTS)"]
 
 
 def step_problems(s: DaySettings, models: Sequence[str]) -> list[str]:

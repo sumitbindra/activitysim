@@ -74,8 +74,7 @@ extended has school escorting. Every table before "Late trips leave later" is
 without `LATE_TRIPS_LEAVE_LATER`.
 
 With `FEASIBLE_ONLY` on, the trips table also has the second each trip leaves and
-arrives ("A time of day for every trip", below). A model whose periods aren't an hour
-long has to say when its first one starts: `PERIOD_1_STARTS: "03:00"`.
+arrives ("A time of day for every trip", below).
 
 ## Mistakes in the settings file
 
@@ -819,16 +818,19 @@ household of the examples, and 50,000 of MTC's:
 - **Children:** a drop-off and a pick-up in the same hour, which the parent's day and
   the child's list in opposite orders (51 of 9,443 households with escorting).
 
-**When period 1 starts.** 1.x's settings say how long the periods are, not what time
-of day the first one starts. Periods of an hour are numbered by the clock (8 is 8:00
-to 8:59). For any other length, say when period 1 starts, or the run stops before its
-first step and asks for it:
+**What time the periods are.** 1.x's settings say how long the periods are, not what
+time of day they start. They are taken as ActivitySim's models number them:
+
+- **Hours** by the clock: 8 is 8:00 to 8:59 (MTC, SANDAG's example, PSRC).
+- **Any other length** from 3 am: with half hours 1 is 3:00 to 3:29, and 11 is 8:00 to
+  8:29 (ARC, MWCOG, SEMCOG, SANDAG ABM3).
+
+The run's log and `asim_core check` say what period 8 is taken to be. A model that
+numbers its periods another way says when the first one starts:
 
 ```yaml
-PERIOD_1_STARTS: "03:00"  # MWCOG and ARC: half hours from 3 am, so 11 is 8:00 to 8:29
+PERIOD_1_STARTS: "04:00"
 ```
-
-The run's log and `asim_core check` say what period 8 is taken to be, to check it by.
 
 ## Fewer late trips to begin with
 

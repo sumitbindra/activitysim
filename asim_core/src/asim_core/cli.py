@@ -333,8 +333,8 @@ def _day_state(configs, components, models) -> tuple[list[str], list[str]]:
              for step in (TOUR_MODES, TRIP_MODES)]
     problems, notes = day_state_settings.mode_problems(settings, *modes)
     periods = read_settings([Path(c) for c in configs], "network_los.yaml", mandatory=False).get("skim_time_periods")
-    clock_problems, clock_notes = day_state_settings.clock(settings, day_state_settings.period_minutes(periods or {}))
-    return day_state_settings.step_problems(settings, models) + problems + clock_problems, notes + clock_notes
+    notes = notes + day_state_settings.clock(settings, day_state_settings.period_minutes(periods or {}))
+    return day_state_settings.step_problems(settings, models) + problems, notes
 
 
 def _check_calibration(args, configs, settings: dict, output_dir) -> None:
