@@ -220,7 +220,7 @@ def test_checkpoint_timestamps_are_each_runs_own(tmp_path):
 def test_core_steps_are_1x_own_steps():
     """asim_core's own steps are ActivitySim 1.x's own models and output steps; a region's steps stay in its
     extensions folder (asim_core_steps), however general the pieces they're built from. A core step that
-    1.x doesn't have would be a region's step folded into the core."""
+    1.x doesn't have would be a region's step folded into the core; only the day state's two car steps are new."""
     import ast
 
     from asim_core.model import STEPS, step_name
@@ -238,7 +238,8 @@ def test_core_steps_are_1x_own_steps():
                     steps_1x.add(node.name)
     core = {step_name(make) for make in STEPS}
     assert len(core) == len(STEPS)
-    assert core <= steps_1x, f"core steps that aren't 1.x's own: {sorted(core - steps_1x)}"
+    cars = {"household_vehicle_tracking", "household_vehicle_tracking_trips"}  # docs/day_state.md
+    assert core - steps_1x == cars, f"core steps that aren't 1.x's own, but for the cars': {sorted(core - steps_1x)}"
 
 
 # a program that runs 1.x in its own process (as a model's launcher script does), with the import changed
