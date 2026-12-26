@@ -55,8 +55,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from ..choices import Numbered
 from ..component import SKIMS, Component, MissingInputError, Needs, StepContext
 from ..logit import FormulaValues
+from ..sampling import Sampler, SamplePlan, sample_plan
 from ..spec.definition import InteractionModelDefinition, InteractionTerm, LanguageScope
 from ..spec.model_file import (
     ModelFile,
@@ -159,7 +161,7 @@ def tour_destination_component(
     cfg = _load_model_file(path, configs_dirs) if is_model_file(path) else \
         _load_legacy(configs_dirs, settings_file, step, defaults)
     segments, segment_col, orig_col, alt_col = cfg.segments, cfg.segment_col, cfg.orig_col, cfg.alt_col
-    chooser_id, sample_size, logsum_column = cfg.chooser_id, cfg.sample_size, cfg.logsum_column
+    chooser_id, plan, logsum_column = cfg.chooser_id, cfg.sampling, cfg.logsum_column
     size_weights, size_columns, shift = cfg.size_weights, cfg.size_columns, cfg.shift
     sample_defs, choice_defs, sample_fns, choice_fns = cfg.sample_defs, cfg.choice_defs, cfg.sample_fns, cfg.choice_fns
     model, periods_for = cfg.model, cfg.periods_for
@@ -278,6 +280,8 @@ def tour_destination_component(
         if problem:
             ctx.warn(problem)
 
+        if logsum_column:
+            plan.warn(ctx)
         zones, sizes = _size_terms(ctx, size_weights, size_columns)
         chosen = np.full(len(rows_all), np.nan)
         logsums = np.full(len(rows_all), np.nan)
@@ -294,10 +298,10 @@ def tour_destination_component(
             # 2. sample (two-zone models: by TAZ first, then MAZs within them)
             if presample:
                 sample = _presample(ctx, sel, tour_ids, cols, np.asarray(cols[orig_col]), alt_zones, alt_size,
-                                    sample_fns[seg], sample_size, shift, max_rows, step=STEP)
+                                    sample_fns[seg], plan, shift, max_rows, step=STEP, all_zones=zones)
             else:
                 sample = _sample(ctx, sel, tour_ids, cols, orig_pos, alt_zones, alt_size,
-                                 sample_fns[seg], sample_size, shift, max_rows, step=STEP)
+                                 sample_fns[seg], plan, shift, max_rows, step=STEP, all_zones=zones)
             if ctx.skipping_failed_choices:  # 1.x: those whose sampling failed get no logsums nor choice
                 sel = sel[np.isin(sel, sample["tour"])]
                 if not len(sel):
@@ -312,9 +316,10 @@ def tour_destination_component(
             # 4. choice
             zone_size = pd.Series(alt_size, index=alt_zones)
             seg_chosen, seg_logsums = _choose(ctx, sel, tour_ids, cols, orig_pos, sample, zone_size,
-                                              choice_fns[seg], shift, max_rows, alt_col, chooser_id, step=STEP)
+                                              choice_fns[seg], shift, max_rows, alt_col, chooser_id, step=STEP,
+                                              all_zones=zones)
             chosen[sel] = seg_chosen
-            logsums[sel] = seg_logsums
+            logsums[sel] = plan.logsums(seg_logsums)
 
         out = {}
         for name, values in (("destination", chosen), (logsum_column, logsums)):
@@ -345,7 +350,7 @@ def tour_destination_component(
         run=run,
         provides=all_provides,
         resolve_needs=resolve_needs,
-        description=f"non-mandatory tour destination: {sample_size} sampled zones per tour, "
+        description=f"non-mandatory tour destination: {plan.size or 'all'} sampled zones per tour, "
                     f"{len(segments)} segments{', mode choice logsums' if model else ''}",
     )
     info.update(sample_specs=sample_defs, specs=choice_defs, logsum_model=model, trace_table="tours",
@@ -403,7 +408,7 @@ class _Config:
     orig_col: str
     alt_col: str
     chooser_id: str
-    sample_size: int
+    sampling: SamplePlan
     logsum_column: str | None
     size_weights: dict
     size_columns: list
@@ -427,12 +432,6 @@ def _load_legacy(configs_dirs, settings_file, step=STEP, defaults=None) -> _Conf
             settings[key] = value
     top = load_top_settings(configs_dirs)
     unsupported = [f"{k} ({why})" for k, why in _UNSUPPORTED.items() if settings.get(k)]
-    method = (settings.get("compute_settings") or {}).get("sample_method") or top.get("sample_method")
-    if method not in (None, "inverse_cdf"):
-        unsupported.append(f"sample_method: {method}")
-    for key in ("use_explicit_error_terms", "disable_destination_sampling"):
-        if top.get(key):
-            unsupported.append(key)
     if top.get("want_dest_choice_sample_tables") and settings.get("DEST_CHOICE_SAMPLE_TABLE_NAME"):
         unsupported.append("saving the destination sample table")
     if unsupported:
@@ -448,7 +447,7 @@ def _load_legacy(configs_dirs, settings_file, step=STEP, defaults=None) -> _Conf
     orig_col = settings["CHOOSER_ORIG_COL_NAME"]
     alt_col = settings["ALT_DEST_COL_NAME"]
     chooser_id = settings.get("CHOOSER_ID_COLUMN", "person_id")
-    sample_size = int(settings["SAMPLE_SIZE"])
+    plan = sample_plan(top, settings, settings_file)
     logsum_column = settings.get("DEST_CHOICE_LOGSUM_COLUMN_NAME")
 
     # size terms: segment -> {land use column: weight}
@@ -481,7 +480,7 @@ def _load_legacy(configs_dirs, settings_file, step=STEP, defaults=None) -> _Conf
         if isinstance(out_p, dict):
             out_p, in_p = out_p[seg], in_p[seg]
         return int(out_p), int(in_p)
-    return _Config(segments, segment_col, orig_col, alt_col, chooser_id, sample_size, logsum_column,
+    return _Config(segments, segment_col, orig_col, alt_col, chooser_id, plan, logsum_column,
                    size_weights, size_columns, shift, sample_defs, choice_defs, sample_fns, choice_fns, model,
                    periods_for)
 
@@ -529,9 +528,9 @@ class Options(BaseModel):
 
     utility_shift: bool = False  # 1.x: only when skip_failed_choices is off
     max_rows: int | None = None  # tour x zone rows evaluated at once (results don't depend on it)
-    # how 1.x samples: draws by inverse CDF; at most as many draws as zones with a size;
-    # the sample sorted by zone within each tour; its probabilities kept as 32-bit floats
-    sample_method: Literal["inverse_cdf"] = "inverse_cdf"
+    # how 1.x samples: at most as many draws as zones with a size; the sample sorted by zone
+    # within each tour; its probabilities kept as 32-bit floats
+    sample_method: Literal["inverse_cdf", "eet", "poisson"] | None = None  # None: the run's (settings.yaml)
     sample_size_cap: Literal["zones_with_size"] = "zones_with_size"
     sample_order: Literal["by_zone"] = "by_zone"
     sample_probabilities: Literal["float32"] = "float32"
@@ -605,9 +604,11 @@ def _load_model_file(path, configs_dirs) -> _Config:
         p = periods[seg] if isinstance(periods, dict) else periods
         return int(p[0]), int(p[1])
 
+    sampling = sample_plan(load_top_settings(configs_dirs),
+                           {"SAMPLE_SIZE": f.sample_size, "compute_settings": f.options.model_dump()}, path)
     return _Config(
         list(f.segments), _column_name(f.segment, path) if f.segment else None, _column_name(f.origin, path),
-        f.alternative_zone, f.chooser_id, f.sample_size, f.outputs.logsum, size_weights, size_columns,
+        f.alternative_zone, f.chooser_id, sampling, f.outputs.logsum, size_weights, size_columns,
         f.options.utility_shift, sample_defs, choice_defs,
         {seg: d.utility_terms() for seg, d in sample_defs.items()},
         {seg: d.utility_terms() for seg, d in choice_defs.items()},
@@ -615,23 +616,24 @@ def _load_model_file(path, configs_dirs) -> _Config:
         logsum_parameters=dict(f.logsums.parameters) if f.logsums else None, max_rows=f.options.max_rows)
 
 
-def _sample(ctx, sel, tour_ids, cols, orig_pos, alt_zones, alt_size, terms, sample_size, shift, max_rows,
-            channel=CHANNEL, step=STEP, alt_values=None, taz=False):
+def _sample(ctx, sel, tour_ids, cols, orig_pos, alt_zones, alt_size, terms, plan, shift, max_rows,
+            channel=CHANNEL, step=STEP, alt_values=None, taz=False, all_zones=None):
     """
     Sampled zones per chooser (tour, or person in location choice): rows
     (chooser position, zone, prob as float32, pick_count). ``alt_values``:
     more columns of the alternatives, one value for every zone or one per zone
     (location choice's shadow price adjustments). ``taz``: the zones are a
     two-zone model's TAZs and ``orig_pos`` the choosers' origin TAZ IDs (the
-    TAZ skims are read; destination presampling).
+    TAZ skims are read; destination presampling). ``plan``: how many and by
+    which method (``sampling.py``); ``all_zones``: every zone, chosen from or not.
     """
     terms_fn, coefs, _ = terms
     n_alts = len(alt_zones)
-    # 1.x caps the number of draws at the number of zones that can be chosen
-    sample_size = min(sample_size, n_alts)
+    sampler = Sampler(ctx, plan, alt_zones, channel, all_zones)
+    if not plan.size:
+        return sampler.everything(sel)
     dest_pos_alts = alt_zones if taz else ctx.skim_positions(alt_zones)
     per_batch = max(1, max_rows // n_alts)
-    parts = []
     for b in range(0, len(sel), per_batch):
         batch = sel[b:b + per_batch]
         n_b = len(batch)
@@ -647,27 +649,23 @@ def _sample(ctx, sel, tour_ids, cols, orig_pos, alt_zones, alt_size, terms, samp
         n = n_b * n_alts
         with np.errstate(all="ignore"):
             utils = ctx.engine.interaction_utilities(FormulaValues(terms_fn, c, n, None, s), coefs, n)
-        probs, bad = ctx.engine.probabilities(utils.reshape(n_b, n_alts), shift=shift)
+        utils = np.asarray(utils).reshape(n_b, n_alts)
+        probs, bad = ctx.engine.probabilities(utils, shift=shift)
         if bad.any():  # 1.x: left out of the sample before the draws, their households skipped; or it stops
             ctx.failed_choices(f"{step}: choosers with no usable sampling probabilities: "
                                f"{tour_ids[batch][bad][:5].tolist()}", table=channel, ids=tour_ids[batch][bad])
-            batch, probs = batch[~bad], probs[~bad]
+            batch, utils, probs = batch[~bad], utils[~bad], probs[~bad]
             if not len(batch):
                 continue
-        rands = ctx.random.uniform(channel, tour_ids[batch], sample_size)
-        picks, picked_probs = ctx.engine.sample(probs, rands)
-        parts.append(_dedupe(batch, picks, picked_probs, alt_zones))
-    if not parts:  # every chooser's sampling failed (their households skipped)
-        return {"tour": np.zeros(0, dtype=np.int64), "zone": np.zeros(0, dtype=np.asarray(alt_zones).dtype),
-                "prob": np.zeros(0, dtype=np.float32), "pick_count": np.zeros(0, dtype=np.uint32)}
-    return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+        sampler.add(batch, tour_ids[batch], utils, probs)
+    return sampler.result()
 
 
 DEST_TAZ = "dest_TAZ"  # 1.x's name for the TAZ in presampling
 
 
-def _presample(ctx, sel, tour_ids, cols, orig_zones, alt_zones, alt_size, terms, sample_size, shift, max_rows,
-               channel=CHANNEL, step=STEP, alt_values=None, closing=False):
+def _presample(ctx, sel, tour_ids, cols, orig_zones, alt_zones, alt_size, terms, plan, shift, max_rows,
+               channel=CHANNEL, step=STEP, alt_values=None, closing=False, all_zones=None):
     """
     1.x's destination presampling for two-zone models (``destination_presample``,
     ``location_presample``): the zones are sampled by TAZ first, each TAZ's size
@@ -706,22 +704,36 @@ def _presample(ctx, sel, tour_ids, cols, orig_zones, alt_zones, alt_size, terms,
 
     # TAZs sampled from the origin's TAZ
     orig_taz = ctx.taz_of(orig_zones)
+    all_tazs = pd.unique(ctx.taz_of(all_zones)) if all_zones is not None else None  # 1.x's full_taz_index
     taz_sample = _sample(ctx, sel, tour_ids, cols, orig_taz, taz_ids, taz_table["size_term"].to_numpy(), terms,
-                         sample_size, shift, max_rows, channel=channel, step=step, alt_values=taz_values, taz=True)
+                         plan, shift, max_rows, channel=channel, step=step, alt_values=taz_values, taz=True,
+                         all_zones=all_tazs)
     if not len(taz_sample["tour"]):  # every chooser's sampling failed (their households skipped)
         return {"tour": taz_sample["tour"], "zone": maz["zone_id"].to_numpy()[:0],
                 "prob": np.zeros(0, dtype=np.float64), "pick_count": np.zeros(0, dtype=np.int64)}
 
-    # a row per draw (pick_count repeats a TAZ drawn more than once), chooser by chooser
+    row_tour, row_taz, row_prob, rands = taz_draws(ctx, taz_sample, plan, channel, tour_ids, all_tazs)
+    return maz_for_taz(row_tour, row_taz, row_prob, rands, maz, max_rows, step)
+
+
+def taz_draws(ctx, taz_sample, plan, channel, ids, all_tazs):
+    """
+    A row per TAZ drawn (one drawn more than once has as many), chooser by
+    chooser: the chooser, the TAZ, its probability, and the random number its
+    MAZ is drawn with, from the chooser's stream after its TAZ draws (1.x's
+    draw_maz_rands).
+    """
     reps = taz_sample["pick_count"].astype(np.int64)
-    row_tour = np.repeat(taz_sample["tour"], reps)
-    # one random number per row, from the chooser's stream after its TAZ draws (1.x: draw_maz_rands)
-    tours, per_tour = np.unique(row_tour, return_counts=True)
-    most = int(per_tour.max())
-    rands = np.asarray(ctx.random.uniform(channel, tour_ids[tours], most))
-    rands = rands[np.arange(most) < per_tour[:, None]]
-    return maz_for_taz(row_tour, np.repeat(taz_sample["zone"], reps), np.repeat(taz_sample["prob"], reps), rands,
-                       maz, max_rows, step)
+    row_tour, row_taz = np.repeat(taz_sample["tour"], reps), np.repeat(taz_sample["zone"], reps)
+    choosers, of, per_chooser = np.unique(row_tour, return_inverse=True, return_counts=True)
+    if plan.zone_draws:
+        rands = ctx.random.uniform_at(channel, ids[choosers], len(all_tazs), of,
+                                      pd.Index(all_tazs).get_indexer(row_taz))
+    else:
+        most = int(per_chooser.max())
+        rands = np.asarray(ctx.random.uniform(channel, ids[choosers], most))
+        rands = rands[np.arange(most) < per_chooser[:, None]]
+    return row_tour, row_taz, np.repeat(taz_sample["prob"], reps), rands
 
 
 def maz_for_taz(row_tour, row_taz, row_taz_prob, rands, maz: pd.DataFrame, max_rows: int = 1_000_000,
@@ -775,22 +787,6 @@ def maz_for_taz(row_tour, row_taz, row_taz_prob, rands, maz: pd.DataFrame, max_r
             "pick_count": out["pick_count"].to_numpy()}
 
 
-def _dedupe(batch, picks, picked_probs, alt_zones):
-    """
-    One row per (tour, zone) drawn, with how many times it was drawn, sorted
-    by tour and then zone (1.x: interaction_sample sorts its result so).
-    """
-    n_b, n_draws = picks.shape
-    key = (np.arange(n_b)[:, None] * len(alt_zones) + picks).ravel()  # row-major: tour, then draw
-    # np.unique sorts by key: by tour, then by zone position (zones are in
-    # increasing ID order), which is the order 1.x returns the sample in
-    _, first, counts = np.unique(key, return_index=True, return_counts=True)
-    tour_local = first // n_draws
-    return {"tour": batch[tour_local], "zone": alt_zones[picks.ravel()[first]],
-            "prob": picked_probs.ravel()[first].astype(np.float32),
-            "pick_count": counts.astype(np.uint32)}
-
-
 def _logsums(ctx, model, bound, persons_view, seg, periods, sample, tour_ids, cols, alt_col, chooser_id,
              channel=CHANNEL, gather=None):
     """Mode choice logsums for the sampled rows, at the segment's fixed periods. ``gather``: the
@@ -838,7 +834,7 @@ def persons_view_gather(ctx, persons_view, person_ids):
 
 
 def _choose(ctx, sel, tour_ids, cols, orig_pos, sample, zone_size, terms, shift, max_rows, alt_col, chooser_id,
-            channel=CHANNEL, step=STEP, alt_values=None, draw=True):
+            channel=CHANNEL, step=STEP, alt_values=None, draw=True, all_zones=None):
     """Choose one sampled zone per chooser; returns (zones, logsums) for the choosers in ``sel``.
     ``draw`` False: the logsums only (1.x's skip_choice): no random draw, the zones left missing."""
     terms_fn, coefs, _ = terms
@@ -883,17 +879,18 @@ def _choose(ctx, sel, tour_ids, cols, orig_pos, sample, zone_size, terms, shift,
         # (unchunked) call: the width changes how NumPy adds each row up, so
         # padding per batch would change the last bits of logsums
         padded = np.full((len(batch_tours), width), PAD_UTILITY)
-        padded[local, np.arange(n) - offsets[local]] = utils
-        probs, bad, ls = ctx.engine.probabilities(padded, shift=shift, with_logsums=True)
+        places = np.arange(n) - offsets[local]
+        padded[local, places] = utils
+        choice = ctx.choose(padded, channel, tour_ids[batch_tours], shift=shift, logsums=True, draw=draw,
+                            numbered=Numbered.zones(local, places, sample["zone"][rows], all_zones))
+        bad = choice.bad
         if bad.any():  # 1.x: skipped with their households (no zone for them), or the step stops
             ctx.failed_choices(f"{step}: choosers with no usable probabilities: "
                                f"{tour_ids[batch_tours][bad][:5].tolist()}", table=channel,
                                ids=tour_ids[batch_tours][bad])
         if draw:
-            rands = ctx.random.uniform(channel, tour_ids[batch_tours])
-            positions = np.where(bad, 0, ctx.engine.choose(probs, rands))
-            chosen[b:b + len(batch_tours)] = np.where(bad, np.nan, sample["zone"][rows][offsets + positions])
-        logsums[b:b + len(batch_tours)] = ls
+            chosen[b:b + len(batch_tours)] = np.where(bad, np.nan, sample["zone"][rows][offsets + choice.positions])
+        logsums[b:b + len(batch_tours)] = choice.logsums
     return chosen, logsums
 
 
@@ -959,7 +956,7 @@ def convert(configs_dirs: Sequence[str | Path], available: Mapping[str, set[str]
     data.update({
         "segments": list(cfg.segments),
         "size_terms": {"file": "destination_choice_size_terms.csv", "selector": settings["SIZE_TERM_SELECTOR"]},
-        "sample_size": cfg.sample_size,
+        "sample_size": int(settings["SAMPLE_SIZE"]),
         "sample_terms": sample_path.name,
         "terms": terms_path.name,
         "coefficients": coef_path.name,
@@ -979,7 +976,8 @@ def convert(configs_dirs: Sequence[str | Path], available: Mapping[str, set[str]
     data["outputs"] = {"destination": "destination", "logsum": cfg.logsum_column}
     if settings.get("CONSTANTS"):
         data["constants"] = settings["CONSTANTS"]
-    data["options"] = {"utility_shift": cfg.shift, "max_rows": None, "sample_method": "inverse_cdf",
+    data["options"] = {"utility_shift": cfg.shift, "max_rows": None,
+                       "sample_method": (settings.get("compute_settings") or {}).get("sample_method"),
                        "sample_size_cap": "zones_with_size", "sample_order": "by_zone",
                        "sample_probabilities": "float32"}
     yaml_path = out_dir / Path(settings_file).name

@@ -95,8 +95,13 @@ model's own: `models`, `households_sample_size`, `rng_base_seed`,
 `multiprocess`, `num_processes` and `multiprocess_steps`. `-m N` sets the
 number of processes, as 1.x's does; `--households_sample_size N` the sample;
 `-s settings_mp.yaml` takes the settings from another file, as 1.x's `-s` does.
+`hh_ids: my_households.csv` in `settings.yaml` runs the households listed in
+that file (a `household_id` column; in a data or configs folder) instead of a
+sample, as in 1.x.
 Settings that only tune 1.x (chunking, sharrow and its cache) are accepted
-and ignored.
+and ignored. Where the settings ask for something else asim_core doesn't
+have (`trace_hh_id`'s trace files, for one), the run and `asim_core check`
+say so.
 
 The run writes 1.x's output files to the output folder: the final tables,
 trip matrices, summaries, the data dictionary, `activitysim.log` (as your
@@ -120,6 +125,37 @@ OMX files, as 1.x's `network_los.yaml` describes them. Where
 `network_los.yaml` asks 1.x for a skim cache (`read_skim_cache`,
 `write_skim_cache`), the file is kept and reused by the next run while the
 OMX files are unchanged; otherwise it is removed at the end of the run.
+
+**Explicit error terms.** `use_explicit_error_terms: True` in
+`settings.yaml` (off by default, as in 1.x) gives every alternative of a
+choice its own random term and takes the one with the largest sum, instead
+of working out probabilities and drawing one random number. Totals come out
+the same. What changes is the comparison of two scenarios: a person's random
+terms stay the same in both, so a choice changes only where the scenario
+changes it. In the full-zone Bay Area example with 20,000 households, driving
+made 10% dearer changed some trip in 6% of households with error terms and in
+24% without, for about the same change in mode shares. It takes about 6%
+longer there, and no more memory.
+
+The settings that go with it work as in 1.x, with or without error terms:
+`sample_method` (`inverse_cdf`, `eet` or `poisson`, also per model under
+`compute_settings`), `bias_location_choice_logsums_for_poisson_sampling` and
+`disable_destination_sampling`. Everything 1.x still does by probability with
+error terms on (trip purposes, probabilistic trip scheduling, the last members
+of large households in CDAP and a few more) asim_core does too.
+
+**Start partway.** As in 1.x, a run keeps the tables after every step
+(`checkpoints` in `settings.yaml`: `True`, the default; `False`; or the steps
+to keep), and a later run with the same output folder can start after one of
+them: `-r STEP`, or `resume_after: STEP` in `settings.yaml`, with `_` for the
+last step done. It runs the steps after that one, with today's settings and
+coefficients, and gives what the whole run would have given, value for value.
+The steps before aren't run again, so a change to one of them has no effect.
+The checkpoints are in `asim_core/checkpoints` in the output folder; each
+holds only the columns its step added or changed (`cleanup_pipeline_after_run:
+True` removes them once a run has succeeded). In a multiprocess run, the
+steps that run together in several processes leave one, after the last of
+them, unless `checkpoints` names a step between them.
 
 **Before a run**, to see which steps run in asim_core and which with 1.x's
 code, to check every step's formulas against the run's columns, and to check
@@ -184,13 +220,66 @@ same folders and settings; see `tests/README.md` for examples. Against 1.x
 with sharrow on, results are close but not identical: sharrow computes in
 32-bit floats.
 
+With explicit error terms, one case differs: a chooser with a missing (NaN)
+utility gets that alternative in 1.x, while asim_core counts the choice as
+failed, as both do without error terms.
+
 One output is meant to differ. In a two-zone model whose settings renumber
 the zones (`recode_pipeline_columns: True`), 1.x looks trips up by the wrong
 zone numbers when it writes the trip matrices, so trips are left out, often
 all of them (38 in the [1.x findings](../asim1_findings/README.md)). asim_core
 writes the same matrices as with the original numbers.
 
-## 5. Calibrate a model
+A two-zone model with `disable_destination_sampling: True` is another: in 1.x
+some trips fail there (40 in the same list), in asim_core they don't.
+
+## 5. Test how the model responds
+
+A run whose configs hold a `sensitivity.yaml` with `enable: True` doesn't run
+the model once: it runs it many times with some inputs changed, and reports
+what the outputs did. The file names the inputs, their ranges and the outputs:
+
+```yaml
+enable: True
+
+inputs:
+  driving cost per mile:
+    ptype: uncertainty
+    min: 10
+    max: 40
+    address: {file: constants.yaml, setting: costPerMile}
+
+outputs:
+  drive-alone tours:
+    address: tours.tour_mode.str.startswith("DRIVEALONE").mean()
+```
+
+```bash
+uv pip install 'asim_core[sensitivity]'
+asim_core check -c sensitivity -c configs -d data   # the number of runs, and what would stop them
+asim_core run -c sensitivity -c configs -d data -o output
+```
+
+Each input is changed by itself first, then all of them together. A
+meta-model, a quick stand-in for the model learned from those runs, then says
+which inputs matter and what leads to an outcome you ask about. The results
+are `report.html` and `results.csv` in `output/sensitivity/`. The model's own
+files aren't changed, and the same command again does only the runs that are
+left.
+
+With `use_explicit_error_terms: True` the runs differ only where the inputs
+make them, so small effects show with fewer households.
+
+`src/asim_core/sensitivity/settings.py` describes every setting. 1.x's own
+sensitivity testing (proposed, not in a release yet) reads the same file, and
+makes the same runs, with the same results and report. What is different here:
+
+- **Travel times** are converted from OMX once for all the runs that don't
+  change them. A run that does change them converts its own.
+- `asim_core check` reads the file too, and finds a wrong address, a range
+  without today's value and the like before anything runs.
+
+## 6. Calibrate a model
 
 A run whose configs hold a `calibration.yaml` with `enable: True` calibrates
 the model first, as 1.x's does (a version after 1.6; its
@@ -229,15 +318,17 @@ What to know next to 1.x:
   environment.
 - **The plots** need matplotlib (the `calibration` extra); without it a run
   says so and leaves them out.
-- `resume_after` isn't supported.
+- **`resume_after`** starts a calibration from a checkpoint of an earlier run
+  too, if none of the steps it changes come before it. The steps it runs
+  leave no checkpoints: it keeps its own place.
 
-## 6. Not supported yet
+## 7. Not supported yet
 
-`override_hh_ids`, annotations of tours and trips outside mode choice,
-Parquet skim files, three-zone (TAP) systems, starting a run from asim_core's
-own saved state (`--resume`), estimation, and peak-memory measurement on
-macOS. The loader names any unsupported setting it finds instead of running a
-partial model, and `asim_core check` lists them before a run.
+Annotations of tours and trips outside mode choice,
+Parquet skim files, three-zone (TAP) systems, estimation, and peak-memory
+measurement on macOS. The loader names any unsupported setting it finds
+instead of running a partial model, and `asim_core check` lists them before a
+run.
 
 ## Options
 
@@ -263,8 +354,11 @@ outputs did. It works with asim_core or ActivitySim 1.x.
 | `src/asim_core/spec/` | Reading 1.x's settings, specs and coefficients (`legacy.py`) into checked model definitions (`definition.py`), and translating their formulas to NumPy code (`translate.py`, with `fallback.py`). |
 | `src/asim_core/skims.py`, `two_zone.py`, `omx.py` | Skims: OMX files imported into one memory-mapped file shared by every process; two-zone (MAZ) lookups. |
 | `src/asim_core/logit.py`, `random.py`, `seams.py` | Utilities, probabilities and choices with 1.x's arithmetic; 1.x's random number streams; the registry of these pieces (`seams.py`). |
+| `src/asim_core/choices.py`, `sampling.py` | Choosing by probabilities or with explicit error terms; the three ways of sampling destinations. |
 | `src/asim_core/components/` | The model steps. |
 | `src/asim_core/cli.py`, `runner.py`, `multiprocess.py`, `bridge.py`, `extension.py` | The run command, running steps in order or in processes, 1.x's code for the steps asim_core doesn't have, and a region's own steps. |
+| `src/asim_core/sensitivity/` | Sensitivity testing: which runs to make, each run's own files, the runs, the meta-model and the report. The same modules as 1.x's `core/sensitivity`. |
+| `src/asim_core/checkpoints.py` | The tables kept after each step, and starting a run from them. |
 | `src/asim_core/model_run.py`, `calibration/` | Running a stretch of the steps from any point of a run, and calibration, which is built on it. |
 | `what_if/` | A separate tool that runs a model many times with different inputs, and reports on its outputs. |
 | `example_extensions/` | Example models' own steps written for asim_core (SANDAG's, SEMCOG's). |

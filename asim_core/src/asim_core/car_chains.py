@@ -186,17 +186,23 @@ class CarChains:
         return odds * by_class[:, what]
 
 
-def choose_together(chains: CarChains, choices, probs, what, choose, new_draws, in_order, fits=None) -> dict:
+def log_odds(odds) -> np.ndarray:
+    """Utilities that a choice by these odds (one row per chooser) is the same as."""
+    with np.errstate(divide="ignore"):
+        return np.log(odds / odds.sum(axis=1, keepdims=True))
+
+
+def choose_together(chains: CarChains, choices, probs, what, choose, in_order, fits=None) -> dict:
     """
     ``choices`` (positions in the modes, one per trip) with every chain that
     doesn't work for its car chosen again as a set, in place. ``probs``: every
-    trip's odds of each mode; ``what``: the modes' classes; ``choose(odds,
-    draws)``: the engine's choice; ``new_draws(trips)``: random numbers for the
-    trips chosen again. ``in_order(todo)`` yields (trips, room) in an order
-    that keeps each chain's; ``fits(trips, room)``, if given, is the modes that
-    reach the next trip in time: the others are left out where a mode that
-    works for the car remains. A chain with no set that uses its car is chosen
-    without that rule; one with none at all keeps its first choices.
+    trip's odds of each mode; ``what``: the modes' classes; ``choose(trips,
+    odds)``: a mode for each trip, by odds of any scale, with new random
+    numbers. ``in_order(todo)`` yields (trips, room) in an order that keeps
+    each chain's; ``fits(trips, room)``, if given, is the modes that reach the
+    next trip in time: the others are left out where a mode that works for the
+    car remains. A chain with no set that uses its car is chosen without that
+    rule; one with none at all keeps its first choices.
     Returns counts for the log, and ``redone``, the trips chosen again.
     """
     ok = chains.works(what[choices[chains.trip]])
@@ -222,8 +228,6 @@ def choose_together(chains: CarChains, choices, probs, what, choose, new_draws, 
     row_of[left.trip] = np.arange(len(left.trip))
     todo = row_of >= 0
     before = choices[left.trip].copy()
-    draws = new_draws(np.flatnonzero(todo))
-    draw_of = np.cumsum(todo) - 1
     car, used = np.zeros(len(left), dtype=np.int64), np.zeros(len(left), dtype=np.int64)
     for trips, room in in_order(todo.copy()):
         rows = row_of[trips]
@@ -233,7 +237,7 @@ def choose_together(chains: CarChains, choices, probs, what, choose, new_draws, 
             on_time = np.where(fits(trips, room), w, 0.0)
             some = on_time.sum(axis=1) > 0
             w = np.where(some[:, None], on_time, w)
-        new = choose(w / w.sum(axis=1, keepdims=True), draws[draw_of[trips]])
+        new = choose(trips, w)
         choices[trips] = new
         _, takes, after = left.move(rows, car[c], what[new])
         car[c] = after

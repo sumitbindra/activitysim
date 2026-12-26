@@ -44,6 +44,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ..choices import UNAVAILABLE, UTIL_MIN
 from ..component import SKIMS, Component, MissingInputError, StepContext
 from ..day_state import load as load_day_state
 from ..logit import FormulaValues
@@ -190,7 +191,7 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
 
     def stops_in_time(ctx: StepContext, tours: pd.DataFrame, first, segments_):
         """The tours' choices among the numbers of stops they have time for (``stop_counts``), in the order of each
-        person's day, with 1.x's probabilities and draws. ``first``: what they chose among all of them."""
+        person's day, with their own random numbers. ``first``: what they chose among all of them."""
         from ..stop_counts import StopCountFit
 
         members = (pd.DataFrame({c: ctx.column("joint_tour_participants", c) for c in ("tour_id", "person_id")})
@@ -217,17 +218,18 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
             nonlocal fewer, unusable
             out = now[rows]
             for k in np.unique(seg_of[rows]):
-                _, seg_alts, probs, bad, rands = segments_[k]
+                seg_rows, seg_alts, utils, choice = segments_[k]
                 at = np.flatnonzero(seg_of[rows] == k)
                 r, cols = row_of[rows[at]], pd.Index(names).get_indexer(seg_alts)
                 ok = offered[at][:, cols]
-                p = np.where(ok, probs[r], 0.0)
-                total = p.sum(axis=1)
-                narrowed = ~ok.all(axis=1) & ~bad[r]
-                unusable += int((narrowed & (total <= 0)).sum())  # none it has time for: 1.x's
-                again = np.flatnonzero(narrowed & (total > 0))
+                narrowed = ~ok.all(axis=1) & ~choice.bad[r]
+                some = (ok & (utils[r] > UTIL_MIN)).any(axis=1)
+                unusable += int((narrowed & ~some).sum())  # none it has time for: 1.x's
+                again = np.flatnonzero(narrowed & some)
                 if len(again):
-                    out[at[again]] = cols[ctx.engine.choose(p[again] / total[again, None], rands[r[again]])]
+                    offered_utils = np.where(ok[again], utils[r[again]], UNAVAILABLE)
+                    out[at[again]] = cols[ctx.choose(offered_utils, CHANNEL, tours.index[seg_rows[r[again]]],
+                                                     shift=shift, drawn=choice.drawn[r[again]]).positions]
                     fewer += len(again)
             return out
 
@@ -256,7 +258,7 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
         purpose = np.asarray(plain(cols[segment_col]), dtype=object)
 
         chosen = np.full(n, None, dtype=object)
-        waiting = []  # MINUTES_PER_STOP: each segment's rows, alternatives, probabilities and draws
+        waiting = []  # MINUTES_PER_STOP: each segment's rows, alternatives, utilities and choices
         chosen_from = []  # the alternatives of the segments that chose (1.x: each a categorical of its own)
         for value, d, coef, terms_fn, _, columns in segments:
             rows = np.flatnonzero(purpose == value)
@@ -266,13 +268,13 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
             c = {k: (np.asarray(plain(cols[k]))[rows] if np.ndim(cols[k]) else cols[k]) for k in columns}
             with np.errstate(divide="ignore", invalid="ignore"):
                 utils = ctx.engine.utilities(FormulaValues(terms_fn, c), coef, len(rows))
-            probs, bad = ctx.engine.probabilities(utils, shift=shift)
+            choice = ctx.choose(utils, CHANNEL, ids[rows], shift=shift)
+            bad = choice.bad
             if bad.any():  # 1.x: skipped with their households, or the step stops
                 ctx.failed_choices(f"{STEP}: {int(bad.sum())} '{value}' tours have no usable probabilities, "
                                    f"e.g. {ids[rows][bad][:5].tolist()}", table="tours", ids=ids[rows][bad])
-            rands = ctx.random.uniform(CHANNEL, ids[rows])
-            chosen[rows] = np.asarray(d.alternatives, dtype=object)[np.where(bad, 0, ctx.engine.choose(probs, rands))]
-            waiting.append((rows, list(d.alternatives), probs, bad, rands))
+            chosen[rows] = np.asarray(d.alternatives, dtype=object)[choice.positions]
+            waiting.append((rows, list(d.alternatives), utils, choice))
 
         tours = ctx.table_frame("tours")
         if fit_day and n and not pd.isna(chosen).any():

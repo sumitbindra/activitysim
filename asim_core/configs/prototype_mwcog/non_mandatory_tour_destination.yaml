@@ -60,7 +60,7 @@ constants:
 options:
   utility_shift: false
   max_rows: null
-  sample_method: inverse_cdf
+  sample_method: null
   sample_size_cap: zones_with_size
   sample_order: by_zone
   sample_probabilities: float32

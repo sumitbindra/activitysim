@@ -107,40 +107,38 @@ def _trip_fit_day():
     return TripFit(Ctx(), day, trips, tours)
 
 
-class _Engine:  # multinomial logit, enough for the rule
-    @staticmethod
-    def nested_probabilities(u, alternatives, nests):
-        e = np.where(u <= -999, 0.0, np.exp(np.minimum(u, 50)))
-        s = e.sum(axis=1)
-        with np.errstate(invalid="ignore"):
-            p = e / s[:, None]
-        bad = s == 0
-        p[bad] = 0
-        return p, bad, np.log(np.where(bad, 1, s))
-
-    @staticmethod
-    def choose(p, r):
-        return (np.cumsum(p, axis=1) < np.asarray(r).reshape(-1, 1)).sum(axis=1)
-
-
-def test_modes_after_scheduling_reach_the_next_trip_in_time():
+@pytest.mark.parametrize("explicit", [False, True])
+def test_modes_after_scheduling_reach_the_next_trip_in_time(explicit):
     # FEASIBLE_ONLY, trip mode choice: everyone would walk. The first walk (8:00-8:40) fits before the second
     # trip leaves in hour 8; the second, leaving at 8:40, would arrive at 9:20, too late for the third in hour 8,
     # so it drives (to 8:50); the third, from 8:50, can walk to 9:30 before the fourth in hour 9; the last
     # has no limit.
+    from asim_core.choices import by_probabilities, with_error_terms
+    from asim_core.seams import Engine
+    from asim_core.spec.definition import NestTree
+
     fit = _trip_fit_day()
-    alts = ["DRIVE", "WALK"]
+    alts, nests = ["DRIVE", "WALK"], NestTree("root", 1.0, ["DRIVE", "WALK"])
+
+    def choose(utils, drawn):
+        way = with_error_terms if explicit else by_probabilities
+        return way(Engine(), None, utils, None, None, alternatives=alts, nests=nests, logsums=True, drawn=drawn)
+
+    def in_time(utils):
+        first = choose(utils, np.full((4, 2 if explicit else 1), 0.5))
+        assert [alts[c] for c in first.positions] == ["WALK"] * 4
+        choices, logsums = first.positions.copy(), first.logsums.copy()
+        again = fit.choose_in_time(choices, logsums, utils, np.array(["shop"] * 4, dtype=object), alts,
+                                   lambda purpose: nests, lambda purpose, trips, u: choose(u, first.drawn[trips]))
+        return [alts[c] for c in choices], logsums, again
+
     utils = np.tile([0.0, 5.0], (4, 1))
-    probs, bad, logsums = _Engine.nested_probabilities(utils, alts, None)
-    choices, _, narrowed = fit.choose(_Engine, utils, probs, bad, logsums, np.full(4, 0.5),
-                                      np.array(["shop"] * 4, dtype=object), lambda p: None, alts)
-    assert [alts[c] for c in choices] == ["WALK", "DRIVE", "WALK", "WALK"] and narrowed == 1
+    modes, logsums, again = in_time(utils)
+    assert modes == ["WALK", "DRIVE", "WALK", "WALK"] and again == 1
+    assert logsums == pytest.approx([np.log(1 + np.exp(5)), 0.0, *[np.log(1 + np.exp(5))] * 2])
     # leaving at the start of its hour, as a check of one trip at a time would assume, the second trip
     # could walk: it's the day so far that leaves it no room
     assert fit.rooms(fit.minutes_by(["WALK", "DRIVE", "WALK", "WALK"]))[1] == 19
     # a trip whose only usable mode doesn't fit keeps 1.x's options
     utils[1] = [-999.0, 5.0]
-    probs, bad, logsums = _Engine.nested_probabilities(utils, alts, None)
-    choices, _, _ = fit.choose(_Engine, utils, probs, bad, logsums, np.full(4, 0.5),
-                               np.array(["shop"] * 4, dtype=object), lambda p: None, alts)
-    assert alts[choices[1]] == "WALK"
+    assert in_time(utils)[0][1] == "WALK"

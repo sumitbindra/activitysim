@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Sequence
+from dataclasses import replace
 from functools import reduce
 from pathlib import Path
 
@@ -472,12 +473,16 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
     settings = dict(read_settings(configs_dirs, SETTINGS))
     top = load_top_settings(configs_dirs)
     dest_size = settings.get("DESTINATION_SAMPLE_SIZE") or 0
-    if dest_size <= 0:
-        raise NotImplementedError(f"{SETTINGS}: DESTINATION_SAMPLE_SIZE 0 (every zone, unsampled) is not supported yet")
+    unsampled = bool(top.get("disable_destination_sampling"))
     if settings.get("compute_settings"):
         raise NotImplementedError(f"{SETTINGS}: compute_settings is not supported yet")
     templates = read_templates(configs_dirs, settings)
-    n_sampled = sample_size(dest_size, 0) if dest_size >= 1 else None  # a share of the zones: worked out in the run
+    # a share of the zones: worked out in the run
+    n_sampled = None if 0 < dest_size < 1 else 0 if unsampled else sample_size(dest_size, 0)
+
+    def sample_with(cfg, n):
+        cfg.sampling = replace(cfg.sampling, size=n)
+
     presample = lc.wants_presampling(configs_dirs)  # two-zone models: sampled by TAZ, then MAZ
     size_terms = pd.read_csv(find_config_file(configs_dirs, "destination_choice_size_terms.csv"), comment="#",
                              index_col="segment")
@@ -487,10 +492,10 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
     locs = {}
     for name in LOCATION_MODELS:
         cfg = lc._load_legacy(configs_dirs, f"{name}.yaml", f"{step}_{name}")
-        cfg.sample_size = n_sampled
+        sample_with(cfg, n_sampled)
         locs[name] = (cfg, *_size_weights(size_terms, cfg.size_selector, cfg.segments, f"{name}.yaml"))
     tcfg = td._load_legacy(configs_dirs, f"{TOUR_MODEL}.yaml", f"{step}_{TOUR_MODEL}")
-    tcfg.sample_size = n_sampled
+    sample_with(tcfg, n_sampled)
     tcfg.chooser_id = PERSON_ID  # 1.x sets CHOOSER_ID_COLUMN
     post = _annotations(configs_dirs, settings.get("postprocess_proto_tables"), top, step, _suffix_roots(settings))
     made_tables = {f"{m}_accessibility" for m in (*LOCATION_MODELS, TOUR_MODEL)} | {RESULT}
@@ -608,12 +613,12 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
                 raise ValueError(f"{step}: {name}: no zone has a size for segment '{seg}'")
             if presample:
                 sample = _presample(ctx, sel, person_ids, cols, np.asarray(cols[cfg.orig_col]), alt_zones, alt_size,
-                                    cfg.sample_fns[seg], cfg.sample_size, cfg.shift, max_rows,
-                                    channel=PERSONS_CHANNEL, step=step, alt_values=lc.ALT_VALUES)
+                                    cfg.sample_fns[seg], cfg.sampling, cfg.shift, max_rows,
+                                    channel=PERSONS_CHANNEL, step=step, alt_values=lc.ALT_VALUES, all_zones=zones)
             else:
                 sample = _sample(ctx, sel, person_ids, cols, orig_pos, alt_zones, alt_size, cfg.sample_fns[seg],
-                                 cfg.sample_size, cfg.shift, max_rows, channel=PERSONS_CHANNEL, step=step,
-                                 alt_values=lc.ALT_VALUES)
+                                 cfg.sampling, cfg.shift, max_rows, channel=PERSONS_CHANNEL, step=step,
+                                 alt_values=lc.ALT_VALUES, all_zones=zones)
             if cfg.model is not None:
                 purpose = cfg.logsum_purpose(seg)
                 sample[MODE_CHOICE_LOGSUM] = _logsums(
@@ -625,7 +630,8 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
             _, ls = _choose(ctx, sel, person_ids, cols, orig_pos, sample, pd.Series(alt_size, index=alt_zones),
                             cfg.choice_fns[seg], cfg.shift, max_rows, cfg.alt_col, PERSON_ID,
                             channel=PERSONS_CHANNEL, step=step, alt_values=lc.ALT_VALUES, draw=False)
-            frames.append(pd.DataFrame({"logsums": ls}, index=pd.Index(person_ids[sel], name=PERSON_ID)))
+            frames.append(pd.DataFrame({"logsums": cfg.sampling.logsums(ls)},
+                                       index=pd.Index(person_ids[sel], name=PERSON_ID)))
         return pd.concat(frames) if frames else None
 
     def tour_logsums(ctx, zones, sizes) -> pd.DataFrame | None:
@@ -653,11 +659,12 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
                 raise ValueError(f"{step}: {TOUR_MODEL}: no zone has a size for segment '{seg}'")
             if presample:
                 sample = _presample(ctx, sel, tour_ids, cols, np.asarray(cols[tcfg.orig_col]), alt_zones, alt_size,
-                                    tcfg.sample_fns[seg], tcfg.sample_size, tcfg.shift, max_rows,
-                                    channel=TOURS_CHANNEL, step=step)
+                                    tcfg.sample_fns[seg], tcfg.sampling, tcfg.shift, max_rows,
+                                    channel=TOURS_CHANNEL, step=step, all_zones=zones)
             else:
                 sample = _sample(ctx, sel, tour_ids, cols, orig_pos, alt_zones, alt_size, tcfg.sample_fns[seg],
-                                 tcfg.sample_size, tcfg.shift, max_rows, channel=TOURS_CHANNEL, step=step)
+                                 tcfg.sampling, tcfg.shift, max_rows, channel=TOURS_CHANNEL, step=step,
+                                 all_zones=zones)
             if tcfg.model is not None:
                 sample[MODE_CHOICE_LOGSUM] = _logsums(
                     ctx, tcfg.model, resolved["bound"][TOUR_MODEL, seg], None, seg, tcfg.periods_for(seg), sample,
@@ -668,14 +675,17 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
             _, ls = _choose(ctx, sel, tour_ids, cols, orig_pos, sample, pd.Series(alt_size, index=alt_zones),
                             tcfg.choice_fns[seg], tcfg.shift, max_rows, tcfg.alt_col, PERSON_ID,
                             channel=TOURS_CHANNEL, step=step, draw=False)
-            frames.append(pd.DataFrame({"logsums": ls}, index=pd.Index(tour_ids[sel], name=TOUR_ID)))
+            frames.append(pd.DataFrame({"logsums": tcfg.sampling.logsums(ls)},
+                                       index=pd.Index(tour_ids[sel], name=TOUR_ID)))
         return pd.concat(frames) if frames else None
 
     def run(ctx: StepContext):
         if n_sampled is None:  # 1.x: the share of the land use's zones
             n = sample_size(dest_size, len(ctx.ids("land_use")))
             for cfg in [c for c, _, _ in locs.values()] + [tcfg]:
-                cfg.sample_size = n
+                sample_with(cfg, 0 if unsampled else n)
+        for name, cfg in [*((name, c) for name, (c, _, _) in locs.items()), (TOUR_MODEL, tcfg)]:
+            cfg.sampling.warn(ctx, f"{name}: ")
         persons_merged = ctx.table_frame(MERGED).sort_index()
         logsums: dict[str, pd.DataFrame] = {}
         for name, (_, weights, size_cols) in locs.items():

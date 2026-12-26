@@ -1,8 +1,9 @@
 """Settings files are read as 1.x's read_settings_file reads them, whichever file it is."""
 
+import pandas as pd
 import pytest
 
-from asim_core.spec.legacy import load_global_constants, read_settings
+from asim_core.spec.legacy import left_out, load_global_constants, load_top_settings, read_settings
 
 
 def write(folder, name, text):
@@ -60,3 +61,25 @@ def test_settings_files_read_as_utf8_or_the_system_encoding(tmp_path, monkeypatc
     monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale=True: "cp1252")
     assert read_text(tmp_path / "ansi.yaml") == "label: café\n"
     assert read_yaml(tmp_path / "ansi.yaml") == {"label": "café"}
+
+
+def test_settings_asim_core_doesnt_have_are_named(tmp_path):
+    """What the model's settings ask of 1.x that a run leaves out; not what is off, tunes 1.x or is supported."""
+    write(tmp_path, "settings.yaml", "trace_hh_id: 12\nwrite_raw_tables: False\nchunk_size: 5\nresume_after: _\n"
+                                     "use_explicit_error_terms: True\n")
+    assert left_out(load_top_settings([tmp_path])) == [
+        "trace_hh_id: no trace files are written for the household"]
+
+
+def test_tables_without_a_file_are_in_the_input_store(tmp_path):
+    """1.x's input_store: an HDF5 file with the tables whose input_table_list entries name no file."""
+    pytest.importorskip("tables")
+    from asim_core.inputs import input_tables_from_settings, read_table
+
+    write(tmp_path, "settings.yaml", "input_store: all.h5\ninput_table_list:\n"
+                                     "  - {tablename: households, h5_tablename: hh}\n"
+                                     "  - {tablename: persons, filename: persons.csv}\n")
+    pd.DataFrame({"household_id": [3, 5], "income": [10.5, 20.0]}).to_hdf(tmp_path / "all.h5", key="hh")
+    households, persons = input_tables_from_settings([tmp_path])
+    assert (households.filename, persons.filename) == ("all.h5", "persons.csv")
+    assert read_table(households, [tmp_path])[0].to_pydict() == {"household_id": [3, 5], "income": [10.5, 20.0]}

@@ -358,15 +358,26 @@ def simple_choice_component(
         resolved["needs"] = needs
         return needs
 
+    def utilities(cols: Mapping[str, object], n: int, engine: Engine) -> np.ndarray:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return engine.utilities(FormulaValues(terms_fn, cols), coef, n)
+
     def compute(cols: Mapping[str, object], n: int, engine: Engine):
         """Utilities and probabilities for ``n`` choosers, using ``engine``'s pieces."""
-        with np.errstate(divide="ignore", invalid="ignore"):
-            utils = engine.utilities(FormulaValues(terms_fn, cols), coef, n)
+        utils = utilities(cols, n, engine)
         if nests is None:
             probs, bad = engine.probabilities(utils, shift=shift_utilities)
         else:  # 1.x uses no overflow protection for nested logit
             probs, bad, _ = engine.nested_probabilities(utils, definition.alternatives, nests)
         return utils, probs, bad
+
+    def choose(ctx: StepContext, utils, ids):
+        choice = ctx.choose(utils, channel, ids, shift=shift_utilities, alternatives=definition.alternatives,
+                            nests=nests)
+        if choice.bad.any():  # 1.x: skipped with their households (skip_failed_choices), or the step stops
+            ctx.failed_choices(f"{step}: {int(choice.bad.sum())} choosers have no usable probabilities, "
+                               f"e.g. IDs {ids[choice.bad][:5].tolist()}", table=view.table, ids=ids[choice.bad])
+        return choice
 
     def run(ctx: StepContext):
         ids = all_ids = ctx.ids(view.table)
@@ -390,20 +401,15 @@ def simple_choice_component(
             cols = dict(cols)
             cols.update(_joined_preprocessor(ctx, pre, bound_pre, np.asarray(cols[dict(view.joins)[pre.on]])))
         if target_share is None:
-            utils, probs, bad = compute(cols, len(ids), ctx.engine)
-            if bad.any():  # 1.x: skipped with their households (skip_failed_choices), or the step stops
-                ctx.failed_choices(f"{step}: {int(bad.sum())} choosers have no usable probabilities, "
-                                   f"e.g. IDs {ids[bad][:5].tolist()}", table=view.table, ids=ids[bad])
-            rands = ctx.random.uniform(channel, ids)
-            choices = ctx.engine.choose(probs, rands)
-            if bad.any() and output is not None:  # (their rows go: any alternative, so the mapping works)
-                choices = np.where(bad, 0, choices)
+            utils = utilities(cols, len(ids), ctx.engine)
+            choice = choose(ctx, utils, ids)
         else:
-            utils, probs, rands, choices = _towards_share(ctx, cols, ids)
+            utils, choice = _towards_share(ctx, cols, ids)
+        choices = choice.positions
         rows = ctx.tracer.targets(view.table, ids)
         if len(rows):
-            _trace(ctx, ids, rows, cols, terms_fn, labels, formulas, coef, utils, probs,
-                   rands, choices, definition.alternatives)
+            _trace(ctx, ids, rows, cols, terms_fn, labels, formulas, coef, utils, choice.probs,
+                   choice.rands, choices, definition.alternatives)
         if output is None and rows_choosing is None:
             return _annotated(ctx, {view.table: {output_column: choices}})
         values = choices if output is None else np.asarray(output.values(choices))
@@ -417,8 +423,8 @@ def simple_choice_component(
         return _annotated(ctx, {view.table: {output_column: full}})
 
     def _towards_share(ctx, cols, ids):
-        """1.x's runs towards a target share: the last run's utilities, probabilities, draws and choices."""
-        ts, n, engine = target_share, len(ids), ctx.engine
+        """1.x's runs towards a target share: the last run's utilities and choices."""
+        ts, n = target_share, len(ids)
         values = definition.coefficient_values()
         with np.errstate(divide="ignore", invalid="ignore"):
             terms = logit.term_values(all_terms_fn(cols), n, n_terms=len(definition.terms))
@@ -426,24 +432,14 @@ def simple_choice_component(
             coef_i = definition.coefficient_matrix(values=values)
             keep_i = ~(coef_i == 0).all(axis=1) if drop_zero_terms else np.ones(len(coef_i), dtype=bool)
             with np.errstate(divide="ignore", invalid="ignore"):
-                utils = engine.utilities(list(terms[keep_i]), coef_i[keep_i], n)
-            if nests is None:
-                probs, bad = engine.probabilities(utils, shift=shift_utilities)
-            else:
-                probs, bad, _ = engine.nested_probabilities(utils, definition.alternatives, nests)
-            if bad.any():
-                ctx.failed_choices(f"{step}: {int(bad.sum())} choosers have no usable probabilities, "
-                                   f"e.g. IDs {ids[bad][:5].tolist()}", table=view.table, ids=ids[bad])
-            rands = ctx.random.uniform(channel, ids)
-            choices = engine.choose(probs, rands)
-            if bad.any() and output is not None:
-                choices = np.where(bad, 0, choices)
-            share = (choices == ts.alternative).sum() / n
+                utils = ctx.engine.utilities(list(terms[keep_i]), coef_i[keep_i], n)
+            choice = choose(ctx, utils, ids)
+            share = (choice.positions == ts.alternative).sum() / n
             if ts.target - ts.tolerance <= share <= ts.target + ts.tolerance:
                 break
             with np.errstate(divide="ignore"):  # 1.x: a target of 0 makes the constant -inf
                 values[ts.coefficient] = np.log(ts.target / np.maximum(share, 0.0001)) + values[ts.coefficient]
-        return utils, probs, rands, choices
+        return utils, choice
 
     def _annotated(ctx, made):
         """The choices, then 1.x's annotate_<table> on the whole tables."""

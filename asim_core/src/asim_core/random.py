@@ -44,6 +44,13 @@ def row_seeds(base_seed: int, channel: str, step: str, ids) -> np.ndarray:
     return (base_seed + hash32(channel) + hash32(step) + ids) % _MAX_SEED
 
 
+def _unique(ids) -> np.ndarray:
+    ids = np.asarray(ids, dtype=np.int64)
+    if len(np.unique(ids)) != len(ids):
+        raise ValueError("random draws need unique IDs")
+    return ids
+
+
 @register("random_positions", "kept_index", reference=True,
           description="each channel's IDs in one pandas index, reused while no new IDs appear, and their "
                       "positions in a NumPy array updated in place (the default since the trip scheduling "
@@ -78,6 +85,13 @@ class KeptIndexPositions:
     def drop(self, channel: str) -> None:
         """Forget a channel's positions: its streams start again from the beginning."""
         self._channels.pop(channel, None)
+
+    def restart(self, channel: str, ids: np.ndarray) -> None:
+        """Take these IDs' streams back to the beginning; the channel's other IDs stay where they are."""
+        if channel in self._channels:
+            index, positions = self._channels[channel]
+            rows = index.get_indexer(ids)
+            positions[rows[rows >= 0]] = 0
 
 
 @register("random_positions", "rebuilt", agreement="exact",
@@ -126,12 +140,34 @@ class StepRandom:
         """
         return self._next(channel, ids, n, self._draw)
 
+    def uniform_at(self, channel: str, ids, n: int, rows: np.ndarray, numbers: np.ndarray) -> np.ndarray:
+        """
+        Some of the draws ``uniform(channel, ids, n)`` would give: draw
+        ``numbers[k]`` of ``ids[rows[k]]``'s, for every k (``rows`` from the
+        first ID to the last). Each stream moves on by ``n`` all the same.
+        For explicit error terms, where every zone has its own draw but a
+        chooser needs only its sampled zones': the rest aren't kept.
+        """
+        ids = _unique(ids)
+        current = self.positions.take(channel, ids, n)
+        seeds = row_seeds(self.base_seed, channel, self.step, ids)
+        out = np.empty(len(rows), dtype=np.float64)
+        block = max(1, self.DRAWS_AT_ONCE // n)
+        for start in range(0, len(ids), block):
+            drawn = self._draw(seeds[start:start + block], current[start:start + block], n)
+            lo, hi = np.searchsorted(rows, [start, start + block])
+            out[lo:hi] = drawn[rows[lo:hi] - start, numbers[lo:hi]]
+        return out
+
+    DRAWS_AT_ONCE = 1 << 22  # 32 MB
+
     def skip(self, channel: str, ids, n: int) -> None:
         """Move each ID's stream on by ``n`` draws without drawing them, as if they had been drawn."""
-        ids = np.asarray(ids, dtype=np.int64)
-        if len(np.unique(ids)) != len(ids):
-            raise ValueError("random draws need unique IDs")
-        self.positions.take(channel, ids, n)
+        self.positions.take(channel, _unique(ids), n)
+
+    def restart(self, channel: str, ids) -> None:
+        """Take these IDs' streams back to where they were as the step began (1.x's reset_offsets_for_df)."""
+        self.positions.restart(channel, np.asarray(ids, dtype=np.int64))
 
     def drop(self, channel: str) -> None:
         """
@@ -153,9 +189,7 @@ class StepRandom:
         return self._next(channel, ids, n, self._draw_normal)
 
     def _next(self, channel, ids, n, draw) -> np.ndarray:
-        ids = np.asarray(ids, dtype=np.int64)
-        if len(np.unique(ids)) != len(ids):
-            raise ValueError("random draws need unique IDs")
+        ids = _unique(ids)
         current = self.positions.take(channel, ids, n)
         seeds = row_seeds(self.base_seed, channel, self.step, ids)
         return draw(seeds, current, n)

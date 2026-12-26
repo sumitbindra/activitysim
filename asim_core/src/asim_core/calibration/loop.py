@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..model_run import ModelRun, Point
-from ..spec.legacy import load_top_settings, read_settings
+from ..spec.legacy import read_settings
 from .expressions import Names
 from .reports import PROGRESS, Reports, read_progress
 from .settings import FILE_NAME, CalibrationConfig
@@ -131,10 +131,6 @@ def calibration_problems(config: CalibrationConfig, configs: Sequence[str | Path
     run's, where an earlier one may have stopped."""
     configs = [Path(c) for c in configs]
     problems = []
-    resume = load_top_settings(configs).get("resume_after")
-    if resume:
-        problems.append(f"settings.yaml has resume_after: {resume}, which asim_core doesn't support: a calibration "
-                        "here starts from the input files (its rounds go on where they stopped)")
     if output_dir is not None:
         try:
             plan_restart(read_progress(output_dir), config.run.global_iterations)
@@ -152,10 +148,12 @@ def calibration_problems(config: CalibrationConfig, configs: Sequence[str | Path
 
 
 def run_calibration(config: CalibrationConfig, model: ModelRun, configs: Sequence[str | Path],
-                    bridge_spec=None) -> Point | None:
-    """Calibrate ``model`` and run it to its end; the point there (None: it was calibrated already, nothing run)."""
+                    bridge_spec=None, steps: Sequence[str] | None = None, start: Point | None = None) -> Point | None:
+    """Calibrate ``model`` and run it to its end; the point there (None: it was calibrated already, nothing run).
+    ``steps``, ``start``: the steps after a checkpoint and the point there, to begin with it (1.x's
+    ``resume_after``); None: the whole model, from the input files."""
     configs = [Path(c) for c in configs]
-    models = model.models
+    models = list(model.models if steps is None else steps)
     calibrated = sorted(config.run.calibrate_models, key=models.index)
     first, last = models.index(calibrated[0]), models.index(calibrated[-1])
     rounds = config.run.global_iterations
@@ -181,14 +179,14 @@ def run_calibration(config: CalibrationConfig, model: ModelRun, configs: Sequenc
     if restart.action == "finish":
         logger.info("calibration: %d rounds done, %d asked for: running the model with its coefficients as they are",
                     restart.completed, rounds)
-        end = model.run(models)
+        end = model.run(models, start)
         finish(restart.completed, bool(progress.get("converged")), int(progress.get("attempt", 1)), {})
         return end
     if restart.attempt > 1:
         logger.warning("calibration: an earlier run stopped in round %d: starting it again, with the coefficients in "
                        "the model's files now", restart.first_round)
 
-    before = model.run(models[:first])
+    before = model.run(models[:first], start)
     for round_ in range(restart.first_round, rounds + 1):
         attempt = restart.attempt if round_ == restart.first_round else 1
         done: dict = {}

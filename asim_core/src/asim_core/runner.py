@@ -86,7 +86,9 @@ class Runner:
         processes=None,
         skip_failed_choices: bool = False,
         fraction_of_failed_choices_allowed: float = 0.001,
+        explicit_error_terms: bool = False,
         on_step_done=None,
+        checkpoints=None,
         day_state=None,
     ):
         """
@@ -103,7 +105,10 @@ class Runner:
         failed choice is set aside instead of stopping the run (1.x's setting,
         on by default there; skipped.py), up to
         ``fraction_of_failed_choices_allowed`` of the households.
+        ``explicit_error_terms``: 1.x's use_explicit_error_terms (choices.py).
         ``on_step_done(step, seconds)``: called as each step finishes.
+        ``checkpoints``: where the tables are kept after each step
+        (``checkpoints.py``; None: they aren't).
         ``day_state``: each person's day checked after the steps that change
         tours or trips (``day_state.py``; None: not checked).
         """
@@ -111,7 +116,9 @@ class Runner:
 
         # the households set aside in this process (1.x: in a multiprocess run, each group's own)
         self.skipped = SkippedHouseholds(skip_failed_choices, fraction_of_failed_choices_allowed)
+        self.explicit_error_terms = explicit_error_terms
         self.on_step_done = on_step_done
+        self.checkpoints = checkpoints
         self.skims = skims
         self.declared_skims = declared_skims
         self.processes = processes
@@ -292,6 +299,8 @@ class Runner:
                 reloaded = False
             self.history.append(StepRecord(step, datetime.now(), {t: list(store[t].column_names) for t in written},
                                            skims))
+            if self.checkpoints is not None:
+                self.checkpoints.save(step, store, self.history, self.skipped)
 
         manifest = {
             "start": start_note,
@@ -364,7 +373,7 @@ class Runner:
         # how the step holds its skims (swappable: memory-mapped, mapped up front, or in memory)
         skims = None if self.skims is None else engine.skim_access(self.skims, needs.get(SKIMS, ()))
         ctx = StepContext(comp, store, needs, engine, self.tracer, self.base_seed, skims=skims,
-                          skipped=self.skipped,
+                          skipped=self.skipped, explicit_error_terms=self.explicit_error_terms,
                           warnings=warnings, output_dir=self.output_dir, history=self.history,
                           skim_names=_skim_file_names(self.skims), processes=self.processes)
         try:

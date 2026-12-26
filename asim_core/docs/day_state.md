@@ -134,6 +134,12 @@ only changes which modes are offered, so a trip with every mode fitting gets
 1.x's choice. Run before trip scheduling (mode before time, below), it offers
 every mode, and trip scheduling fits the departures to the modes chosen.
 
+All of this works the same with explicit error terms (`use_explicit_error_terms:
+True`): each step takes away the options that don't fit, then chooses as the rest
+of the model does. A tour or trip that chooses again among fewer options keeps the
+random numbers it had, so with error terms it changes only if its first choice was
+taken away. A tour's trips that choose again as a set draw new ones.
+
 Travel times come from the skims, as `TRAVEL_TIME` in the settings file says.
 Each mode's time is a scale, times the sum of its skims, plus a fixed number
 of minutes.

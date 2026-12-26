@@ -61,7 +61,9 @@ import numpy as np
 import pandas as pd
 
 from . import day_state_settings
+from .choices import UTIL_MIN
 from .day_state_settings import DaySettings, Vehicles
+from .logit import walk_nests
 
 BIG = 1e9  # minutes: no bound
 # The region's time periods (network_los.yaml: skim_time_periods' period_minutes and time_window): tours'
@@ -555,55 +557,36 @@ class TripFit:
             ok[ok] = ~self.first[nxt[ok]]
             ready[nxt[ok]] = leave[ok] + trip_minutes[trips[ok]] + self.day.dwell
 
-    def choose(self, engine, utils, probs, bad, logsums, rands, purposes, nests_of, alternatives):
-        """Trip mode choice's choices, made in the order of each person's day: the trips at each place in
-        their days, the modes too slow for their room taken away (``only_fitting``), with each trip's own
-        utilities and random draw. Returns the choices (positions in ``alternatives``), logsums and the
-        number of trips offered fewer modes."""
-        n = len(rands)
-        choices = np.full(n, -1, dtype=np.int64)
-        logsums = np.array(logsums, copy=True)
-        trip_minutes = np.zeros(n)
+    def choose_in_time(self, choices, logsums, utils, purposes, alternatives, nests_of, choose_again) -> int:
+        """Trip mode choice's ``choices`` (positions in ``alternatives``) and ``logsums`` with the trips that
+        were offered a mode too slow for their room choosing again without those (``only_fitting``), in place,
+        in the order of each person's day. ``utils``: every trip's; ``choose_again(purpose, trips, utils)``:
+        their ``Choice``, with the random numbers of their first. Returns the number of trips."""
         names = np.asarray(alternatives, dtype=object)
+        trip_minutes = np.zeros(len(choices))
         narrowed = 0
-
-        def pick(rows, room):
-            nonlocal narrowed
-            for purpose in pd.unique(purposes[rows]):
-                same = purposes[rows] == purpose
-                r = rows[same]
-                fits = self.fits(r, room[same], alternatives)
-                p, _, ls, n_ = only_fitting(engine, utils[r], probs[r], bad[r], logsums[r], fits, alternatives,
-                                            nests_of(purpose))
-                choices[r] = np.where(bad[r], 0, engine.choose(p, rands[r]))
-                logsums[r] = ls
-                narrowed += int(n_.sum())
-            trip_minutes[rows] = self.minutes_by(names[choices[rows]], rows)
-
-        for trips, room in self.in_day_order(np.ones(n, dtype=bool), trip_minutes):
-            pick(trips, room)
-        rest = np.flatnonzero(choices < 0)  # trips in no one's day (none expected): as 1.x
-        if len(rest):
-            choices[rest] = np.where(bad[rest], 0, engine.choose(probs[rest], rands[rest]))
-        return choices, logsums, narrowed
+        for trips, room in self.in_day_order(np.ones(len(choices), dtype=bool), trip_minutes):
+            for purpose in pd.unique(purposes[trips]):
+                same = purposes[trips] == purpose
+                rows = trips[same]
+                offered, fewer = only_fitting(utils[rows], self.fits(rows, room[same], alternatives), alternatives,
+                                              nests_of(purpose))
+                if fewer.any():
+                    choice = choose_again(purpose, rows[fewer], offered[fewer])
+                    choices[rows[fewer]], logsums[rows[fewer]] = choice.positions, choice.logsums
+                    narrowed += int(fewer.sum())
+            trip_minutes[trips] = self.minutes_by(names[choices[trips]], trips)
+        return narrowed
 
 
-def only_fitting(engine, utils, probs, bad, logsums, fits, alternatives, nests):
-    """FEASIBLE_ONLY on a mode choice: the modes that don't fit (``fits`` False) taken away (a utility of
-    -999, as 1.x's specs make a mode unavailable), for the rows where a usable mode is left; the other
-    rows keep 1.x's options. Returns probabilities, unusable rows, logsums and the rows narrowed."""
-    narrow = ~fits.all(axis=1) & ~bad
-    if not narrow.any():
-        return probs, bad, logsums, narrow
-    u = np.array(utils[narrow], dtype=np.float64, copy=True)
-    u[~fits[narrow]] = -999.0
-    p, b, ls = engine.nested_probabilities(u, alternatives, nests)
-    rows = np.flatnonzero(narrow)[~b]
-    probs, logsums = np.array(probs, copy=True), np.array(logsums, copy=True)
-    probs[rows], logsums[rows] = p[~b], ls[~b]
-    narrowed = np.zeros(len(narrow), dtype=bool)
-    narrowed[rows] = True
-    return probs, bad, logsums, narrowed
+def only_fitting(utils, fits, alternatives, nests) -> tuple[np.ndarray, np.ndarray]:
+    """FEASIBLE_ONLY on a mode choice: the utilities with the modes that don't fit (``fits`` False) taken away
+    (-999, as 1.x's specs make a mode unavailable), for the rows where a usable mode is left; the other rows
+    keep 1.x's options. Returns the utilities and the rows narrowed."""
+    product = {node.name: node.product for node in walk_nests(nests) if node.is_leaf}
+    usable = utils > UTIL_MIN * np.array([product[a] for a in alternatives])  # (a nest divides them by its product)
+    narrowed = ~fits.all(axis=1) & (usable & fits).any(axis=1) & ~np.isnan(utils).any(axis=1)
+    return np.where(narrowed[:, None] & ~fits, -999.0, utils), narrowed
 
 
 class StopFit:

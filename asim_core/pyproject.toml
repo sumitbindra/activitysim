@@ -25,6 +25,8 @@ dependencies = [
 test = ["pytest", "hypothesis[numpy,pandas] >= 6.100"]
 # only for importing skims from OMX (HDF5) files, once per skim file
 omx = ["tables >= 3.9"]
+# only for sensitivity tests (sensitivity.yaml): which runs to make, and the meta-model
+sensitivity = ["scipy", "scikit-learn"]
 # only for a calibration's plots; without it they are left out
 calibration = ["matplotlib"]
 # only for steps run with ActivitySim 1.x's own code (bridge.py): a region's own steps, and steps

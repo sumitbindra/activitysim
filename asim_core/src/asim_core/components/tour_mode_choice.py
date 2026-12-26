@@ -56,6 +56,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from ..choices import Choice
 from ..component import SKIMS, Component, MissingInputError, Needs, StepContext
 from ..day_state import TourModeFit, load as load_day_state, only_fitting
 from ..logit import FormulaValues
@@ -537,8 +538,8 @@ class TourModeChoiceModel:
         a draw, as 1.x broadcasts them. ``channel``: the random stream (tours,
         or persons in location choice).
 
-        Returns logsums, or (utilities, probabilities, unusable rows,
-        logsums, preprocessor values).
+        Returns logsums, or (utilities, preprocessor values): ``choose``
+        makes the choices.
         """
         if segment not in self.segments:
             raise ValueError(f"tour mode choice: no coefficients for segment '{segment}' "
@@ -587,8 +588,12 @@ class TourModeChoiceModel:
             utils = ctx.engine.utilities(FormulaValues(seg["terms"], c, s, k), seg["coef"], n)
         if logsums_only:
             return ctx.engine.nested_logsums(utils, self.alternatives, seg["nests"])
-        probs, bad, logsums = ctx.engine.nested_probabilities(utils, self.alternatives, seg["nests"])
-        return utils, probs, bad, logsums, pre_values
+        return utils, pre_values
+
+    def choose(self, ctx: StepContext, utils, segment: str, channel: str, ids, drawn=None) -> Choice:
+        """A mode for each row, with its logsum (``drawn``: the random numbers of the rows' earlier choice)."""
+        return ctx.choose(utils, channel, ids, alternatives=self.alternatives, nests=self.segments[segment]["nests"],
+                          logsums=True, drawn=drawn)
 
 
 def tour_mode_choice(configs_dirs: Sequence[str | Path],
@@ -787,23 +792,21 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
                 rows = active[purposes[active] == seg_purpose]
                 seg_ids = ids[rows]
                 c = {k: v[rows] for k, v in cols.items() if not (purpose is not None and k == "tour_purpose")}
-                utils, probs, bad, seg_logsums, pre_values = model.evaluate(
-                    ctx, bound, c, len(rows), seg_purpose, seg_ids)
+                utils, pre_values = model.evaluate(ctx, bound, c, len(rows), seg_purpose, seg_ids)
                 if mode_fit is not None:
-                    utils, probs, bad, seg_logsums = _in_time(ctx, mode_fit, table_rows[rows], seg_purpose, utils,
-                                                              probs, bad, seg_logsums)
+                    utils = _in_time(ctx, mode_fit, table_rows[rows], seg_purpose, utils)
+                choice = model.choose(ctx, utils, seg_purpose, CHANNEL, seg_ids)
+                bad = choice.bad
                 if bad.any():  # 1.x: skipped with their households, or the step stops
                     ctx.failed_choices(f"{step}: {int(bad.sum())} '{seg_purpose}' tours have no usable "
                                        f"probabilities, e.g. tour IDs {seg_ids[bad][:5].tolist()}",
                                        table="tours", ids=seg_ids[bad])
-                rands = ctx.random.uniform(CHANNEL, seg_ids)
-                seg_choices = np.where(bad, 0, ctx.engine.choose(probs, rands))
-                choices[rows] = seg_choices
-                logsums[rows] = seg_logsums
+                choices[rows] = choice.positions
+                logsums[rows] = choice.logsums
                 local = np.flatnonzero(np.isin(rows, traced))
                 if len(local):
                     _trace(ctx, label + seg_purpose, seg_ids, local, pre_values, bound.preprocessor, utils,
-                           probs, seg_logsums, rands, seg_choices, alternatives)
+                           choice, alternatives)
 
         lot_bound = resolved.get("lot_bound") if category is None else None
         if lot_bound is None:
@@ -846,13 +849,12 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
             out[model.logsum_column] = lv
         return _annotated(ctx, out)
 
-    def _in_time(ctx, mode_fit, rows, seg_purpose, utils, probs, bad, logsums):
+    def _in_time(ctx, mode_fit, rows, seg_purpose, utils):
         """day_state (FEASIBLE_ONLY): the modes too slow for the tours' hours taken away, where one is left."""
-        fits = mode_fit.fits(rows, alternatives)
-        probs, bad, logsums, narrowed = only_fitting(ctx.engine, utils, probs, bad, logsums, fits, alternatives,
-                                                     model.segments[seg_purpose]["nests"])
+        utils, narrowed = only_fitting(utils, mode_fit.fits(rows, alternatives), alternatives,
+                                       model.segments[seg_purpose]["nests"])
         day.note(ctx.step, tours=len(rows), offered_fewer_modes=narrowed.sum())
-        return np.where(fits | ~narrowed[:, None], utils, -999.0), probs, bad, logsums
+        return utils
 
     def _annotated(ctx, out):
         """The step's columns, and the annotations' (1.x's annotate_tables, on the whole tours table)."""
@@ -911,23 +913,19 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
         for seg_purpose in sorted(set(purposes)):
             r = np.flatnonzero(purposes == seg_purpose)
             c = {k: v[r] for k, v in cols.items() if not (purpose is not None and k == "tour_purpose")}
-            utils, probs, bad, seg_logsums, pre_values = model.evaluate(ctx, bound, c, len(r), seg_purpose, ids[r])
+            utils, pre_values = model.evaluate(ctx, bound, c, len(r), seg_purpose, ids[r])
             if gone.any() or added.any():
                 utils = np.array(utils, dtype=np.float64, copy=True) + added
                 utils[:, gone] = -999.0
-                probs, bad, seg_logsums = ctx.engine.nested_probabilities(
-                    utils, alternatives, model.segments[seg_purpose]["nests"])
             if mode_fit is not None:
-                utils, probs, bad, seg_logsums = _in_time(ctx, mode_fit, rows[r], seg_purpose, utils, probs, bad,
-                                                          seg_logsums)
-            rands = ctx.random.uniform(CHANNEL, ids[r])
-            chosen = np.where(bad, 0, ctx.engine.choose(probs, rands))
-            modes[r] = np.where(bad, None, names[chosen])
-            logsums[r] = np.where(bad, np.nan, seg_logsums)
+                utils = _in_time(ctx, mode_fit, rows[r], seg_purpose, utils)
+            choice = model.choose(ctx, utils, seg_purpose, CHANNEL, ids[r])
+            modes[r] = np.where(choice.bad, None, names[choice.positions])
+            logsums[r] = np.where(choice.bad, np.nan, choice.logsums)
             local = np.flatnonzero(np.isin(r, traced))
             if len(local):
-                _trace(ctx, f"{label}.{seg_purpose}", ids[r], local, pre_values, bound.preprocessor, utils, probs,
-                       seg_logsums, rands, chosen, alternatives)
+                _trace(ctx, f"{label}.{seg_purpose}", ids[r], local, pre_values, bound.preprocessor, utils, choice,
+                       alternatives)
         return modes, logsums
 
     provides = {"tours": list(made_columns)}
@@ -1101,8 +1099,7 @@ def _assign(old, new):
     return new
 
 
-def _trace(ctx, purpose, seg_ids, local, pre_values, preprocessor, utils, probs, logsums, rands,
-           choices, alts, id_name: str = "tour_id"):
+def _trace(ctx, purpose, seg_ids, local, pre_values, preprocessor, utils, choice, alts, id_name: str = "tour_id"):
     if preprocessor is not None:
         rows = []
         for r in local:
@@ -1111,8 +1108,8 @@ def _trace(ctx, purpose, seg_ids, local, pre_values, preprocessor, utils, probs,
         ctx.tracer.write(ctx.step, f"{purpose}.preprocessor", [id_name, "variable", "value"], rows)
     header = ([id_name] + [f"utility_{a}" for a in alts] + [f"probability_{a}" for a in alts]
               + ["logsum", "random_draw", "choice"])
-    rows = [[seg_ids[r]] + list(utils[r]) + list(probs[r]) + [logsums[r], rands[r, 0], alts[choices[r]]]
-            for r in local]
+    rows = [[seg_ids[r]] + list(utils[r]) + list(choice.probs[r])
+            + [choice.logsums[r], choice.rands[r, 0], alts[choice.positions[r]]] for r in local]
     ctx.tracer.write(ctx.step, f"{purpose}.choices", header, rows)
 
 

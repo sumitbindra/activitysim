@@ -269,7 +269,7 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
 
     def choose_sets(ctx: StepContext, ids, chains, choices, probs, fit):
         """``choices`` with the tours whose trips don't work for their car choosing again, each as one set."""
-        from ..car_chains import choose_together
+        from ..car_chains import choose_together, log_odds
 
         names_ = np.asarray(alternatives, dtype=object)
         choices = np.array(choices, copy=True)
@@ -287,8 +287,8 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
                 minutes[trips] = fit.minutes_by(names_[choices[trips]], trips)
 
         first = choices.copy()
-        n = choose_together(chains, choices, probs, what, ctx.engine.choose,
-                            lambda rows: ctx.random.uniform(CHANNEL, ids[rows]), in_order,
+        n = choose_together(chains, choices, probs, what, lambda trips, odds: ctx.choose(
+                                log_odds(odds), CHANNEL, ids[trips]).positions, in_order,
                             None if fit is None else lambda trips, room: fit.fits(trips, room, alternatives))
         logger.info("%s: TRIP_MODES_TOGETHER: of %d tours with a car, %d work as their trips first chose; %d chose "
                     "again as a set (%d trips changed mode; %d tours can't use their car); %d have no set that works",
@@ -329,39 +329,36 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
             offered[np.ix_(aboard, ~np.isin(alternatives, drop_offs.shared))] = False
             logger.info("%s: SCHOOL_DROP_OFFS_BY_CAR: %d trips of drive-to-transit tours with a child aboard are "
                         "shared rides", STEP, len(aboard))
-        all_rands = None
-        if fit is not None or together:  # every trip's utilities and draw, then the choices
-            k = len(alternatives)
-            all_utils, all_probs = np.zeros((len(ids), k)), np.zeros((len(ids), k))
-            all_bad = np.zeros(len(ids), dtype=bool)
+        # what the trips that choose again need, a row per trip: utilities and random numbers; odds
+        all_utils = np.zeros((len(ids), len(alternatives))) if fit is not None else None
+        all_probs = np.zeros((len(ids), len(alternatives))) if together else None
+        drawn = None
 
-        def evaluate(these):  # the trips' (a mask) utilities, odds and logsums, by purpose; and choices
+        def evaluate(these):  # the choices and logsums of the trips in ``these`` (a mask), by purpose
             for purpose in order:  # 1.x: groupby on the category (observed values, category order)
                 evaluate_purpose(purpose, np.flatnonzero(these & (purposes == purpose)))
 
         def evaluate_purpose(purpose, rows):
-            nonlocal all_rands
+            nonlocal drawn
             if not len(rows):
                 return
             seg_ids = ids[rows]
             c = {k: v[rows] for k, v in cols.items()}
-            utils, probs, bad, seg_logsums, _ = model.evaluate(ctx, bound, c, len(rows), purpose, seg_ids,
-                                                                channel=CHANNEL)
+            utils, _ = model.evaluate(ctx, bound, c, len(rows), purpose, seg_ids, channel=CHANNEL)
+            if together:
+                utils, _ = only_fitting(utils, offered[rows], alternatives, model.segments[purpose]["nests"])
+            choice = model.choose(ctx, utils, purpose, CHANNEL, seg_ids)
+            bad = choice.bad
             if bad.any():  # 1.x: skipped with their households, or the step stops
                 ctx.failed_choices(f"{STEP}: {int(bad.sum())} '{purpose}' trips have no usable probabilities, "
                                    f"e.g. {seg_ids[bad][:5].tolist()}", table="trips", ids=seg_ids[bad])
+            choices[rows], logsums[rows] = choice.positions, choice.logsums
+            if fit is not None:
+                if drawn is None:  # (as many per trip as a choice takes)
+                    drawn = np.zeros((len(ids), choice.drawn.shape[1]))
+                all_utils[rows], drawn[rows] = utils, choice.drawn
             if together:
-                probs, _, seg_logsums, gone = only_fitting(ctx.engine, utils, probs, bad, seg_logsums, offered[rows],
-                                                           alternatives, model.segments[purpose]["nests"])
-                utils = np.where(gone[:, None] & ~offered[rows], -999.0, utils)
-            rands = ctx.random.uniform(CHANNEL, seg_ids)
-            if fit is not None or together:
-                if all_rands is None:  # the draws as the model takes them (one row per trip)
-                    all_rands = np.zeros((len(ids),) + np.shape(rands)[1:])
-                all_utils[rows], all_probs[rows], all_bad[rows], all_rands[rows] = utils, probs, bad, rands
-            else:
-                choices[rows] = np.where(bad, 0, ctx.engine.choose(probs, rands))
-            logsums[rows] = seg_logsums
+                all_probs[rows] = choice.probs
             if keep_cols:
                 kept.append(pd.DataFrame({k: (c[k] if np.ndim(c[k]) else np.full(len(rows), c[k]))
                                           for k in keep_cols}, index=pd.Index(seg_ids)))
@@ -375,12 +372,12 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
                 cols["tour_mode"][on.index] = on.to_numpy()
                 evaluate(again)
         if fit is not None:
-            choices, logsums, narrowed = fit.choose(ctx.engine, all_utils, all_probs, all_bad, logsums, all_rands,
-                                                    purposes, lambda p_: model.segments[p_]["nests"], alternatives)
+            narrowed = fit.choose_in_time(
+                choices, logsums, all_utils, purposes, alternatives, lambda purpose: model.segments[purpose]["nests"],
+                lambda purpose, trips, utils: model.choose(ctx, utils, purpose, CHANNEL, ids[trips],
+                                                           drawn=drawn[trips]))
             logger.info("%s: FEASIBLE_ONLY: %d trips offered only the modes that reach the next trip in time",
                         STEP, narrowed)
-        elif together:
-            choices = np.where(all_bad, 0, ctx.engine.choose(all_probs, all_rands)) if len(ids) else choices
         if together and len(chains):
             choices = choose_sets(ctx, ids, chains, choices, all_probs, fit)
         if (choices < 0).any():
@@ -493,26 +490,21 @@ def trip_mode_choice(configs_dirs: Sequence[str | Path], settings_file: str = "t
             if not len(r):
                 continue
             c = {key: v[r] for key, v in cols.items()}
-            utils, probs, bad, seg_logsums, pre_values = model.evaluate(ctx, bound, c, len(r), purpose, trip_ids[r],
-                                                                        channel=CHANNEL)
+            utils, pre_values = model.evaluate(ctx, bound, c, len(r), purpose, trip_ids[r], channel=CHANNEL)
             if gone[r].any() or added[r].any():
                 utils = np.array(utils, dtype=np.float64, copy=True) + added[r]
                 utils[gone[r]] = -999.0
-                probs, bad, seg_logsums = ctx.engine.nested_probabilities(utils, alternatives,
-                                                                          model.segments[purpose]["nests"])
             if fit is not None:  # day_state FEASIBLE_ONLY, after the caller's changes: the room left by the trips'
                 # modes as they are now
                 fits = fit.fits(rows[r], room[rows[r]], alternatives)
-                probs, bad, seg_logsums, _ = only_fitting(ctx.engine, utils, probs, bad, seg_logsums, fits,
-                                                          alternatives, model.segments[purpose]["nests"])
-            rands = ctx.random.uniform(CHANNEL, trip_ids[r])
-            chosen = np.where(bad, 0, ctx.engine.choose(probs, rands))
-            modes[r] = np.where(bad, None, names_[chosen])
-            logsums[r] = np.where(bad, np.nan, seg_logsums)
+                utils, _ = only_fitting(utils, fits, alternatives, model.segments[purpose]["nests"])
+            choice = model.choose(ctx, utils, purpose, CHANNEL, trip_ids[r])
+            modes[r] = np.where(choice.bad, None, names_[choice.positions])
+            logsums[r] = np.where(choice.bad, np.nan, choice.logsums)
             local = np.flatnonzero(np.isin(r, traced))
             if len(local):
-                _trace(ctx, f"{label}.{purpose}", trip_ids[r], local, pre_values, bound.preprocessor, utils, probs,
-                       seg_logsums, rands, chosen, alternatives, id_name="trip_id")
+                _trace(ctx, f"{label}.{purpose}", trip_ids[r], local, pre_values, bound.preprocessor, utils, choice,
+                       alternatives, id_name="trip_id")
         return modes, logsums
 
     provides = {"trips": [model.choice_column] + ([logsum_column] if logsum_column else [])
