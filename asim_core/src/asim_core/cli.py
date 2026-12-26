@@ -39,6 +39,8 @@ from pathlib import Path
 
 THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",
                     "VECLIB_MAXIMUM_THREADS", "NUMBA_NUM_THREADS")
+# why a calibration isn't followed by sensitivity tests
+NO_TESTS = "no sensitivity.yaml in the configs folders has inputs to test (docs/calibrate_and_test.md)"
 
 
 def _add_model_args(p: argparse.ArgumentParser) -> None:
@@ -334,6 +336,30 @@ def _calibrates(args, configs) -> bool:
     return bool(read_settings(configs, FILE_NAME, mandatory=False).get("enable")) and not getattr(args, "test", False)
 
 
+def _run_untested(args, configs, output_dir, run, calibrates: bool) -> int:
+    """Run the model (``run``) without sensitivity tests, and say so if it was calibrated."""
+    from . import log
+
+    logger = log.setup()
+    if not calibrates:
+        from .sensitivity.record import say_what_was_tested
+
+        say_what_was_tested(configs, args.settings_file)
+        return run()
+    logger.warning("calibration: how the model responds won't be tested: %s", NO_TESTS)
+    status = run()
+    if status:
+        return status
+    try:
+        from .sensitivity.orchestrator import report_without_tests
+    except ImportError:  # the page needs the sensitivity extra; the calibration doesn't
+        logger.warning("calibration: how the model responds wasn't tested: %s", NO_TESTS)
+    else:
+        logger.warning("calibration: how the model responds wasn't tested: %s. The report is %s", NO_TESTS,
+                       report_without_tests(configs, output_dir))
+    return 0
+
+
 def _run_sensitivity(args, configs, data_dirs, output_dir, start_dir, run) -> int:
     """Run the model (``run``), or its sensitivity tests in its place. A run that calibrates the model tests it
     too: before the calibration and after it, with one report of both."""
@@ -341,10 +367,7 @@ def _run_sensitivity(args, configs, data_dirs, output_dir, start_dir, run) -> in
     try:
         tests = _sensitivity(args, configs, data_dirs)
         if tests is None:
-            from .sensitivity.record import say_what_was_tested
-
-            say_what_was_tested(configs, args.settings_file)
-            return run()
+            return _run_untested(args, configs, output_dir, run, calibrates)
         orchestrator, model, config = tests
         if calibrates:  # (and what would stop the tests after it is found now, before the long part)
             orchestrator.before_calibration(model, config, args, output_dir, start_dir, _processes(args, model.top))
@@ -468,6 +491,8 @@ def _check_model(args, settings_dir: Path) -> int:
                     first = orchestrator.number_of_runs(config.before_calibration())
                     runs = f"{first} runs of the model before the calibration, and {runs}"
             lines.append(f"\nSensitivity tests (sensitivity.yaml) are on: {runs}" + "".join(f"\n  {s}" for s in said))
+        elif calibration is not None:
+            lines.append(f"\nSensitivity tests: how the calibrated model responds won't be tested: {NO_TESTS}")
     except RuntimeError as err:
         lines.append(f"\nSensitivity tests (sensitivity.yaml) can't run: {err}")
         status = 1

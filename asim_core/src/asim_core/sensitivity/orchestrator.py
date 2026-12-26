@@ -114,6 +114,13 @@ def before_calibration(
         )
 
 
+def report_without_tests(configs: list[Path], output: Path) -> Path:
+    """The report of a calibration that no tests came with: what it did, and that nothing was tested."""
+    both, page = read_calibrated(read_calibration_settings(configs), configs, output), output.resolve() / REPORT
+    _write(page, both.without_tests())
+    return page.with_suffix(".html")
+
+
 def _write(page: Path, html: str) -> None:
     """The report as a page, and the same as text."""
     page.with_suffix(".html").write_text(html, encoding="utf-8")

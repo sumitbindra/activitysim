@@ -44,7 +44,7 @@ def _config(**changes) -> SensitivityConfig:
     [
         ({**TESTS}, False, True, True),
         ({**TESTS, "enable": True}, True, True, True),
-        ({**TESTS, "enable": True, "after_calibration": False}, True, False, True),
+        ({**TESTS, "enable": False}, False, True, True),  # nothing turns them off after a calibration
         ({"enable": False}, False, False, None),  # no tests in it
     ],
 )
@@ -363,18 +363,21 @@ TARGET = "one car,coef_cars1_asc,households.auto_ownership.eq(1).mean(),0.5,FALS
 HEADER = "description,coefficient,model_value,target_value,hold_fast,min,max,damping,method,tolerance\n"
 
 
-def _start(folder: Path, *more: str, **sensitivity) -> tuple[subprocess.Popen, Path]:
+def _start(
+    folder: Path, *more: str, command: str = "run", tests: bool = True, **sensitivity
+) -> tuple[subprocess.Popen, Path]:
     """The run command, with the calibration and these changes to sensitivity.yaml."""
     configs = folder / "configs"
     if not configs.exists():
         configs.mkdir(parents=True)
         for name, content in FILES.items():
             content = {**content, **sensitivity} if name == "sensitivity.yaml" else content
-            (configs / name).write_text(yaml.safe_dump(content, sort_keys=False))
+            if tests or name != "sensitivity.yaml":
+                (configs / name).write_text(yaml.safe_dump(content, sort_keys=False))
         (configs / "targets.csv").write_text(HEADER + TARGET)
         (configs / COEFFICIENTS).write_text((MTC / "configs" / COEFFICIENTS).read_text())
     folders = ["-c", configs, "-c", MTC / "configs", "-d", MTC / "data", "-o", folder / "output"]
-    line = [sys.executable, "-m", "asim_core", "run", *map(str, folders), *more]
+    line = [sys.executable, "-m", "asim_core", command, *map(str, folders[: None if command == "run" else -2]), *more]
     return subprocess.Popen(line, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True), folder
 
 
@@ -396,13 +399,18 @@ def test_a_calibration_is_tested_by_itself(tmp_path):
     started = [
         _start(tmp_path / "one"),
         _start(tmp_path / "two", "-m", "2"),
-        _start(tmp_path / "without", after_calibration=False),
+        _start(tmp_path / "without", tests=False),
     ]
     one, two, without = (_end(*run) for run in started)
     found = {_coefficient(folder) for _, folder in started}
     assert len(found) == 1 and AS_IT_IS not in found
     assert "1 of 1 targets are met, and 1 of 1 responses are as expected (before the calibration: 1 of 1)" in one
-    assert "sensitivity run" not in without and not (tmp_path / "without" / "output" / "calibration_report.md").exists()
+    # without a sensitivity.yaml it is calibrated, and says that it isn't tested: before, after, and in the report
+    assert "sensitivity run" not in without and "how the model responds won't be tested: no sensitivity.yaml" in without
+    assert "how the model responds wasn't tested: no sensitivity.yaml" in without
+    text = (tmp_path / "without" / "output" / "calibration_report.md").read_text("utf-8")
+    assert "**It matches its targets.**" in text and "**How it responds wasn't tested.**" in text
+    assert "| `coef_cars1_asc` |" in text
 
     output = tmp_path / "one" / "output"
     text, page = ((output / f"calibration_report.{kind}").read_text("utf-8") for kind in ("md", "html"))
@@ -438,6 +446,18 @@ def test_a_wrong_response_stops_a_calibration_and_can_be_tested_alone(tmp_path):
     text = (tmp_path / "stops" / "output" / "calibration_report.md").read_text("utf-8")
     assert "**The model wasn't calibrated.**" in text and "### Where to look: one car, and homes" in text
     assert "wrong way" in (tmp_path / "alone" / "output" / "sensitivity" / "report.md").read_text("utf-8")
+
+
+def test_check_says_that_a_calibration_is_tested(tmp_path):
+    started = [
+        _start(tmp_path / "with", "--no-input-checks", command="check"),
+        _start(tmp_path / "without", "--no-input-checks", command="check", tests=False),
+        _start(tmp_path / "wrong", "--no-input-checks", command="check", expect=[{**RULE, "when": "two cars"}]),
+    ]
+    tested, untested, wrong = _end(*started[0]), _end(*started[1]), _end(*started[2], status=1)
+    assert "are on: 3 runs of the model before the calibration, and up to 3 runs of the model after" in tested
+    assert "how the calibrated model responds won't be tested: no sensitivity.yaml" in untested
+    assert "can't run: sensitivity.yaml: expect: there is no input two cars" in wrong
 
 
 def test_tests_without_a_file(tmp_path):

@@ -17,7 +17,7 @@ from ..calibration.targets import Coefficients, read_targets
 from ..spec.legacy import read_settings
 from .expect import AS_EXPECTED, NOT_KNOWN, Verdict
 from .meta_model import number
-from .report import _row, _table
+from .report import _row, _table, page
 from .settings import SensitivityConfig
 
 REPORT = "calibration_report"
@@ -65,6 +65,16 @@ class Calibrated:
     def html(self, config: SensitivityConfig, verdicts: list[Verdict]) -> str:
         items = "".join(f"<li>{said}</li>" for said in [*self._targets(), *self._responses(config, verdicts)])
         return f"<h2>In short</h2><ul>{items}</ul>{self._table()}"
+
+    def without_tests(self) -> str:
+        """The whole page of a calibration that no tests came with."""
+        said = (
+            "<b>How it responds wasn't tested.</b> No sensitivity.yaml in the configs folders has inputs to test. A "
+            "model that meets its targets can still respond the wrong way when something changes. To test it now, add "
+            "the file, and give the same command with --test."
+        )
+        items = "".join(f"<li>{s}</li>" for s in [*self._targets(), said])
+        return page("Calibration, without sensitivity tests", f"<h2>In short</h2><ul>{items}</ul>{self._table()}")
 
     def _targets(self) -> list[str]:
         if self.stopped:

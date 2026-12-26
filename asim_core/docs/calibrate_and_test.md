@@ -15,6 +15,10 @@ So a run that calibrates the model also tests it, by itself:
    expected, before the calibration and after it, and which coefficients to
    look at if one isn't.
 
+The tests always come with a calibration: there is no setting that turns them
+off. The other way round, you can run the tests by themselves, without a
+calibration ([part 4](#4-test-without-calibrating)).
+
 The report is written twice with the same content: `calibration_report.html`
 for people, and `calibration_report.md` as plain text, for an AI agent or a
 terminal.
@@ -273,6 +277,10 @@ configs`. An ordinary run leaves that folder out.
 | `sensitivity.yaml` | How the model should respond. |
 | `settings.yaml` | Optional: `inherit_settings: True` and a smaller `households_sample_size`. |
 
+Without a `sensitivity.yaml` that has inputs, there is nothing to test. The
+calibration still runs, as ActivitySim 1.x's does, but the log warns at the start
+and at the end that nothing was tested, and so does the report.
+
 A `sensitivity.yaml` with one rule:
 
 ```yaml
@@ -344,9 +352,8 @@ Other settings of `sensitivity.yaml`:
 
 | Setting | What it does |
 |---|---|
-| `after_calibration: False` | A calibration isn't tested by itself. |
 | `stop_if_wrong: True` | A response that isn't as expected is an error, not a warning. The run ends with exit code 1, and a wrong response before the calibration stops it before any coefficient is changed. |
-| `enable: True` | Every run is these tests, also one that calibrates nothing, as with `--test`. |
+| `enable: True` | Every run is these tests, as with `--test`. A run that calibrates makes them either way. |
 | `runs: together`, `checks` | Runs with every input varied at once, after the calibration, for the meta-model: how much each input matters. Without `together`, 10 for each input. |
 
 `-m 4` runs the model in 4 processes, as in any other run, with the same
@@ -368,6 +375,7 @@ What to do with them:
 | Targets | Responses | What it means |
 |---|---|---|
 | met | as expected | The model matches today and responds as you said it should. |
+| met | not tested | Only half of the answer. Add a `sensitivity.yaml`, and run with `--test`. |
 | met | wrong before and after | Something was wrong before the calibration: an estimated coefficient, a unit, the data. Calibrating again doesn't repair it. Look at the coefficients under *Where to look*. |
 | met | as expected before, wrong after | The calibration did it. Look at the coefficients that moved most, and at their limits in the targets file. |
 | not met | any | See the report: more runs of the step can help, or a coefficient is at its limit and the target may not fit the model. |
@@ -405,6 +413,7 @@ The rules are yours. A wrong response can also mean that the rule is wrong.
 |---|---|
 | `they need sklearn` (or `scipy`) | Install the `sensitivity` extra: `uv pip install "./asim_core[sensitivity]"`. |
 | `OMX files need PyTables` | Install the `omx` extra in the same way. |
+| `how the model responds won't be tested` | A calibration without tests. Add a `sensitivity.yaml` ([part 6](#6-use-it-with-your-own-model)). |
 | `there is no sensitivity.yaml in the configs folders` | `--test` needs one. Name its folder with `-c`. |
 | `input ...: no column ... (there are ...)` | The name isn't in the file. Take one from the list in the message. |
 | `output ...: the model's settings have no step ... in models` | `step` has to be a name in `models` in `settings.yaml`. |
@@ -435,4 +444,4 @@ uv pip install --python asim_env -e "./asim_core[test]"
 python -m pytest -o addopts= -q asim_core/tests/test_calibrate_and_test.py
 ```
 
-It takes about half a minute, and ends with `22 passed`.
+It takes under a minute, and ends with `23 passed`.

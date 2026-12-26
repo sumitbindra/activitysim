@@ -497,6 +497,18 @@ def _where_to_look(verdicts: list) -> str:
     return text
 
 
+def page(name: str, content: str) -> str:
+    """The page around its content. Both are HTML."""
+    light, dark = (COLORS[0].format(*c) for c in COLORS[1:])
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta '
+        'name="viewport" content="width=device-width,initial-scale=1">'
+        f"<title>{name}</title><style>:root{{{light};color-scheme:light dark}}"
+        f"@media(prefers-color-scheme:dark){{:root{{{dark}}}}}{CSS}</style></head>"
+        f"<body><main><h1>{name}</h1>{content}</main></body></html>\n"
+    )
+
+
 def html(
     config: SensitivityConfig,
     plan: pd.DataFrame,
@@ -523,7 +535,6 @@ def html(
     answers = "".join(map(_answer, found.answers)) if found else ""
     if answers:
         answers = f"<h2>What leads to the results you asked about</h2>{answers}"
-    light, dark = (COLORS[0].format(*c) for c in COLORS[1:])
     name, about, meta_model, files = escape(config.scope.name), "", "", ""
     says = "This report shows what the model does with these inputs. Whether that is right is for the reader to judge."
     if calibrated:
@@ -536,18 +547,14 @@ def html(
         files = calibrated.files_behind
     if (plan.kind == "together").any() or not calibrated:
         meta_model = _meta_model(config, outputs, found)
-    return (
-        '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta '
-        'name="viewport" content="width=device-width,initial-scale=1">'
-        f"<title>{name}</title><style>:root{{{light};color-scheme:light dark}}"
-        f"@media(prefers-color-scheme:dark){{:root{{{dark}}}}}{CSS}</style></head>"
-        f"<body><main><h1>{name}</h1><p>{escape(config.scope.desc)}</p>"
+    return page(
+        name,
+        f"<p>{escape(config.scope.desc)}</p>"
         f'<p class="sub">{about}{len(plan)} runs of the model: {made}. '
         f"{_sample(households or [], all_households)} {says}</p>"
         f"{calibrated.html(config, expected or []) if calibrated else ''}"
         f"{_expected(config, expected or [], calibrated and not calibrated.stopped and calibrated.before)}"
         f"{_facts(curves, outputs)}{answers}{meta_model}"
         f"{_one_at_a_time(curves, outputs)}{_together(plan, results, outputs)}"
-        f"{_what_changes(config)}{_runs(config, plan, results, outputs)}{files}"
-        "</main></body></html>\n"
+        f"{_what_changes(config)}{_runs(config, plan, results, outputs)}{files}",
     )

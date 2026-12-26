@@ -253,7 +253,7 @@ which coefficients, formulas or settings changed since.
 sensitivity testing (proposed, not in a release yet) reads the same file, and
 makes the same runs, with the same results and report. What is different here:
 
-- **`expect`**, `step`, `stop_if_wrong` and `after_calibration` aren't in 1.x's.
+- **`expect`**, `step` and `stop_if_wrong` aren't in 1.x's.
 - **Travel times** are converted from OMX once for all the runs that don't
   change them. A run that does change them converts its own.
 - `asim_core check` reads the file too, and finds a wrong address, a range
@@ -294,8 +294,11 @@ report of both: `output/calibration_report.html`, and the same as plain text in
 `output/calibration_report.md`. It says which targets are met, which responses
 are as expected, and whether a wrong one was there before the calibration or
 came with it. [docs/calibrate_and_test.md](docs/calibrate_and_test.md) is a
-guide with an example to run, step by step. `after_calibration: False` in
-`sensitivity.yaml` turns it off. (1.x's stops when both files are on.)
+guide with an example to run, step by step. There is no setting that turns the
+tests off: a calibration without a `sensitivity.yaml` runs as 1.x's does, but
+says in its log and its report that nothing was tested. `asim_core run --test`
+does the opposite: only the tests, with no calibration. (1.x's stops when both
+files are on.)
 
 What to know next to 1.x:
 

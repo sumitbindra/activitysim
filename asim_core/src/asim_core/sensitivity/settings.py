@@ -266,11 +266,8 @@ class SensitivityConfig(_Settings):
     """Top-level sensitivity testing configuration."""
 
     enable: bool = False
-    """Whether a run is these tests, instead of one run of the model."""
-
-    after_calibration: bool = True
-    """Whether a run that calibrates the model also makes these tests, before it and after,
-    whatever ``enable`` says."""
+    """Whether a run is these tests, instead of one run of the model. A run that calibrates
+    the model always makes them too, whatever this says."""
 
     stop_if_wrong: bool = False
     """Whether a response that isn't as expected is an error, instead of a warning. If one
@@ -347,13 +344,10 @@ def read_sensitivity_settings(
     configs: Sequence[str | Path], calibrates: bool = False, asked: bool = False
 ) -> SensitivityConfig | None:
     """The run's sensitivity tests; None without a sensitivity.yaml, or with ``enable: False``. A run that
-    ``calibrates`` the model has them unless the file says ``after_calibration: False``, and one that was
-    ``asked`` for them (run --test) always does."""
+    ``calibrates`` the model, or that was ``asked`` for them (run --test), has them whatever ``enable`` says."""
     raw = read_settings(configs, SENSITIVITY_SETTINGS_FILE_NAME, mandatory=False)
-    if asked:
+    if asked or (calibrates and raw.get("inputs")):  # (a file can be there with no tests in it)
         raw["enable"] = True
-    elif calibrates:  # a file without tests in it asks for none
-        raw["enable"] = raw.get("after_calibration", True) and bool(raw.get("enable") or raw.get("inputs"))
     if not raw.get("enable"):
         return None
     try:
