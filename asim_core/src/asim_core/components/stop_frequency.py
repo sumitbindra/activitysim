@@ -196,12 +196,12 @@ def stop_frequency(configs_dirs: Sequence[str | Path], settings_file: str = "sto
             c = {k: (np.asarray(plain(cols[k]))[rows] if np.ndim(cols[k]) else cols[k]) for k in columns}
             with np.errstate(divide="ignore", invalid="ignore"):
                 utils = ctx.engine.utilities(FormulaValues(terms_fn, c), coef, len(rows))
-            probs, bad = ctx.engine.probabilities(utils, shift=shift)
+            choice = ctx.choose(utils, CHANNEL, ids[rows], shift=shift)
+            bad = choice.bad
             if bad.any():  # 1.x: skipped with their households, or the step stops
                 ctx.failed_choices(f"{STEP}: {int(bad.sum())} '{value}' tours have no usable probabilities, "
                                    f"e.g. {ids[rows][bad][:5].tolist()}", table="tours", ids=ids[rows][bad])
-            rands = ctx.random.uniform(CHANNEL, ids[rows])
-            chosen[rows] = np.asarray(d.alternatives, dtype=object)[np.where(bad, 0, ctx.engine.choose(probs, rands))]
+            chosen[rows] = np.asarray(d.alternatives, dtype=object)[choice.positions]
 
         tours = ctx.table_frame("tours")
         if all(a == chosen_from[0] for a in chosen_from):  # 1.x's concat keeps the shared categories

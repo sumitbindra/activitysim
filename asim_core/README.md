@@ -117,6 +117,24 @@ OMX files, as 1.x's `network_los.yaml` describes them. Where
 `write_skim_cache`), the file is kept and reused by the next run while the
 OMX files are unchanged; otherwise it is removed at the end of the run.
 
+**Explicit error terms.** `use_explicit_error_terms: True` in
+`settings.yaml` (off by default, as in 1.x) gives every alternative of a
+choice its own random term and takes the one with the largest sum, instead
+of working out probabilities and drawing one random number. Totals come out
+the same. What changes is the comparison of two scenarios: a person's random
+terms stay the same in both, so a choice changes only where the scenario
+changes it. In the full-zone Bay Area example with 20,000 households, driving
+made 10% dearer changed some trip in 6% of households with error terms and in
+24% without, for about the same change in mode shares. It takes about 6%
+longer there, and no more memory.
+
+The settings that go with it work as in 1.x, with or without error terms:
+`sample_method` (`inverse_cdf`, `eet` or `poisson`, also per model under
+`compute_settings`), `bias_location_choice_logsums_for_poisson_sampling` and
+`disable_destination_sampling`. Everything 1.x still does by probability with
+error terms on (trip purposes, probabilistic trip scheduling, the last members
+of large households in CDAP and a few more) asim_core does too.
+
 **Start partway.** As in 1.x, a run keeps the tables after every step
 (`checkpoints` in `settings.yaml`: `True`, the default; `False`; or the steps
 to keep), and a later run with the same output folder can start after one of
@@ -193,11 +211,18 @@ same folders and settings; see `tests/README.md` for examples. Against 1.x
 with sharrow on, results are close but not identical: sharrow computes in
 32-bit floats.
 
+With explicit error terms, one case differs: a chooser with a missing (NaN)
+utility gets that alternative in 1.x, while asim_core counts the choice as
+failed, as both do without error terms.
+
 One output is meant to differ. In a two-zone model whose settings renumber
 the zones (`recode_pipeline_columns: True`), 1.x looks trips up by the wrong
 zone numbers when it writes the trip matrices, so trips are left out, often
 all of them (38 in the [1.x findings](../asim1_findings/README.md)). asim_core
 writes the same matrices as with the original numbers.
+
+A two-zone model with `disable_destination_sampling: True` is another: in 1.x
+some trips fail there (40 in the same list), in asim_core they don't.
 
 ## 5. Not supported yet
 
@@ -216,6 +241,7 @@ run.
 | `src/asim_core/spec/` | Reading 1.x's settings, specs and coefficients (`legacy.py`) into checked model definitions (`definition.py`), and translating their formulas to NumPy code (`translate.py`, with `fallback.py`). |
 | `src/asim_core/skims.py`, `two_zone.py`, `omx.py` | Skims: OMX files imported into one memory-mapped file shared by every process; two-zone (MAZ) lookups. |
 | `src/asim_core/logit.py`, `random.py`, `seams.py` | Utilities, probabilities and choices with 1.x's arithmetic; 1.x's random number streams; the registry of these pieces (`seams.py`). |
+| `src/asim_core/choices.py`, `sampling.py` | Choosing by probabilities or with explicit error terms; the three ways of sampling destinations. |
 | `src/asim_core/components/` | The model steps. |
 | `src/asim_core/cli.py`, `runner.py`, `multiprocess.py`, `bridge.py`, `extension.py` | The run command, running steps in order or in processes, 1.x's code for the steps asim_core doesn't have, and a region's own steps. |
 | `src/asim_core/model_run.py`, `checkpoints.py` | Running the steps from the input files or from a checkpoint; the tables kept after each step. |

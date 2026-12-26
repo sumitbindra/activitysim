@@ -59,6 +59,7 @@ on a 4-CPU, 15 GB Linux machine. The scripts referred to are in
 | 36 | With `memory_profile` on, a single-process run that fails never exits: 1.x stops the memory profiler's process only after a run succeeds, and Python waits for that process at exit | Bug | Reproduced (MTC, 100 households, a misspelled step: error logged after 6 seconds, still running at 180; SANDAG example, which ships with the setting on: still running 1 h 42 min after its error); two-line fix tested | Not reported |
 | 37 | MTC extended's trip mode choice counts every trip as escorting a school child (`len(''.split('_'))` is 1), so no trip can be drive-alone | Model specification | Reproduced (MTC extended example as shipped, 100 households: 0 drive-alone trips of 541; MTC extended's settings on the full MTC zones, 50,000 households: drive alone 0% of trips against 39.2% with the line corrected, TNC and taxi 26.5% against 6.2%) | Fix drafted ([sumitbindra/activitysim#13](https://github.com/sumitbindra/activitysim/pull/13)); not reported |
 | 38 | Trip matrices of two-zone models with renumbered zones (`recode_pipeline_columns: True`): the renumbered TAZs are looked up among the original numbers, so trips are left out, often all of them | Bug | Reproduced (SANDAG two-zone example, whose settings renumber zones, and PSRC with zones renumbered: 0 of 115 matrices written; PSRC with its TAZs numbered 1 to 27: every matrix lacks the first TAZ's trips and is shifted by one row, with nothing in the log). A one-line change tested: all 115 matrices right | Not reported |
+| 40 | Two-zone models with `disable_destination_sampling`: trip destination divides by zero for TAZs without anything for a trip's purpose, and trips lose their destination | Bug | Reproduced (PSRC example, 60 households: the run stops; with explicit error terms, 18 trips end up with no destination of their own) | Not reported |
 
 ---
 
@@ -1872,6 +1873,49 @@ to be TAZs already when all of them are in the list of TAZs. With both
 numbered from 0, a small set of trips whose MAZ numbers are all below the
 number of TAZs would be written by MAZ. asim_core always goes from MAZ to TAZ
 here.
+
+---
+
+## 40. Every zone as an alternative in a two-zone model: trips lose their destination
+
+**Evidence: reproduced.** With `disable_destination_sampling: True`, trip
+destination in a two-zone model takes every TAZ into each trip's list and then
+draws a MAZ in each, with the MAZs' size terms for the trip's purpose as the
+weights. `choose_MAZ_for_TAZ` (`abm/models/trip_destination.py`, lines 460 to
+463) divides by their sum:
+
+```
+row_sums = padded_maz_sizes.sum(axis=1)
+maz_probs = np.divide(padded_maz_sizes, row_sums.reshape(-1, 1))
+```
+
+In a TAZ with nothing for the purpose (no shops, for a shopping trip) the sum
+is 0, so its weights are missing values (0/0), and so is the utility of the MAZ
+it gets. That spoils the whole trip's choice: by probabilities the choice fails
+and the household is skipped; with explicit error terms the missing utility is
+the one chosen, and the trip gets a destination it can't have, with no logsum.
+With sampling on, a TAZ of size 0 is never drawn, so it doesn't happen.
+
+**To reproduce**, in PSRC's example, with a folder `everywhere` holding a
+`settings.yaml` of these lines:
+
+```yaml
+inherit_settings: True
+households_sample_size: 60
+disable_destination_sampling: True
+```
+
+```bash
+mkdir -p output
+python -m activitysim run -c everywhere -c configs -d data -o output
+```
+
+stops with "Too many weighted households skipped: 20.00%". With
+`use_explicit_error_terms: True` as well it finishes, and 18 of the 365 trips
+have no destination logsum where they should.
+
+**Suggested change.** Leave the TAZs with a size of 0 for the purpose out of
+the list, as sampling does. asim_core does this.
 
 ---
 

@@ -516,9 +516,10 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
     logger.info("run: skims ready in %.1f s", time.perf_counter() - t0)
     base_seed = int(settings.get("rng_base_seed") or 0)
     # 1.x's skip_failed_choices (on by default): households whose choices fail are set aside (skipped.py)
-    skip_settings = {"skip_failed_choices": bool(settings.get("skip_failed_choices", True)),
-                     "fraction_of_failed_choices_allowed": float(settings.get("fraction_of_failed_choices_allowed",
-                                                                              0.001))}
+    choice_settings = {"skip_failed_choices": bool(settings.get("skip_failed_choices", True)),
+                       "fraction_of_failed_choices_allowed": float(
+                           settings.get("fraction_of_failed_choices_allowed", 0.001)),
+                       "explicit_error_terms": bool(settings.get("use_explicit_error_terms"))}
     groups = files = None
     if bool(settings.get("multiprocess")) or args.multiprocess not in (False, None):
         from .multiprocess import ModelFiles, plan_groups
@@ -529,7 +530,7 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
                 g.num_processes = args.multiprocess
         files = ModelFiles(tuple(str(c) for c in configs), tuple(str(d) for d in data_dirs), str(skims.path),
                            (), base_seed, households, bridge=spec, ext=tuple(ext),
-                           data_model=tuple(str(d) for d in _data_model(args)), **skip_settings)
+                           data_model=tuple(str(d) for d in _data_model(args)), **choice_settings)
     # 1.x's trace_od: [origin, destination] traces that pair in compute_accessibility; asim_core writes the
     # origin's every destination, with each formula's value (asim_core/trace/compute_accessibility.*)
     trace_od = settings.get("trace_od")
@@ -537,7 +538,7 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
     model = ModelRun(models, components, output_dir / "asim_core", output_dir, skims=skims, engine=Engine(),
                      base_seed=base_seed, trace_ids={"accessibility": [int(trace_od[0])]} if trace_od else None,
                      groups=groups, model_files=files, threads_per_process=args.threads_per_process,
-                     checkpoints=checkpoints, **skip_settings)
+                     checkpoints=checkpoints, **choice_settings)
     run_t0 = time.perf_counter()
     try:
         after, start = _start(model, args.resume or settings.get("resume_after"))

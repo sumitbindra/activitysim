@@ -12,7 +12,7 @@ import importlib
 import tempfile
 import warnings
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -24,6 +24,7 @@ from hypothesis import strategies as st  # noqa: E402
 from hypothesis.extra import numpy as hnp  # noqa: E402
 
 from asim_core import logit  # noqa: E402
+from asim_core.component import StepContext  # noqa: E402
 from asim_core.seams import Engine, implementations, reference_name  # noqa: E402
 
 # asim_core.components.trip_destination is also the name of the step's function
@@ -67,7 +68,9 @@ def _choose_among_sample(trips, max_rows):
     fake = SimpleNamespace(interaction_utilities=lambda fv, coefs, k: fv.args[0]["od_logsum"],
                            probabilities=engine.probabilities, choose=engine.choose)
     ctx = SimpleNamespace(engine=fake, skim_positions=np.asarray,
-                          random=SimpleNamespace(uniform=lambda channel, ids, *a: rands[np.asarray(ids) - 1000]))
+                          random=SimpleNamespace(uniform=lambda channel, ids, *a: rands[np.asarray(ids) - 1000]),
+                          explicit_error_terms=False)
+    ctx.choose = MethodType(StepContext.choose, ctx)
     sample = {"tour": trip_of_row, "zone": zones, "prob": np.ones(n), "pick_count": np.ones(n, dtype=np.uint32),
               "od_logsum": utils, "dp_logsum": np.zeros(n)}
     seg_ids = 1000 + np.arange(len(rands))
