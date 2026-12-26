@@ -10,7 +10,8 @@ entries:
 * ``formulas``: producing the formula values (terms) that ``utilities`` and
   ``interaction_utilities`` consume; they are generated lazily, inside those
   calls, so this is split out of them;
-* ``random``: drawing random numbers (the ``random`` seam's ``uniform``).
+* ``random``: drawing random numbers (the ``random`` seam's ``uniform`` and
+  ``uniform_at``).
 
 The rest of a step's time (outside every piece: preprocessors, data
 movement, timetables, ...) is the step's wall time minus the total.
@@ -88,6 +89,7 @@ class _TimedRandom:
     def __init__(self, inner, times: SeamTimes):
         self._inner = inner
         self.uniform = times.wrap(RANDOM, inner.uniform)
+        self.uniform_at = times.wrap(RANDOM, inner.uniform_at)
 
     def __getattr__(self, name):
         return getattr(self._inner, name)

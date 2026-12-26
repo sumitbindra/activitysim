@@ -117,7 +117,8 @@ def test_the_odds_are_those_of_every_set_that_works(seed, explicit):
     probs = np.tile(p, (copies, 1))
     choices = _choose(probs, rng.random(len(probs)))
     first = choices.copy()
-    counts = choose_together(many, choices, probs, WHAT, _again(lambda *size: rng.random(size), explicit), _by_place(many))
+    counts = choose_together(many, choices, probs, WHAT, _again(lambda *size: rng.random(size), explicit),
+                             _by_place(many))
     assert many.works(WHAT[choices[many.trip]]).all()
     assert counts["worked"] + counts["again"] == copies and counts["unused"] == counts["none"] == 0
     worked = many.works(WHAT[first[many.trip]])
