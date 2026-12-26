@@ -18,6 +18,6 @@ folder gives the same coefficients with either.
 """
 
 from .loop import calibration_problems, run_calibration
-from .settings import CalibrationConfig, read_calibration_settings
+from .settings import FILE_NAME, CalibrationConfig, read_calibration_settings
 
-__all__ = ["CalibrationConfig", "calibration_problems", "read_calibration_settings", "run_calibration"]
+__all__ = ["FILE_NAME", "CalibrationConfig", "calibration_problems", "read_calibration_settings", "run_calibration"]

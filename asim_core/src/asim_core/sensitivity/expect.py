@@ -37,6 +37,11 @@ class Verdict:
     """The steps, with their coefficients that this input has to do with (formulas.py)."""
 
     @property
+    def key(self) -> tuple[str, str, str]:
+        """What tells it from the other rules."""
+        return self.rule.when, self.output, self.rule.goes
+
+    @property
     def holds(self) -> bool:
         return self.result == AS_EXPECTED
 

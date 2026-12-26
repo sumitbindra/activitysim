@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from ..spec.legacy import read_settings
 
 SENSITIVITY_SETTINGS_FILE_NAME = "sensitivity.yaml"
+SENSITIVITY_RECORD_FILE_NAME = "sensitivity_record.yaml"
 
 # columns of results.csv that aren't an input or an output
 OWN_COLUMNS = {"run", "kind", "input", "folder", "problem"}
@@ -199,6 +200,10 @@ class SensitivityOutput(_Settings):
     """A pandas expression with the model's final tables, that gives one number, or
     several with a name each: ``households.auto_ownership.mean()``."""
 
+    step: str | None = None
+    """The step that it comes from. When every output has one, the runs end after the last
+    of those steps, which takes less time than whole runs."""
+
     desc: str = ""
     kind: str = "info"
     """Not used here. TMIP-EMAT's scope files have it."""
@@ -261,6 +266,16 @@ class SensitivityConfig(_Settings):
     """Top-level sensitivity testing configuration."""
 
     enable: bool = False
+    """Whether a run is these tests, instead of one run of the model."""
+
+    after_calibration: bool = True
+    """Whether a run that calibrates the model also makes these tests, before it and after,
+    whatever ``enable`` says."""
+
+    stop_if_wrong: bool = False
+    """Whether a response that isn't as expected is an error, instead of a warning. If one
+    isn't before a calibration, the model isn't calibrated."""
+
     scope: SensitivityScope = SensitivityScope()
     settings: dict[str, Any] = {}
     """Settings for every test, on top of the model's settings.yaml, such as a smaller
@@ -275,6 +290,18 @@ class SensitivityConfig(_Settings):
 
     expect: list[SensitivityExpectation] = []
     """How the outputs should respond. Optional."""
+
+    def before_calibration(self) -> SensitivityConfig:
+        """Only the tests that the rules under expect need: they say whether a wrong response was
+        there before the calibration, or came with it."""
+        named = {e.when for e in self.expect}
+        return self.model_copy(
+            update={
+                "inputs": {name: i for name, i in self.inputs.items() if name in named},
+                "runs": self.runs.model_copy(update={"together": 0, "checks": 0}),
+                "what_leads_to": [],
+            }
+        )
 
     @property
     def questions(self) -> list[Question]:
@@ -316,9 +343,17 @@ class SensitivityConfig(_Settings):
         return self
 
 
-def read_sensitivity_settings(configs: Sequence[str | Path]) -> SensitivityConfig | None:
-    """The run's sensitivity tests; None without a sensitivity.yaml, or with ``enable: False``."""
+def read_sensitivity_settings(
+    configs: Sequence[str | Path], calibrates: bool = False, asked: bool = False
+) -> SensitivityConfig | None:
+    """The run's sensitivity tests; None without a sensitivity.yaml, or with ``enable: False``. A run that
+    ``calibrates`` the model has them unless the file says ``after_calibration: False``, and one that was
+    ``asked`` for them (run --test) always does."""
     raw = read_settings(configs, SENSITIVITY_SETTINGS_FILE_NAME, mandatory=False)
+    if asked:
+        raw["enable"] = True
+    elif calibrates:  # a file without tests in it asks for none
+        raw["enable"] = raw.get("after_calibration", True) and bool(raw.get("enable") or raw.get("inputs"))
     if not raw.get("enable"):
         return None
     try:

@@ -110,6 +110,9 @@ def add_run_args(parser: argparse.ArgumentParser, multiprocess: bool = True) -> 
     parser.add_argument("--persist-sharrow-cache", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--data_model", action="append", metavar="PATH",
                         help="the data model folder, with input_checker's checks (default: data_model)")
+    parser.add_argument("--test", action="store_true",
+                        help="run only the sensitivity tests in sensitivity.yaml, of the model as it is now: nothing "
+                             "is calibrated")
     parser.add_argument("-r", "--resume", metavar="STEP", help="resume after a step (not supported yet)")
     parser.add_argument("-p", "--pipeline", metavar="FILE", help=argparse.SUPPRESS)
 
@@ -304,10 +307,13 @@ def _calibration(configs, models, output_dir=None) -> tuple:
 
 def _sensitivity(args, configs, data_dirs):
     """The run's sensitivity tests (sensitivity.yaml), as (what runs them, the model, their settings), or None."""
-    from .sensitivity import read_sensitivity_settings
+    from .sensitivity import SENSITIVITY_SETTINGS_FILE_NAME, read_sensitivity_settings
 
+    asked = getattr(args, "test", False)
+    if asked and not any((c / SENSITIVITY_SETTINGS_FILE_NAME).exists() for c in configs):
+        raise RuntimeError(f"--test: there is no {SENSITIVITY_SETTINGS_FILE_NAME} in the configs folders")
     try:
-        config = read_sensitivity_settings(configs)
+        config = read_sensitivity_settings(configs, _calibrates(args, configs), asked)
     except ValueError as err:
         raise RuntimeError(str(err)) from err
     if config is None:
@@ -320,23 +326,38 @@ def _sensitivity(args, configs, data_dirs):
     return orchestrator, Model(configs, data_dirs, args.settings_file, config.settings), config
 
 
+def _calibrates(args, configs) -> bool:
+    """Whether the run calibrates the model: calibration.yaml is on, and the run isn't only the tests."""
+    from .calibration import FILE_NAME
+    from .spec.legacy import read_settings
+
+    return bool(read_settings(configs, FILE_NAME, mandatory=False).get("enable")) and not getattr(args, "test", False)
+
+
 def _run_sensitivity(args, configs, data_dirs, output_dir, start_dir, run) -> int:
-    """Run the model (``run``), or its sensitivity tests in its place. With calibration.yaml on too, the model
-    is calibrated first, and the tests are of the calibrated model."""
+    """Run the model (``run``), or its sensitivity tests in its place. A run that calibrates the model tests it
+    too: before the calibration and after it, with one report of both."""
+    calibrates = _calibrates(args, configs)
     try:
         tests = _sensitivity(args, configs, data_dirs)
-        if tests is not None and tests[1].calibrates:  # what would stop them, before the long part
-            orchestrator, model, config = tests
-            orchestrator.check(model, config, _processes(args, model.top))
+        if tests is None:
+            from .sensitivity.record import say_what_was_tested
+
+            say_what_was_tested(configs, args.settings_file)
+            return run()
+        orchestrator, model, config = tests
+        if calibrates:  # (and what would stop the tests after it is found now, before the long part)
+            orchestrator.before_calibration(model, config, args, output_dir, start_dir, _processes(args, model.top))
     except RuntimeError as err:
         raise SystemExit(f"asim_core: sensitivity tests: {err}") from err
-    if tests is None or tests[1].calibrates:
+    if calibrates:
         status = run()
-        if tests is None or status:
+        if status:
             return status
     try:
         orchestrator, model, config = _sensitivity(args, configs, data_dirs)  # a calibration changed the model's files
-        orchestrator.run_sensitivity_tests(model, config, args, output_dir, start_dir, _processes(args, model.top))
+        orchestrator.run_sensitivity_tests(model, config, args, output_dir, start_dir, _processes(args, model.top),
+                                           calibrates)
     except RuntimeError as err:
         raise SystemExit(f"asim_core: sensitivity tests: {err}") from err
     return 0
@@ -440,9 +461,13 @@ def _check_model(args, settings_dir: Path) -> int:
         if tests is not None:
             orchestrator, model, config = tests
             said = orchestrator.check(model, config, _processes(args, model.top))
-            lines.append(f"\nSensitivity tests (sensitivity.yaml) are on: up to {orchestrator.number_of_runs(config)} "
-                         f"runs of the {'calibrated ' if model.calibrates else ''}model"
-                         + "".join(f"\n  {s}" for s in said))
+            runs = f"up to {orchestrator.number_of_runs(config)} runs of the model"
+            if model.calibrates:
+                runs += " after the calibration"
+                if config.expect:
+                    first = orchestrator.number_of_runs(config.before_calibration())
+                    runs = f"{first} runs of the model before the calibration, and {runs}"
+            lines.append(f"\nSensitivity tests (sensitivity.yaml) are on: {runs}" + "".join(f"\n  {s}" for s in said))
     except RuntimeError as err:
         lines.append(f"\nSensitivity tests (sensitivity.yaml) can't run: {err}")
         status = 1

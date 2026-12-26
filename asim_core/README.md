@@ -213,9 +213,10 @@ asim_core run -c sensitivity -c configs -d data -o output
 Each input is changed by itself first, then all of them together. A
 meta-model, a quick stand-in for the model learned from those runs, then says
 which inputs matter and what leads to an outcome you ask about. The results
-are `report.html` and `results.csv` in `output/sensitivity/`. The model's own
-files aren't changed, and the same command again does only the runs that are
-left.
+are `report.html` and `results.csv` in `output/sensitivity/`, with `report.md`,
+the same report as plain text. The model's own files aren't changed, and the
+same command again does only the runs that are left. `asim_core run --test`
+runs the tests also with `enable: False`.
 
 **Say how it should respond** (optional). A rule names an input, an output and
 the way the output should go when only that input goes up:
@@ -236,13 +237,23 @@ that input and that output, with their values. It finds them by name, through
 the annotate files and the utilities of the step that makes the output. An
 elasticity is measured with one more run, with the input 10% above today's.
 One outside the range is worth a look, but isn't a failure: it can have a good
-reason, such as very short trips.
+reason, such as very short trips. With `stop_if_wrong: True`, a response that
+isn't as expected is an error instead of a warning.
+
+**Shorter runs** (optional). With `step: tour_mode_choice_simulate`, an output
+says which step it comes from. If they all do, the runs end after the last of
+those steps.
+
+**Later, an ordinary run says what was tested.** What came of the rules is
+kept in `sensitivity_record.yaml`, next to `sensitivity.yaml`. A run that tests
+nothing says in its log how many responses were as expected the last time, and
+which coefficients, formulas or settings changed since.
 
 `src/asim_core/sensitivity/settings.py` describes every setting. 1.x's own
 sensitivity testing (proposed, not in a release yet) reads the same file, and
 makes the same runs, with the same results and report. What is different here:
 
-- **`expect`** isn't in 1.x's.
+- **`expect`**, `step`, `stop_if_wrong` and `after_calibration` aren't in 1.x's.
 - **Travel times** are converted from OMX once for all the runs that don't
   change them. A run that does change them converts its own.
 - `asim_core check` reads the file too, and finds a wrong address, a range
@@ -275,11 +286,16 @@ isn't in the models list. A run that stopped goes on with the round it was in
 when it is started again; one that is done runs nothing more until
 `global_iterations` asks for more rounds.
 
-**Test the calibrated model.** Calibration only looks at today, and a model
-that matches today can still respond the wrong way. With a `sensitivity.yaml`
-that is on too, the same command calibrates the model and then runs the
-sensitivity tests with the calibrated coefficients, so its `expect` rules say
-whether the two agree. (1.x's stops when both are on.)
+**It is tested by itself.** Calibration only looks at today, and a model that
+matches today can still respond the wrong way. With a `sensitivity.yaml` in the
+configs folders (section 5), the same command tests the rules under `expect`,
+calibrates the model, tests it again with the new coefficients, and writes one
+report of both: `output/calibration_report.html`, and the same as plain text in
+`output/calibration_report.md`. It says which targets are met, which responses
+are as expected, and whether a wrong one was there before the calibration or
+came with it. [docs/calibrate_and_test.md](docs/calibrate_and_test.md) is a
+guide with an example to run, step by step. `after_calibration: False` in
+`sensitivity.yaml` turns it off. (1.x's stops when both files are on.)
 
 What to know next to 1.x:
 
@@ -315,6 +331,7 @@ partial model, and `asim_core check` lists them before a run.
 | `src/asim_core/components/` | The model steps. |
 | `src/asim_core/cli.py`, `runner.py`, `multiprocess.py`, `bridge.py`, `extension.py` | The run command, running steps in order or in processes, 1.x's code for the steps asim_core doesn't have, and a region's own steps. |
 | `src/asim_core/sensitivity/` | Sensitivity testing: which runs to make, each run's own files, the runs, the meta-model and the report. The same modules as 1.x's `core/sensitivity`. |
+| `docs/` | Guides: calibrating a model and testing it in one run (`calibrate_and_test.md`), and a region's own steps (`region_steps.md`). |
 | `src/asim_core/model_run.py`, `calibration/` | Running a stretch of the steps from any point of a run, and calibration, which is built on it. |
 | `example_extensions/` | Example models' own steps written for asim_core (SANDAG's, SEMCOG's). |
 | `harness/` | Scripts that run 1.x and compare its outputs with asim_core's (these import 1.x). |

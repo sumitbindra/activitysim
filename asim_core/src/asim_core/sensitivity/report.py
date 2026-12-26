@@ -4,12 +4,16 @@ the numbers, by the rules in this file."""
 from __future__ import annotations
 
 from html import escape
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 
 from .meta_model import ESTIMATES, WEAK, Answer, Findings, least, number
-from .settings import SensitivityConfig, SensitivityInput
+from .settings import SensitivityConfig, SensitivityInput, SensitivityScope
+
+if TYPE_CHECKING:
+    from .with_calibration import Calibrated
 
 W, H = 176, 84  # one small chart
 LEFT, RIGHT, TOP, BOTTOM = 6, W - 6, 12, H - 20
@@ -85,9 +89,10 @@ def _chart(name: str, i: SensitivityInput, output: str, x: list, y: np.ndarray, 
     places = np.arange(len(x)) if i.values else np.array(x, float)
     across = _scaled(places, places.min(), places.max(), LEFT, RIGHT)
     up = _scaled(y, *span, BOTTOM, TOP)
-    marks = []
+    marks, numbers = [], []
     for value, v, a, b in zip(x, y, across, up, strict=True):
         now = value == i.default
+        numbers.append(f"{number(v)} at {number(value)}{' (today)' if now else ''}")
         said = f"{name} = {number(value)}{' (today)' if now else ''}: {number(v)}"
         marks.append(
             f'<circle class="p{" now" if now else ""}" cx="{a:.1f}" cy="{b:.1f}" '
@@ -99,7 +104,8 @@ def _chart(name: str, i: SensitivityInput, output: str, x: list, y: np.ndarray, 
     label = f"{output} against {name}: {movement(y)}"
     return (
         f'<svg viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" '
-        f'aria-label="{escape(label)}"><line class="base" x1="{LEFT}" x2="{RIGHT}" '
+        f'aria-label="{escape(label)}"><desc>{escape("; ".join(numbers))}:</desc>'
+        f'<line class="base" x1="{LEFT}" x2="{RIGHT}" '
         f'y1="{BOTTOM + 6}" y2="{BOTTOM + 6}"/><polyline points="{line}"/>'
         f'{"".join(marks)}<text x="0" y="{H - 2}">{number(y[0])}</text>'
         f'<text x="{W}" y="{H - 2}" text-anchor="end">{number(y[-1])}</text></svg>'
@@ -413,8 +419,9 @@ summary{cursor:pointer;font-size:17px;font-weight:600}
 # --- what should happen ------------------------------------------------------------
 
 
-def _expected(config: SensitivityConfig, verdicts: list) -> str:
-    """Each rule under expect, what the model does, and where to look if that isn't it."""
+def _expected(config: SensitivityConfig, verdicts: list, before: dict | None = None) -> str:
+    """Each rule under expect, what the model does, and where to look if that isn't it. ``before``: what came of
+    the rules before the calibration, by input and output."""
     if not verdicts:
         return ""
     rows, sizes, sources = [], any(v.rule.elasticity for v in verdicts), any(v.rule.source for v in verdicts)
@@ -422,8 +429,11 @@ def _expected(config: SensitivityConfig, verdicts: list) -> str:
         does = "–"
         if v.ends:
             does = f"{v.does}: {number(v.ends[0])} to {number(v.ends[1])}"
-        cells = [
-            escape(v.rule.says(v.output)),
+        cells = [escape(v.rule.says(v.output))]
+        if before:
+            was = before.get(v.key, {})
+            cells.append("–" if not was else f"{number(was['low'])} to {number(was['high'])} ({was['result']})")
+        cells += [
             does,
             escape(v.result) if v.holds else f'<td class="bad"><b>{escape(v.result)}</b></td>',
         ]
@@ -436,7 +446,8 @@ def _expected(config: SensitivityConfig, verdicts: list) -> str:
         if sources:
             cells.append(escape(v.rule.source))
         rows.append(_row(f"{v.rule.when} up", cells))
-    head = ["When only this goes", "Expected", "What the model does", "Result"]
+    head = ["When only this goes", "Expected"]
+    head += ["Before calibration", "After calibration", "Result now"] if before else ["What the model does", "Result"]
     head += ["Elasticity"] * sizes + ["Source"] * sources
     good, all_ = sum(v.holds for v in verdicts), len(verdicts)
     text = (
@@ -494,8 +505,9 @@ def html(
     households: list | None = None,
     all_households: int | None = None,
     expected: list | None = None,
+    calibrated: Calibrated | None = None,
 ) -> str:
-    """The whole page."""
+    """The whole page. ``calibrated``: what the calibration before the tests did, for one page of both."""
     outputs = [c for c in results if c not in ("folder", "problem")]
     curves, kinds = Curves(config, plan, results), plan.kind.value_counts()
     made = ", ".join(
@@ -512,18 +524,30 @@ def html(
     if answers:
         answers = f"<h2>What leads to the results you asked about</h2>{answers}"
     light, dark = (COLORS[0].format(*c) for c in COLORS[1:])
-    name = escape(config.scope.name)
+    name, about, meta_model, files = escape(config.scope.name), "", "", ""
+    says = "This report shows what the model does with these inputs. Whether that is right is for the reader to judge."
+    if calibrated:
+        if name == SensitivityScope().name:
+            name = "Calibration and sensitivity tests"
+        about = "The model was calibrated to its targets, and then tested with the new coefficients. "
+        says = "Below, today means the calibrated model, with nothing else changed."
+        if calibrated.stopped:
+            about, says = "", ""
+        files = calibrated.files_behind
+    if (plan.kind == "together").any() or not calibrated:
+        meta_model = _meta_model(config, outputs, found)
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta '
         'name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>{name}</title><style>:root{{{light};color-scheme:light dark}}"
         f"@media(prefers-color-scheme:dark){{:root{{{dark}}}}}{CSS}</style></head>"
         f"<body><main><h1>{name}</h1><p>{escape(config.scope.desc)}</p>"
-        f'<p class="sub">{len(plan)} runs of the model: {made}. '
-        f"{_sample(households or [], all_households)} This report shows what the model "
-        "does with these inputs. Whether that is right is for the reader to judge.</p>"
-        f"{_expected(config, expected or [])}{_facts(curves, outputs)}{answers}{_meta_model(config, outputs, found)}"
+        f'<p class="sub">{about}{len(plan)} runs of the model: {made}. '
+        f"{_sample(households or [], all_households)} {says}</p>"
+        f"{calibrated.html(config, expected or []) if calibrated else ''}"
+        f"{_expected(config, expected or [], calibrated and not calibrated.stopped and calibrated.before)}"
+        f"{_facts(curves, outputs)}{answers}{meta_model}"
         f"{_one_at_a_time(curves, outputs)}{_together(plan, results, outputs)}"
-        f"{_what_changes(config)}{_runs(config, plan, results, outputs)}"
+        f"{_what_changes(config)}{_runs(config, plan, results, outputs)}{files}"
         "</main></body></html>\n"
     )

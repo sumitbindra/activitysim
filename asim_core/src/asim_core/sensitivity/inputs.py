@@ -36,6 +36,7 @@ CHANGES = {
 # the value that leaves the model as it is today
 NOTHING = {"multiply": 1.0, "divide": 1.0, "add": 0.0}
 LOS = "network_los.yaml"
+WRITE = "write_tables"
 
 
 # --- finding and reading ----------------------------------------------------------
@@ -214,6 +215,28 @@ def set_defaults(model: Model, config: SensitivityConfig) -> None:
                 f"expect: the elasticity of {e.then} is measured with {e.when} 10% above or below today's "
                 f"value, {config.inputs[e.when].default:g}, and neither is in its range"
             )
+
+
+def end_after_the_last_step(model: Model, config: SensitivityConfig) -> None:
+    """If every output says which step it comes from, end the runs after the last of those steps."""
+    models = list(model.top.get("models") or [])
+    for name, o in config.outputs.items():
+        if o.step is not None and o.step not in models:
+            raise RuntimeError(f"output {name}: the model's settings have no step {o.step} in models")
+    steps = [o.step for o in config.outputs.values()]
+    if None in steps or "models" in config.settings or WRITE not in models:
+        return
+    last = max(map(models.index, steps))
+    if last > models.index(WRITE):
+        return
+    shorter = {"models": [*models[: last + 1], WRITE]}
+    if groups := model.top.get("multiprocess_steps"):
+        groups = [g for g in groups if g["begin"] in shorter["models"]]
+        if groups[-1]["begin"] != WRITE:  # the tables of every process together
+            groups.append({"name": f"mp_{WRITE}", "begin": WRITE})
+        shorter["multiprocess_steps"] = groups
+    config.settings.update(shorter)
+    model.top.update(shorter)
 
 
 # --- what looks wrong, but could be meant -----------------------------------------

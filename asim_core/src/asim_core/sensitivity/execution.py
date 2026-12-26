@@ -29,7 +29,7 @@ from ..log import T0_VARIABLE
 from ..skims import prepare_skims_from_settings
 from . import outputs
 from .inputs import Model, RunFiles
-from .settings import SENSITIVITY_SETTINGS_FILE_NAME, SensitivityConfig
+from .settings import SENSITIVITY_RECORD_FILE_NAME, SENSITIVITY_SETTINGS_FILE_NAME, SensitivityConfig
 
 logger = logging.getLogger("asim_core")
 
@@ -47,6 +47,7 @@ def same_command(args: argparse.Namespace) -> list[str]:
     parser.add_argument("-c", "--config", action="append")
     parser.add_argument("-d", "--data", action="append")
     parser.add_argument("-o", "--output")
+    parser.add_argument("--test", action="store_true")  # each run is one of the tests
     given, rest = parser.parse_known_args(sys.argv[1:])
     if any(getattr(given, k) != getattr(args, k) for k in ("config", "data", "output")):
         raise RuntimeError(
@@ -78,7 +79,7 @@ class Runner:
             for d in [*model.configs, *model.data]
             for p in sorted(d.rglob("*"))
             if p.is_file()
-            and p.name != SENSITIVITY_SETTINGS_FILE_NAME
+            and p.name not in (SENSITIVITY_SETTINGS_FILE_NAME, SENSITIVITY_RECORD_FILE_NAME)
             and folder not in p.parents
             and "__pycache__" not in p.parts
         ]
