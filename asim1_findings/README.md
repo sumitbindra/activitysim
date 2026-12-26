@@ -701,6 +701,14 @@ arithmetic (#3): the first version of that patch used pandas' option, which
 also switched `pandas.eval` off numexpr. asim_core matches 1.x as installed
 (154).
 
+A model can switch numexpr off without meaning to. The data model of MTC's
+extended example makes pandera load dask's dataframes when `input_checker`
+reads a table, and dask sets `compute.use_numexpr` to False as it loads. So
+after that step the formulas are evaluated without numexpr, and before it
+with. In a run resumed after `input_checker` nothing loads dask, so the same
+model gives other values (seen in asim_core, which runs the same checker file:
+one tour in 3,143 with 1,500 households).
+
 **To reproduce:** `pd.eval("a * b")` with `a`, `b` 8-bit Series of 7 and
 22, with and without `pd.set_option("compute.use_numexpr", False)`.
 
