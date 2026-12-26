@@ -118,13 +118,16 @@ Look for mistakes first. It takes a few seconds, and doesn't run the model:
 asim_core check -c try/configs -c activitysim/examples/prototype_mtc/configs -d activitysim/examples/prototype_mtc/data
 ```
 
-It ends with what a run will do:
+After the list of the model's steps, it says what a run will do:
 
 ```text
 Calibration (calibration.yaml) is on: a run changes the coefficients of auto_ownership_simulate in the configs folders
 
 Sensitivity tests (sensitivity.yaml) are on: 12 runs of the model before the calibration, and up to 12 runs of the model after the calibration
 ```
+
+Below that, `no problems` and `Input checks: 0 errors` mean that the model is
+ready to run.
 
 Then run it. This is the ordinary run command, and it takes about a minute and
 a half on a machine with 4 cores:
