@@ -23,5 +23,7 @@ examples themselves are not changed.
   methods, from no saved prices, ten runs at most; `shadow_pricing/sandag_iter2`:
   SANDAG's own settings with two runs at most. List one first, with
   `use_shadow_pricing=True`.
+- `calibrate_and_test/`: the MTC example's car ownership calibrated and tested in
+  one run, step by step in [docs/calibrate_and_test.md](../docs/calibrate_and_test.md).
 - `park_and_ride/`: the park-and-ride test model's lot choice
   (`harness/make_pnr_example.py` builds the model; `tests/README.md`).

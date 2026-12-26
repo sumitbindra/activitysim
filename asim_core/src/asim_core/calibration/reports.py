@@ -36,6 +36,20 @@ def read_progress(output_dir: str | Path) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
+def read_outcome(output_dir: str | Path) -> pd.DataFrame | None:
+    """Every target's line of the last run of its step, with ``model_before`` and ``coefficient_before``: the
+    model's value and the coefficient before anything moved. None without targets."""
+    path = Path(output_dir) / FOLDER / RECORDS
+    if not path.exists():
+        return None
+    key = ["component", "coefficient"]
+    records = pd.read_csv(path)  # the lines written last are the last ones
+    first = records.sort_values(ITERATION, kind="stable").drop_duplicates(key).set_index(key)
+    outcome = records.drop_duplicates(key, keep="last").set_index(key)
+    outcome["model_before"], outcome["coefficient_before"] = first["model_value"], first["prev_coefficient"]
+    return outcome.reset_index()
+
+
 class Reports:
     def __init__(self, output_dir: str | Path):
         self.folder = Path(output_dir) / FOLDER

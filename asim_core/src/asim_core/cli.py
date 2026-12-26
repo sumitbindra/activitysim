@@ -39,6 +39,8 @@ from pathlib import Path
 
 THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",
                     "VECLIB_MAXIMUM_THREADS", "NUMBA_NUM_THREADS")
+# why a calibration isn't followed by sensitivity tests
+NO_TESTS = "no sensitivity.yaml in the configs folders has inputs to test (docs/calibrate_and_test.md)"
 
 
 def _add_model_args(p: argparse.ArgumentParser) -> None:
@@ -110,6 +112,9 @@ def add_run_args(parser: argparse.ArgumentParser, multiprocess: bool = True) -> 
     parser.add_argument("--persist-sharrow-cache", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--data_model", action="append", metavar="PATH",
                         help="the data model folder, with input_checker's checks (default: data_model)")
+    parser.add_argument("--test", action="store_true",
+                        help="run only the sensitivity tests in sensitivity.yaml, of the model as it is now: nothing "
+                             "is calibrated")
     parser.add_argument("-r", "--resume", metavar="STEP",
                         help="resume after a step (_: the last one done), from the checkpoints an earlier run left "
                              "in the output folder")
@@ -331,10 +336,13 @@ def _day_state(configs, components, models) -> tuple[list[str], list[str]]:
 
 def _sensitivity(args, configs, data_dirs):
     """The run's sensitivity tests (sensitivity.yaml), as (what runs them, the model, their settings), or None."""
-    from .sensitivity import read_sensitivity_settings
+    from .sensitivity import SENSITIVITY_SETTINGS_FILE_NAME, read_sensitivity_settings
 
+    asked = getattr(args, "test", False)
+    if asked and not any((c / SENSITIVITY_SETTINGS_FILE_NAME).exists() for c in configs):
+        raise RuntimeError(f"--test: there is no {SENSITIVITY_SETTINGS_FILE_NAME} in the configs folders")
     try:
-        config = read_sensitivity_settings(configs)
+        config = read_sensitivity_settings(configs, _calibrates(args, configs), asked)
     except ValueError as err:
         raise RuntimeError(str(err)) from err
     if config is None:
@@ -347,17 +355,62 @@ def _sensitivity(args, configs, data_dirs):
     return orchestrator, Model(configs, data_dirs, args.settings_file, config.settings), config
 
 
-def _run_sensitivity(args, configs, data_dirs, output_dir, start_dir) -> bool:
-    """Run the sensitivity tests in place of the model, if there are any."""
+def _calibrates(args, configs) -> bool:
+    """Whether the run calibrates the model: calibration.yaml is on, and the run isn't only the tests."""
+    from .calibration import FILE_NAME
+    from .spec.legacy import read_settings
+
+    return bool(read_settings(configs, FILE_NAME, mandatory=False).get("enable")) and not getattr(args, "test", False)
+
+
+def _run_untested(args, configs, output_dir, run, calibrates: bool) -> int:
+    """Run the model (``run``) without sensitivity tests, and say so if it was calibrated."""
+    from . import log
+
+    logger = log.setup()
+    if not calibrates:
+        from .sensitivity.record import say_what_was_tested
+
+        say_what_was_tested(configs, args.settings_file)
+        return run()
+    logger.warning("calibration: how the model responds won't be tested: %s", NO_TESTS)
+    status = run()
+    if status:
+        return status
+    try:
+        from .sensitivity.orchestrator import report_without_tests
+    except ImportError:  # the page needs the sensitivity extra; the calibration doesn't
+        logger.warning("calibration: how the model responds wasn't tested: %s", NO_TESTS)
+    else:
+        logger.warning("calibration: how the model responds wasn't tested: %s. The report is %s", NO_TESTS,
+                       report_without_tests(configs, output_dir))
+    return 0
+
+
+def _run_sensitivity(args, configs, data_dirs, output_dir, start_dir, run) -> int:
+    """Run the model (``run``), or its sensitivity tests in its place. A run that calibrates the model tests it
+    too: before the calibration and after it, with one report of both."""
+    calibrates = _calibrates(args, configs)
     try:
         tests = _sensitivity(args, configs, data_dirs)
         if tests is None:
-            return False
+            return _run_untested(args, configs, output_dir, run, calibrates)
         orchestrator, model, config = tests
-        orchestrator.run_sensitivity_tests(model, config, args, output_dir, start_dir, _processes(args, model.top))
+        if calibrates:  # (and what would stop the tests after it is found now, before the long part)
+            orchestrator.before_calibration(model, config, args, output_dir, start_dir, _processes(args, model.top))
     except RuntimeError as err:
         raise SystemExit(f"asim_core: sensitivity tests: {err}") from err
-    return True
+    if calibrates:
+        status = run()
+        if status:
+            return status
+    try:
+        orchestrator, model, config = _sensitivity(args, configs, data_dirs)  # a calibration changed the model's files
+        orchestrator.run_sensitivity_tests(model, config, args, output_dir, start_dir, _processes(args, model.top),
+                                           calibrates)
+    except RuntimeError as err:
+        raise SystemExit(f"asim_core: sensitivity tests: {err}") from err
+    return 0
 
 
 def _processes(args, settings) -> int:
@@ -470,8 +523,15 @@ def _check_model(args, settings_dir: Path) -> int:
         if tests is not None:
             orchestrator, model, config = tests
             said = orchestrator.check(model, config, _processes(args, model.top))
-            lines.append(f"\nSensitivity tests (sensitivity.yaml) are on: up to {orchestrator.number_of_runs(config)} "
-                         "runs of the model" + "".join(f"\n  {s}" for s in said))
+            runs = f"up to {orchestrator.number_of_runs(config)} runs of the model"
+            if model.calibrates:
+                runs += " after the calibration"
+                if config.expect:
+                    first = orchestrator.number_of_runs(config.before_calibration())
+                    runs = f"{first} runs of the model before the calibration, and {runs}"
+            lines.append(f"\nSensitivity tests (sensitivity.yaml) are on: {runs}" + "".join(f"\n  {s}" for s in said))
+        elif calibration is not None:
+            lines.append(f"\nSensitivity tests: how the calibrated model responds won't be tested: {NO_TESTS}")
     except RuntimeError as err:
         lines.append(f"\nSensitivity tests (sensitivity.yaml) can't run: {err}")
         status = 1
@@ -589,9 +649,8 @@ def run_model(args) -> int:
     if log_file:
         log.open_file(log.log_file_path(output_dir, log_file["name"]), log_file)
     try:
-        if _run_sensitivity(args, folders, data_dirs, output_dir, start_dir):
-            return 0
-        return _run(args, working, configs, data_dirs, ext, output_dir)
+        return _run_sensitivity(args, folders, data_dirs, output_dir, start_dir,
+                                run=lambda: _run(args, working, configs, data_dirs, ext, output_dir))
     except SystemExit as stop:
         if isinstance(stop.code, str):
             logger.error("%s", stop.code)

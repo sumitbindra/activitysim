@@ -1,0 +1,12 @@
+# A small calibration of car ownership. It writes to the first auto_ownership_coefficients.csv in the configs
+# folders, so put a copy of that file next to this one (asim_core/docs/calibrate_and_test.md).
+enable: True
+
+run:
+  calibrate_models: [auto_ownership_simulate]
+  global_iterations: 1
+
+model_settings:
+  auto_ownership_simulate:
+    calibration_spec: auto_ownership_calibration.csv # the targets
+    submodel_max_iterations: 8

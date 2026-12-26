@@ -20,7 +20,9 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from ..calibration.settings import FILE_NAME as CALIBRATION_SETTINGS_FILE_NAME
 from ..cpus import available
+from ..day_state_settings import last_to_change
 from ..inputs.reader import find_data_file
 from ..skims import omx_files_from_settings
 from ..spec.legacy import find_config_file, read_settings
@@ -35,6 +37,7 @@ CHANGES = {
 # the value that leaves the model as it is today
 NOTHING = {"multiply": 1.0, "divide": 1.0, "add": 0.0}
 LOS = "network_los.yaml"
+WRITE = "write_tables"
 
 
 # --- finding and reading ----------------------------------------------------------
@@ -55,6 +58,9 @@ class Model:
         self.data = [Path(d).resolve() for d in data]
         self.settings_file = settings_file if settings_file.lower().endswith(".yaml") else f"{settings_file}.yaml"
         self.top = {**self.settings(self.settings_file), **(extra or {})}
+        self.calibrates = bool(
+            read_settings(self.configs, CALIBRATION_SETTINGS_FILE_NAME, mandatory=False).get("enable")
+        )
 
     def settings(self, file: str) -> dict:
         """A settings file, with all that it inherits."""
@@ -134,6 +140,12 @@ def _table(path: Path, a: SensitivityAddress) -> tuple[pd.DataFrame, pd.Series]:
     return table, numbers
 
 
+def matrix_names(model: Model, a: SensitivityAddress) -> list[str]:
+    """The names of the matrices that an address stands for."""
+    with open_omx(model.find(a)) as f:
+        return _matrices(f, a)
+
+
 def _matrices(f, a: SensitivityAddress) -> list[str]:
     """The names of the matrices that the address asks for, in an open OMX file."""
     names, found = sorted(f.root.data._v_children), set()
@@ -157,8 +169,7 @@ def _today(model: Model, a: SensitivityAddress):
         return float(row[at] or 0)
     if a.kind == "column":
         return _table(path, a)[1]
-    with open_omx(path) as f:
-        return _matrices(f, a)
+    return matrix_names(model, a)
 
 
 def set_defaults(model: Model, config: SensitivityConfig) -> None:
@@ -199,6 +210,35 @@ def set_defaults(model: Model, config: SensitivityConfig) -> None:
                 f"input {name}: today's value, {i.default:g}, is outside {i.min:g} to "
                 f"{i.max:g}. Every run is compared with today, so include it"
             )
+    for e in config.expect:
+        if e.elasticity and config.inputs[e.when].near_today() is None:
+            raise RuntimeError(
+                f"expect: the elasticity of {e.then} is measured with {e.when} 10% above or below today's "
+                f"value, {config.inputs[e.when].default:g}, and neither is in its range"
+            )
+
+
+def end_after_the_last_step(model: Model, config: SensitivityConfig) -> None:
+    """If every output says which step it comes from, end the runs after the last of those steps, and the car step
+    that follows it (``day_state.yaml``)."""
+    models = list(model.top.get("models") or [])
+    for name, o in config.outputs.items():
+        if o.step is not None and o.step not in models:
+            raise RuntimeError(f"output {name}: the model's settings have no step {o.step} in models")
+    steps = [o.step for o in config.outputs.values()]
+    if None in steps or "models" in config.settings or WRITE not in models:
+        return
+    last = max(last_to_change(step, models) for step in steps)
+    if last > models.index(WRITE):
+        return
+    shorter = {"models": [*models[: last + 1], WRITE]}
+    if groups := model.top.get("multiprocess_steps"):
+        groups = [g for g in groups if g["begin"] in shorter["models"]]
+        if groups[-1]["begin"] != WRITE:  # the tables of every process together
+            groups.append({"name": f"mp_{WRITE}", "begin": WRITE})
+        shorter["multiprocess_steps"] = groups
+    config.settings.update(shorter)
+    model.top.update(shorter)
 
 
 # --- what looks wrong, but could be meant -----------------------------------------
@@ -273,8 +313,10 @@ class RunFiles:
         # each run is a whole one, so there is nothing to keep its tables after every step for
         self._differ(self.model.settings_file, {"checkpoints": False, **config.settings})
         self._travel_times()
-        # the run itself is a normal one
+        # the run itself is a normal one, of the model as it is: calibrated already, if it is to be
         self.yaml[SENSITIVITY_SETTINGS_FILE_NAME] = {"enable": False}
+        if self.model.calibrates:
+            self.yaml[CALIBRATION_SETTINGS_FILE_NAME] = {"enable": False}
         for file, content in self.yaml.items():
             path = self.configs / file
             path.parent.mkdir(parents=True, exist_ok=True)

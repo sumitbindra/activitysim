@@ -21,11 +21,13 @@ does nothing more unless ``global_iterations`` asks for more rounds.
 
 from __future__ import annotations
 
+import itertools
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..day_state_settings import last_to_change
 from ..model_run import ModelRun, Point
 from ..spec.legacy import read_settings
 from .expressions import Names
@@ -91,9 +93,10 @@ class StepCalibration:
                              f"use: {unused}")
         self.names = Names(configs, settings, output_dir, skims, bridge_spec)
 
-    def run(self, model: ModelRun, start: Point, reports: Reports, round_: int, attempt: int) -> tuple[Point, dict]:
-        """Run the step until its targets are met, or as often as asked; the point after it, and what the
-        progress file says of it."""
+    def run(self, model: ModelRun, steps: Sequence[str], start: Point, reports: Reports, round_: int,
+            attempt: int) -> tuple[Point, dict]:
+        """Run the step (``steps``: with the one that can change its results) until its targets are met, or as
+        often as asked; the point after it, and what the progress file says of it."""
         if add_missing(self.step, self.targets, self.coefficients):
             model.files_changed()
         warn_outside_bounds(self.step, self.targets, self.coefficients)
@@ -102,7 +105,7 @@ class StepCalibration:
         for iteration in range(1, most + 2):
             last = iteration > most  # the run with the coefficients the last move left: looked at, not moved
             if moved:  # (else, e.g. all at their bounds, it would give the same tables again)
-                after = model.run([self.step], start)
+                after = model.run(steps, start)
             context = self.names.context(after.store, calibration_global_iteration=round_,
                                          calibration_attempt=attempt, calibration_component_iteration=iteration)
             records, summary, met = evaluate(
@@ -155,7 +158,11 @@ def run_calibration(config: CalibrationConfig, model: ModelRun, configs: Sequenc
     configs = [Path(c) for c in configs]
     models = list(model.models if steps is None else steps)
     calibrated = sorted(config.run.calibrate_models, key=models.index)
-    first, last = models.index(calibrated[0]), models.index(calibrated[-1])
+    first = models.index(calibrated[0])
+    # each step's stretch of the list: the step, and the car step that chooses again for some of its tours or trips
+    # (day_state.yaml), so that the targets are compared with the modes the model ends with
+    ends = {step: last_to_change(step, models) + 1 for step in calibrated}
+    ends.update({a: min(ends[a], models.index(b)) for a, b in itertools.pairwise(calibrated)})
     rounds = config.run.global_iterations
     reports = Reports(model.output_dir)
     progress = read_progress(model.output_dir)
@@ -201,14 +208,14 @@ def run_calibration(config: CalibrationConfig, model: ModelRun, configs: Sequenc
         at, met = before, True
         for k, step in enumerate(calibrated):
             if k:
-                at = model.run(models[models.index(calibrated[k - 1]) + 1:models.index(step)], at)
+                at = model.run(models[ends[calibrated[k - 1]]:models.index(step)], at)
             one = step_calibration(step)
-            at, done[step] = one.run(model, at, reports, round_, attempt)
+            at, done[step] = one.run(model, models[models.index(step):ends[step]], at, reports, round_, attempt)
             met = met and done[step]["converged"]
             in_progress()
         is_last = met or round_ == rounds
         if is_last or config.run.complete_steps:
-            at = model.run(models[last + 1:], at)
+            at = model.run(models[ends[calibrated[-1]]:], at)
         if is_last:
             break
         reports.write_progress(in_progress_iteration=None, next_global_iteration=round_ + 1,

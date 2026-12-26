@@ -194,11 +194,17 @@ def _said(err: dict) -> list[str]:
 
 def step_problems(s: DaySettings, models: Sequence[str]) -> list[str]:
     """The car steps ``VEHICLES`` needs that the settings' ``models`` list doesn't have: without them no car is
-    followed."""
+    followed. A list that ends before a mode choice step needs no car step after it."""
     if s.VEHICLES is None:
         return []
     return [f"VEHICLES: the settings' models list needs {step}, after {after}" for step, after in CAR_STEPS.items()
-            if step not in models]
+            if after in models and step not in models]
+
+
+def last_to_change(step: str, models: Sequence[str]) -> int:
+    """Where in ``models`` the results of ``step`` are final: at the step itself, or at the car step after it, which
+    chooses the mode of some of its tours or trips again."""
+    return max(i for i, m in enumerate(models) if m == step or CAR_STEPS.get(m) == step)
 
 
 def mode_problems(s: DaySettings, tour_modes: Sequence[str] | None, trip_modes: Sequence[str] | None
