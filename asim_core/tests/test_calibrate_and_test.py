@@ -4,7 +4,9 @@ with_calibration.py, plain_text.py and record.py). The last tests run a few step
 """
 
 import argparse
+import json
 import logging
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -412,7 +414,23 @@ def test_a_calibration_is_tested_by_itself(tmp_path):
     assert "how the model responds wasn't tested: no sensitivity.yaml" in without
     text = (tmp_path / "without" / "output" / "calibration_report.md").read_text("utf-8")
     assert "**It matches its targets.**" in text and "**How it responds wasn't tested.**" in text
-    assert "| `coef_cars1_asc` |" in text
+    assert "| `coef_cars1_asc` |" in text and "That is in the final run" in text
+    # its tables, and those it keeps after each step, are those of an ordinary run with the new coefficients
+    same, processes = {"without": "ordinary", "two": "ordinary in two"}, {"without": [], "two": ["-m", "2"]}
+    for name, ordinary in same.items():
+        shutil.copytree(tmp_path / name / "configs", tmp_path / ordinary / "configs")
+        path = tmp_path / ordinary / "configs" / "calibration.yaml"
+        path.write_text(path.read_text().replace("enable: true", "enable: false"))
+    for run in [_start(tmp_path / ordinary, *processes[name]) for name, ordinary in same.items()]:
+        _end(*run)
+    for name, ordinary in same.items():
+        ours, theirs = (tmp_path / n / "output" for n in (name, ordinary))
+        assert (ours / "final_households.csv").read_bytes() == (theirs / "final_households.csv").read_bytes()
+        kept, whole = (
+            [c["step"] for c in json.loads((o / "asim_core/checkpoints/index.json").read_text())]
+            for o in (ours, theirs)
+        )
+        assert set(whole) <= set(kept) and (name == "two" or kept == whole == MODELS)
 
     output = tmp_path / "one" / "output"
     text, page = ((output / f"calibration_report.{kind}").read_text("utf-8") for kind in ("md", "html"))
@@ -451,10 +469,18 @@ def test_a_calibration_starts_partway_and_its_tests_dont(tmp_path):
 
     settings.write_text(settings.read_text() + "resume_after: compute_accessibility\n")
     said = _end(*_start(folder))
-    assert said.count("run: resuming after compute_accessibility") == 1 and "initialize_households: done" not in said
+    rounds, final = said.split("calibration: the final run")  # which is the whole model, as the tests are
+    assert rounds.count("run: resuming after compute_accessibility") == 1
+    assert "initialize_households: done" not in rounds and final.count("initialize_households: done") == 1
     assert "1 of 1 targets are met, and 1 of 1 responses are as expected (before the calibration: 1 of 1)" in said
     logs = [p.read_text("utf-8") for p in (folder / "output" / "sensitivity" / "runs").glob("*/run.log")]
     assert len(logs) == 6 and all("initialize_households: done" in log and "resuming" not in log for log in logs)
+    # the same command again runs no step, and leaves the tables that the final run kept
+    index = folder / "output" / "asim_core" / "checkpoints" / "index.json"
+    kept = index.read_text()
+    again = _end(*_start(folder))
+    assert "calibration: already done" in again and "resuming" not in again and index.read_text() == kept
+    assert [c["step"] for c in json.loads(kept)] == MODELS
     _end(*whole)
     assert _coefficient(folder) == _coefficient(tmp_path / "whole") != AS_IT_IS
     # without a calibration there is only the model to start partway, and the tests are of the whole of it

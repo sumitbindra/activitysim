@@ -133,7 +133,8 @@ class ModelRun:
 
     def _groups(self, steps: list[str]) -> list:
         """The multiprocess groups with the stretch's steps, each with only those. A group that runs in
-        processes ends where a checkpoint is asked for by name, and goes on after it."""
+        processes ends where a checkpoint is asked for by name, and goes on after it, as it does in the next
+        stretch if this one ends within it."""
         wanted = set(steps)
         named = self.checkpoints.steps if self.checkpoints is not None else None
         groups = []
@@ -142,7 +143,7 @@ class ModelRun:
             ends = [i + 1 for i, s in enumerate(kept) if g.sliced and named not in (None, True, False) and s in named]
             for start, end in zip([0, *ends], [*ends, len(kept)], strict=True):
                 if kept[start:end]:
-                    groups.append(replace(g, steps=kept[start:end], goes_on=end < len(kept)))
+                    groups.append(replace(g, steps=kept[start:end], goes_on=kept[end - 1] != g.steps[-1]))
         return groups
 
     def _rebuild(self, steps: list[str]) -> None:

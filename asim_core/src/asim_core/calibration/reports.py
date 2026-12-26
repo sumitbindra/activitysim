@@ -3,7 +3,8 @@ The files calibration writes to ``output/calibration``, as 1.x writes them:
 
 * ``calibration_progress.json``: how far it is, read when it starts again;
 * ``calibration_iteration_records.csv`` and ``calibration_iteration_summary.csv``:
-  every target after every run of its step, and one line per run;
+  every target after every run of its step, and one line per run (the final
+  run, which 1.x doesn't have, as one more round);
 * ``final_calibrated_coefficients.csv``: the calibrated steps' coefficients
   at the end;
 * ``<step>/``: its own records, ``generic_report.csv``, three plots (where
@@ -38,7 +39,8 @@ def read_progress(output_dir: str | Path) -> dict | None:
 
 def read_outcome(output_dir: str | Path) -> pd.DataFrame | None:
     """Every target's line of the last run of its step, with ``model_before`` and ``coefficient_before``: the
-    model's value and the coefficient before anything moved. None without targets."""
+    model's value and the coefficient before anything moved. After a final run, ``slipped`` says whether the
+    target was met until then, and isn't in it. None without targets."""
     path = Path(output_dir) / FOLDER / RECORDS
     if not path.exists():
         return None
@@ -47,6 +49,11 @@ def read_outcome(output_dir: str | Path) -> pd.DataFrame | None:
     first = records.sort_values(ITERATION, kind="stable").drop_duplicates(key).set_index(key)
     outcome = records.drop_duplicates(key, keep="last").set_index(key)
     outcome["model_before"], outcome["coefficient_before"] = first["model_value"], first["prev_coefficient"]
+    progress = read_progress(output_dir) or {}
+    if progress.get("final_run"):  # (the round after the last)
+        rounds = records[records["global_iter"] <= progress["last_completed_global_iteration"]]
+        until_then = rounds.drop_duplicates(key, keep="last").set_index(key)["converged"]
+        outcome["slipped"] = until_then.reindex(outcome.index, fill_value=False) & ~outcome["converged"]
     return outcome.reset_index()
 
 

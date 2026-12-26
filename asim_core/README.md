@@ -312,10 +312,17 @@ the model first, as 1.x's does (a version after 1.6; its
 [calibration guide](../docs/users-guide/calibration.rst) describes the
 files). A calibrated step runs until the model's values are within the
 tolerance of the targets in its `calibration_spec`, or as often as asked,
-with its coefficients moved after each run; then the rest of the model runs.
-Nothing else changes: the same `calibration.yaml`, targets and helper modules,
-the same command, and the same coefficients, records and reports
-(`output/calibration/`).
+with its coefficients moved after each run. The same `calibration.yaml`,
+targets, helper modules and command give the same coefficients, and the same
+records and reports (`output/calibration/`).
+
+**It ends with the whole model once more**, from its input files, with the last
+coefficients, so every output table is the one that an ordinary run with them
+gives. 1.x runs only the steps after the last calibrated one, and the steps
+before the first keep what the old coefficients gave. The targets are looked at
+again in this final run: the records have it as one more round, in which nothing
+moves. `final_run: False` under `run` in `calibration.yaml` leaves it out, and
+the tables and records are 1.x's too (1.x refuses a file with this setting).
 
 ```bash
 asim_core run -c calibrate -c configs -d data -o output
@@ -359,9 +366,9 @@ What to know next to 1.x:
 - **The plots** need matplotlib (the `calibration` extra); without it a run
   says so and leaves them out.
 - **`resume_after`** starts a calibration from a checkpoint of an earlier run
-  too, if none of the steps it changes come before it. The steps it runs
-  leave no checkpoints: it keeps its own place. The tests before and after it
-  are of the whole model, from the start.
+  too, if none of the steps it changes come before it. The final run, and the
+  tests before and after it, are of the whole model, from the start. The final
+  run leaves checkpoints, as an ordinary run does; the rounds leave none.
 
 ## 7. Not supported yet
 

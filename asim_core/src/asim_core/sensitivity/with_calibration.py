@@ -85,10 +85,21 @@ class Calibrated:
         if self.outcome is None:
             return ["<b>The calibration had no targets</b>, so no coefficient was changed."]
         said = f"{self.met} of {self.targets} targets are met."
+        final = "slipped" in self.outcome
+        if final:
+            said += " That is in the final run: the whole model, from its input files, with the new coefficients."
         if self.met == self.targets:
             return [f"<b>It matches its targets.</b> {said}"]
         text = f"<b>It doesn't match all its targets.</b> {said}"
         missed = self.outcome[~self.outcome.converged]
+        if final and missed.slipped.any():
+            names = ", ".join(escape(str(d)) for d in missed.description[missed.slipped])
+            text += (
+                f" These were met when their step was calibrated, and aren't in the final run: {names}. The steps "
+                "before it use the new coefficients there too, so their results can change. To go on from here, ask "
+                "for more rounds (global_iterations) and run it again in the same output folder."
+            )
+            missed = missed[~missed.slipped]
         stuck = missed[missed.at_min | missed.at_max]
         if len(stuck):
             names = ", ".join(f"<code>{escape(c)}</code>" for c in stuck.coefficient)

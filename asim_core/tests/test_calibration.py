@@ -20,7 +20,8 @@ import pytest
 import yaml
 
 from asim_core.calibration.expressions import Context, From1x, SkimDict, number
-from asim_core.calibration.loop import Restart, calibration_problems, plan_restart, run_calibration
+from asim_core.calibration.loop import Restart, calibration_problems, plan_restart, run_calibration, starts_partway
+from asim_core.calibration.reports import read_outcome
 from asim_core.calibration.settings import read_calibration_settings
 from asim_core.calibration.targets import Coefficients, change, evaluate, read_targets, utility_coefficients
 from asim_core.checkpoints import Checkpoints
@@ -44,7 +45,8 @@ def configs(tmp_path):
     for name, text in {
         "settings.yaml": yaml.safe_dump({"models": MODELS}),
         "calibration.yaml": yaml.safe_dump({
-            "enable": True, "run": {"calibrate_models": ["own_car"]},
+            "enable": True,
+            "run": {"calibrate_models": ["own_car"], "final_run": False},  # 1.x's order
             "model_settings": {"own_car": {"calibration_spec": "targets.csv", "submodel_max_iterations": 5}}}),
         "own_car.yaml": "SPEC: own_car.csv\nCOEFFICIENTS: own_car_coefficients.csv\n",
         "own_car.csv": "Label,Description,Expression,car\nutil_car,A car,1,coef_car\n",
@@ -71,6 +73,8 @@ class Small:
         self.configs = configs
         self.ran = []
         self.stops = False  # whether own_car fails once the first round is done
+        self.breaks = None  # a step that fails
+        self.upstream = 0.0  # how much the step before it all depends on own_car's coefficient
         self.model = ModelRun(MODELS, self.build, self.build(MODELS), tmp_path / "run", tmp_path / "output")
 
     def build(self, steps):
@@ -79,7 +83,8 @@ class Small:
         def make(ctx):
             self.ran.append("make_households")
             n = np.arange(100)
-            return {"households": Table("households", n + 1, "household_id", {"u": (n + 0.5) / 100})}
+            u = (n + 0.5) / 100 + self.upstream * coef
+            return {"households": Table("households", n + 1, "household_id", {"u": u})}
 
         def own_car(ctx):
             if self.stops and "drive" in self.ran:
@@ -89,6 +94,8 @@ class Small:
 
         def adds(step, column, of):
             def run(ctx):
+                if step == self.breaks:
+                    raise RuntimeError("stopped here")
                 self.ran.append(step)
                 return {"households": {column: ctx.column("households", of) * 2}}
             return Component(step, needs={"households": [of]}, provides={"households": [column]}, run=run)
@@ -298,7 +305,7 @@ def test_the_last_coefficients_are_run_and_reported(configs, tmp_path):
 def _two_steps(configs, **run):
     """drive calibrated too (own_car's settings and file, with a target it never meets)."""
     raw = yaml.safe_load((configs / "calibration.yaml").read_text())
-    raw["run"] = {"calibrate_models": ["drive", "own_car"], "global_iterations": 2, **run}
+    raw["run"] = {"calibrate_models": ["drive", "own_car"], "global_iterations": 2, "final_run": False, **run}
     raw["model_settings"]["drive"] = {"calibration_spec": "drive.csv", "model_settings_file": "own_car.yaml"}
     (configs / "calibration.yaml").write_text(yaml.safe_dump(raw))
     (configs / "drive.csv").write_text(HEADER + "never,coef_car,0,1,True,,,1,log_ratio,0.1\n")
@@ -338,6 +345,54 @@ def test_a_calibration_that_stopped_goes_on_with_the_round_it_was_in(configs, tm
     assert more.progress()["last_completed_global_iteration"] == 3
 
 
+ONCE = ["make_households", "before", ("own_car", 1.386), "between", "drive", "after"]
+
+
+def test_the_final_run_is_the_whole_model_with_the_last_coefficients(configs, tmp_path):
+    """make_households uses the coefficient too, so what it gave the rounds isn't what the last coefficient gives."""
+    _settings(configs, final_run=True)
+    small = Small(configs, tmp_path)
+    small.upstream, small.model.checkpoints = 0.02, Checkpoints(tmp_path / "kept")
+    end = small.calibrate()
+    assert small.ran == ["make_households", "before", ("own_car", 0.0), ("own_car", 1.386), *ONCE]
+    fresh = Small(configs, tmp_path / "fresh")
+    fresh.upstream = small.upstream
+    pd.testing.assert_frame_equal(end.store["households"].to_pandas(),
+                                  fresh.model.run(MODELS).store["households"].to_pandas())
+    assert [r.step for r in end.history] == MODELS == small.model.checkpoints.names()
+    # the target was met, and in the final run it isn't: it is reported as one more round, where nothing moved
+    records = small.records()
+    assert list(records["global_iter"]) == [1, 1, 2] and list(records["model_value"]) == [0.5, 0.8, 0.77]
+    assert list(records["converged"]) == [False, True, False] and records["coef_delta"].iloc[-1] == 0
+    (outcome,) = read_outcome(small.model.output_dir).itertuples()
+    assert outcome.slipped and (outcome.model_before, outcome.model_value) == (0.5, 0.77)
+    assert small.progress()["complete"] and not small.progress()["converged"]
+
+    # the same command again keeps it all; another round starts from the new coefficient, and meets the target
+    again = Small(configs, tmp_path)
+    again.model.checkpoints = Checkpoints(tmp_path / "kept")
+    assert again.calibrate() is None and again.ran == [] and again.model.checkpoints.names() == MODELS
+    _settings(configs, global_iterations=2)
+    again.upstream = small.upstream
+    assert again.calibrate().store["households"]["car"].mean() == 0.8 and again.progress()["converged"]
+    assert not read_outcome(small.model.output_dir)["slipped"].any()
+
+
+def test_a_final_run_that_stopped_is_all_that_is_run_again(configs, tmp_path):
+    _settings(configs, final_run=True, global_iterations=3)
+    small = Small(configs, tmp_path)
+    small.breaks = "after"  # (which only the final run gets to)
+    with pytest.raises(RuntimeError, match="stopped here"):
+        small.calibrate()
+    assert not small.progress().get("complete") and small.progress()["last_completed_global_iteration"] == 1
+    assert not starts_partway(read_calibration_settings([configs]), small.model.output_dir)
+    again = Small(configs, tmp_path)
+    end = again.calibrate()
+    assert again.ran == ONCE and end.store["households"]["car"].mean() == 0.8
+    assert again.progress()["complete"] and again.progress()["last_completed_global_iteration"] == 1
+    assert list(again.records()["global_iter"]) == [1, 1, 2]
+
+
 def test_stretches_give_the_whole_runs_tables_and_leave_their_start_as_it_was(configs, tmp_path):
     whole = Small(configs, tmp_path / "a").model.run(MODELS)
     model = Small(configs, tmp_path / "b").model
@@ -364,12 +419,25 @@ def test_a_calibration_can_start_from_a_checkpoint(configs, tmp_path):
     small = Small(configs, tmp_path)
     small.model.checkpoints = Checkpoints(tmp_path / "kept")
     _, after, start = small.model.resume("before")
-    small.model.checkpoints.steps = False
     settings = read_calibration_settings([configs])
     end = run_calibration(settings, small.model, [configs], steps=after, start=start)
-    assert "make_households" not in small.ran and "before" not in small.ran and small.ran[-1] == "after"
+    assert small.ran == [("own_car", 0.0), ("own_car", 1.386), "between", "drive", "after"]
     assert small.coefficient() == pytest.approx(1.386, abs=1e-3)
-    assert [r.step for r in end.history] == MODELS
+    assert [r.step for r in end.history] == MODELS and Checkpoints(tmp_path / "kept").names() == MODELS[:2]
+
+
+def test_the_final_run_after_a_checkpoint_is_from_the_input_files(configs, tmp_path):
+    settings = _settings(configs, final_run=True)
+    small = Small(configs, tmp_path)
+    assert starts_partway(settings, small.model.output_dir)
+    small.model.checkpoints = Checkpoints(tmp_path / "kept")
+    small.model.run(MODELS[:2])
+    small.ran.clear()
+    _, after, start = small.model.resume("before")
+    end = run_calibration(settings, small.model, [configs], steps=after, start=start)
+    assert small.ran == [("own_car", 0.0), ("own_car", 1.386), *ONCE]
+    assert [r.step for r in end.history] == MODELS == small.model.checkpoints.names()
+    assert not starts_partway(settings, small.model.output_dir)  # (loading one would delete those after it)
 
 
 def test_restarts_as_1x():
@@ -425,8 +493,10 @@ def _calibrate_mtc(command, folder, environment):
         name = "auto_ownership_simulate" if step == "auto_ownership" else step
         steps[name] = {"calibration_spec": f"{step}_calibration.csv", "helper_module": f"{step}_calib_helper.py",
                        "submodel_max_iterations": 2}
+    ours = {"final_run": False} if command == ["asim_core"] else {}  # (a setting that 1.x doesn't have)
     (calib / "calibration.yaml").write_text(yaml.safe_dump({
-        "enable": True, "run": {"calibrate_models": list(steps), "global_iterations": 2}, "model_settings": steps}))
+        "enable": True, "run": {"calibrate_models": list(steps), "global_iterations": 2, **ours},
+        "model_settings": steps}))
     return subprocess.Popen([sys.executable, "-m", *command, "run", "-c", calib, "-c", MTC / "configs", "-d",
                              MTC / "data", "-o", folder / "out"], cwd=REPO, env=environment, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

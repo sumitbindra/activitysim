@@ -9,7 +9,8 @@ So a run that calibrates the model also tests it, by itself:
 
 1. **Test**: change one input at a time (income, fares, ...), and see whether
    the outputs go the way you said they should.
-2. **Calibrate**: move the coefficients until the model meets its targets.
+2. **Calibrate**: move the coefficients until the model meets its targets, and
+   then run the whole model once more with them, from its input files.
 3. **Test again**, with the new coefficients.
 4. **One report** of it all: which targets are met, which responses are as
    expected, before the calibration and after it, and which coefficients to
@@ -121,7 +122,7 @@ asim_core check -c try/configs -c activitysim/examples/prototype_mtc/configs -d 
 After the list of the model's steps, it says what a run will do:
 
 ```text
-Calibration (calibration.yaml) is on: a run changes the coefficients of auto_ownership_simulate in the configs folders
+Calibration (calibration.yaml) is on: a run changes the coefficients of auto_ownership_simulate in the configs folders, and ends with the whole model once more
 
 Sensitivity tests (sensitivity.yaml) are on: 12 runs of the model before the calibration, and up to 12 runs of the model after the calibration
 ```
@@ -143,6 +144,8 @@ sensitivity tests: before the calibration
 sensitivity tests: 4 of 4 responses are as expected
 calibration: auto_ownership_simulate: round 1, run 1: 0 of 2 targets met; furthest off: coef_cars1_asc, by 0.104
 calibration: auto_ownership_simulate: round 1, run 2: 2 of 2 targets met; furthest off: coef_cars2_asc, by 0.015
+calibration: the final run: the whole model from its input files, with the last coefficients
+calibration: auto_ownership_simulate: final run: 2 of 2 targets met; furthest off: coef_cars2_asc, by 0.015
 calibration: done after round 1 of 1: every target met
 calibration and sensitivity tests: 2 of 2 targets are met, and 4 of 4 responses are as expected (before the calibration: 4 of 4)
 ```
@@ -157,7 +160,7 @@ cat try/output/calibration_report.md
 It starts like this:
 
 ```text
-- **It matches its targets.** 2 of 2 targets are met.
+- **It matches its targets.** 2 of 2 targets are met. That is in the final run: the whole model, from its input files, with the new coefficients.
 - **It responds as expected.** 4 of 4 responses are as expected. Before the calibration it was 4 of 4.
 ```
 
@@ -362,6 +365,22 @@ Other settings of `sensitivity.yaml`:
 `-m 4` runs the model in 4 processes, as in any other run, with the same
 results.
 
+**The final run.** While a step is calibrated, the steps before the first
+calibrated one aren't run again. Some of them use its coefficients too: where
+people work depends on how they can get there. So a calibration ends with the
+whole model, from its input files, with the last coefficients. All the output
+tables, and the tables kept after each step, are of that run. They are the ones
+that an ordinary run with the new coefficients gives. The targets are looked at
+again in it, and if one that was met isn't any more, the log and the report say
+which. It takes as long as an ordinary run. To leave it out, as ActivitySim 1.x
+does, for a first try or to compare with 1.x, put this in `calibration.yaml`
+(1.x itself refuses a file with this line):
+
+```yaml
+run:
+  final_run: False
+```
+
 **Start the calibration partway.** An ordinary run keeps the model's tables
 after every step in its output folder. A later run with the same output folder
 can start after one of them, and a calibration can too: with `-r STEP`, or
@@ -380,8 +399,8 @@ asim_core run -c try/configs -c activitysim/examples/prototype_mtc/configs -d ac
   that the earlier steps use changed since the ordinary run.
 - Name a step that comes before all that are calibrated. With a later one, the
   run stops at once and says so.
-- Only the calibration starts there. The tests before and after it always run
-  the model from the beginning, as an input can matter in any step.
+- Only the calibration starts there. Its final run, and the tests before and
+  after it, always run the model from the beginning.
 
 ## 7. What the results mean
 
@@ -402,6 +421,7 @@ What to do with them:
 | met | not tested | Only half of the answer. Add a `sensitivity.yaml`, and run with `--test`. |
 | met | wrong before and after | Something was wrong before the calibration: an estimated coefficient, a unit, the data. Calibrating again doesn't repair it. Look at the coefficients under *Where to look*. |
 | met | as expected before, wrong after | The calibration did it. Look at the coefficients that moved most, and at their limits in the targets file. |
+| met, but not in the final run | any | The steps before the calibrated one changed with the new coefficients. Ask for more rounds (`global_iterations`), and run it again in the same output folder: it goes on from there. |
 | not met | any | See the report: more runs of the step can help, or a coefficient is at its limit and the target may not fit the model. |
 
 The rules are yours. A wrong response can also mean that the rule is wrong.
@@ -422,7 +442,7 @@ The rules are yours. A wrong response can also mean that the rule is wrong.
    | `sensitivity/expectations.csv` | Each rule: `when`, `then`, `goes`, `result`, and the output at the input's lowest and highest value |
    | `sensitivity/expectations_before_calibration.csv` | The same, before the calibration |
    | `sensitivity/results.csv` | The inputs and outputs of every test run, run 0 as the model is |
-   | `calibration/calibration_iteration_records.csv` | Each target after each run of its step |
+   | `calibration/calibration_iteration_records.csv` | Each target after each run of its step. The last `global_iter` is the final run |
    | `calibration/final_calibrated_coefficients.csv` | The coefficients at the end |
 
 5. Don't change a rule to make a result pass. Report the wrong response, with
@@ -445,6 +465,7 @@ The rules are yours. A wrong response can also mean that the rule is wrong.
 | `the model wrote no final tables` | `output_tables` in `settings.yaml` has to write CSV or Parquet, with `h5_store: False`. |
 | `the model as it is today: it stopped with an error: ...` | The model itself doesn't run. The log is at the path in the message. |
 | `calibration: already done` | The output folder has a finished calibration. Use a new one, and put the first coefficient files back. |
+| `every target met then, but not in the final run` | See [the final run](#6-use-it-with-your-own-model). More rounds can bring them back. |
 | `can't resume after ...: the calibration changes ...` | Name a step before the first one that is calibrated. |
 | `can't resume after ...: there are no checkpoints` | `-r` starts from the tables that an ordinary run left in the same output folder. Do that run first, or leave `-r` out. |
 | `sensitivity tests can't start partway` | `--test` runs the whole model each time: leave out `-r` and `resume_after`. |
@@ -458,10 +479,6 @@ The rules are yours. A wrong response can also mean that the rule is wrong.
 - One input changes at a time. In real life, some change together: more homes
   per acre come with more people. Put both addresses in one input, as `homes
   per acre` in the example does.
-- The targets are met in the run that calibrates. Run again from the start, the
-  model can be a little off them: the new coefficients of tour mode choice, for
-  one, also move the steps before it, such as where people work. To get closer,
-  calibrate once more, from the new coefficients and with a new output folder.
 - The targets and rules of the example are there to show how it works. They
   aren't advice for a real model.
 
