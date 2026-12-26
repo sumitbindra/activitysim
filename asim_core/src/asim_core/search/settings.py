@@ -47,7 +47,8 @@ class SearchRunSettings(_Settings):
 
     start_after: str | None = None
     """A step that comes before everything that the coefficients and constants change. The
-    model runs up to it once, and once with each of the changes, and every run starts there."""
+    model runs up to it once, and once with each of the changes, and every run starts there.
+    The search first checks that they change nothing up to it, and stops if they do."""
 
 
 class _Addressed(_Settings):
@@ -76,6 +77,12 @@ class SearchCoefficient(_Addressed):
     def is_factor(self) -> bool:
         """Half as much is then as large a step as twice as much."""
         return self.change in ("multiply", "divide")
+
+    def furthest_from(self, value: float) -> float:
+        """The end of the range that is the largest step from this value."""
+        if self.is_factor:
+            return self.max if self.max * self.min > value**2 else self.min
+        return self.max if self.max + self.min > 2 * value else self.min
 
     @field_validator("address", mode="before")
     @classmethod

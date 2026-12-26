@@ -61,9 +61,21 @@ def run_search(model: Model, config: SearchConfig, args: argparse.Namespace, out
     folder.mkdir(parents=True, exist_ok=True)
     runner = Runner(model, inputs, folder, args, start_dir, config.runs.start_after, list(config.changes))
     try:
+        runner.check_start(_moved(config, inputs))
         return _rounds(config, runner, folder)
     finally:  # they are made again if there is more to run
         shutil.rmtree(runner.shared, ignore_errors=True)
+
+
+def _moved(config: SearchConfig, inputs: SensitivityConfig) -> dict:
+    """The model as it is, but for every coefficient at the end of its range that is furthest from what the
+    model has, and every constant 1 higher."""
+    moved = {name: i.default for name, i in inputs.inputs.items()}
+    for name, c in config.coefficients.items():
+        moved[name] = c.furthest_from(moved[name])
+    for name in config.constants:
+        moved[name] += 1
+    return moved
 
 
 def _rounds(config: SearchConfig, runner: Runner, folder: Path) -> list[Combination]:

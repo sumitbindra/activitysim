@@ -402,6 +402,13 @@ tries what is left. The results are in `output/search/`:
   `runs/<folder>/configs`.
 - `combinations.csv`: every combination that was run.
 
+With `start_after`, the model runs up to that step once, and once more for each
+of the changes, and every run starts there. The search first checks that it can:
+it runs up to the step with every coefficient and constant moved, and compares
+the model's tables. If anything is different, the runs would miss it, so the
+search stops, and says which step it is in. Coefficients of tour mode choice, for
+one, already matter in school and workplace choice.
+
 Three things for other models than this one:
 
 - A coefficient that may have to change sign can't be multiplied. With

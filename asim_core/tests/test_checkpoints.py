@@ -2,6 +2,7 @@
 
 import json
 import shutil
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -9,8 +10,8 @@ import pandas as pd
 import pytest
 import yaml
 from asim_core import cli
-from asim_core.checkpoints import Checkpoints
-from asim_core.component import Component
+from asim_core.checkpoints import Checkpoints, changed
+from asim_core.component import Component, StepRecord
 from asim_core.model_run import ModelRun, Point
 from asim_core.multiprocess import dealt, slice_rules, split_store
 from asim_core.output_compare import compare_output_files
@@ -72,6 +73,25 @@ def test_a_column_is_written_once(tmp_path):
     kept.save("fourth", store, [], None)
     assert len(pd.read_parquet(tmp_path / "kept" / "04_fourth" / "households.parquet")) == 2
     _same(store, Checkpoints(tmp_path / "kept").load("fourth", SkippedHouseholds())[1])
+
+
+def test_what_two_runs_dont_have_the_same(tmp_path):
+    now = datetime(2026, 1, 1)
+    history = [StepRecord("first", now, {"households": ["income", "size"], "none": []}),
+               StepRecord("second", now, {"households": ["income", "size", "kind", "name", "mixed", "count"]})]
+
+    def left(name: str, change) -> dict:
+        store = _store()
+        change(store)
+        Checkpoints(tmp_path / name).save("second", store, history, None)
+        return changed(tmp_path / "one", tmp_path / name, "second")
+
+    assert left("one", lambda store: None) == left("same", lambda store: None) == {}
+    assert left("columns", lambda store: (store["households"].set_column("size", np.array([1, 2, 4], dtype=np.int8)),
+                                          store["households"].drop_column("name"))) == {
+        "households.size": "first", "households.name": "second"}
+    more = Table("none", np.array([1]), "id", {})
+    assert left("rows", lambda store: store.add(more)) == {"none": "first"}
 
 
 def test_which_steps_are_kept(tmp_path):

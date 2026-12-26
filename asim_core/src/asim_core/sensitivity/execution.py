@@ -26,6 +26,7 @@ from pathlib import Path
 import pandas as pd
 
 from .. import __version__
+from ..checkpoints import changed
 from ..log import T0_VARIABLE
 from ..skims import prepare_skims_from_settings
 from . import outputs
@@ -125,22 +126,7 @@ class Runner:
 
     def measure(self, inputs: dict) -> dict:
         """The outputs of the run with these inputs: from an earlier time if it was done already."""
-        # what makes this run what it is
-        what = {
-            "inputs": {
-                name: {
-                    "value": inputs[name],
-                    "address": [a.model_dump(exclude_none=True) for a in i.address],
-                }
-                for name, i in self.config.inputs.items()
-                if inputs[name] != i.default
-            },
-            "settings": self.config.settings,
-            "command": self.command,
-            "asim_core": __version__,
-            "model_files": self.files,
-        }
-        text = json.dumps(what, indent=1, default=str)
+        text = self._what(inputs)
         folder = self.folder / "runs" / hashlib.sha256(text.encode()).hexdigest()[:10]
         began, record, problem, ran = time.time(), {}, "", False
         # two rows can be the same run
@@ -157,6 +143,25 @@ class Runner:
             "ran": ran,
             "took": _minutes(time.time() - began) if ran else "done earlier",
         }
+
+    def _what(self, inputs: dict) -> str:
+        """What makes a run with these inputs what it is."""
+        what = {
+            "inputs": {
+                name: {
+                    "value": inputs[name],
+                    "address": [a.model_dump(exclude_none=True) for a in i.address],
+                }
+                for name, i in self.config.inputs.items()
+                if inputs[name] != i.default
+            },
+            "settings": self.config.settings,
+            "command": self.command,
+            "asim_core": __version__,
+            "model_files": self.files,
+            **({"start_after": self.start_after} if self.start_after else {}),
+        }
+        return json.dumps(what, indent=1, default=str)
 
     def _record(self, folder: Path, text: str, inputs: dict) -> tuple[dict, bool]:
         """A run's outputs, and whether the model had to run for them."""
@@ -192,6 +197,43 @@ class Runner:
             shutil.rmtree(files.data)
         return record, run_model
 
+    def check_start(self, moved: dict) -> None:
+        """Stop if the inputs that aren't in ``early`` change anything up to ``start_after``: every run would
+        miss that, as it starts there. ``moved``: the inputs, with those ones away from what the model has."""
+        if not self.start_after:
+            return
+        files, text = RunFiles(self.model, self.folder / "start" / "check", self.shared), self._what(moved)
+        path = files.folder / "inputs.json"  # it is written once nothing was found to change
+        if path.is_file() and path.read_text("utf-8") == text:
+            return
+        logger.info(f"checking that the runs can start after {self.start_after}")
+        self._clear(files.folder)
+        self._write_up_to_start(files, moved)
+        if not files.skims_changed:
+            self._share_travel_times(files)
+        start = self._start({name: i.default for name, i in self.config.inputs.items()})
+        try:
+            self._run_model(files)
+        except RuntimeError as err:
+            raise RuntimeError(f"start_after: the run that checks it failed: {err}") from None
+        found = changed(start, files.output / CHECKPOINTS, self.start_after)
+        if found:
+            steps = self.model.top["models"]
+            by = min(found.values(), key=lambda s: steps.index(s) if s in steps else -1)
+            what = ", ".join([name for name, step in found.items() if step == by][:3])
+            raise RuntimeError(
+                f"start_after: {self.start_after} is too late: what the runs change has an effect in {by} already "
+                f"(on {what}), and they would miss it. Give a step before {by}, or leave start_after out"
+            )
+        shutil.rmtree(files.output)
+        path.write_text(text, "utf-8")
+
+    def _write_up_to_start(self, files: RunFiles, inputs: dict) -> None:
+        """The files of a run that ends where the others start."""
+        steps = list(self.model.top["models"])
+        steps = steps[: steps.index(self.start_after) + 1]
+        files.write(self.config, inputs, {"models": steps, "checkpoints": [self.start_after]})
+
     def _start(self, inputs: dict) -> Path:
         """The checkpoint that a run with these inputs starts from. The first one that needs it makes it."""
         early = {name: inputs[name] if name in self.early else i.default for name, i in self.config.inputs.items()}
@@ -199,10 +241,8 @@ class Runner:
         with self.sharing:
             if key not in self.starts:
                 files = RunFiles(self.model, self.folder / "start" / str(len(self.starts)), self.shared)
-                steps = list(self.model.top["models"])
-                steps = steps[: steps.index(self.start_after) + 1]
                 self._clear(files.folder)
-                files.write(self.config, early, {"models": steps, "checkpoints": [self.start_after]})
+                self._write_up_to_start(files, early)
                 self._run_model(files)
                 self.starts[key] = files.output / CHECKPOINTS
         return self.starts[key]

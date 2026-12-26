@@ -171,6 +171,29 @@ class Checkpoints:
         new.replace(self.folder / INDEX)
 
 
+def changed(one: str | Path, other: str | Path, step: str) -> dict[str, str]:
+    """
+    What isn't the same in the checkpoints of ``step`` that two runs left in these folders: each
+    ``table.column``, or the table if its rows aren't the same, with the step that wrote it first.
+    """
+    kept = [Checkpoints(folder) for folder in (one, other)]
+    ours, theirs = (next(c for c in k._read() if c["step"] == step) for k in kept)
+    found = []
+    for name in dict.fromkeys([*ours["tables"], *theirs["tables"]]):  # one at a time, as they can be large
+        a, b = (k._load_table(name, c["tables"][name]).to_pandas(copy=False) if name in c["tables"] else None
+                for k, c in zip(kept, (ours, theirs), strict=True))
+        if a is None or b is None or not a.index.equals(b.index):
+            found.append((name, None))
+        else:
+            found += [(name, c) for c in dict.fromkeys([*a, *b]) if c not in a or c not in b or not a[c].equals(b[c])]
+    first = {}
+    for r in ours["history"]:
+        for name, columns in r["tables"].items():
+            for c in (None, *columns):
+                first.setdefault((name, c), r["step"])
+    return {name if c is None else f"{name}.{c}": first.get((name, c), step) for name, c in found}
+
+
 def _reference(values):
     """A weak reference where the type has them, so a replaced column's memory is given back."""
     try:

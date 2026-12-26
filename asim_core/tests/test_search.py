@@ -264,6 +264,18 @@ def test_what_is_left_is_found_however_little_it_is():
     assert not len(n.left().points)
 
 
+def test_the_start_is_checked_with_everything_moved(files):
+    """Each coefficient as far as the search can take it."""
+    raw = _raw(expect=[_expect("fare", -0.5, 0.1)])
+    raw["coefficients"]["time"]["min"] = 0.1
+    raw["coefficients"]["cost"] = {"min": -0.6, "max": 0.1,
+                                   "address": {"file": "c.csv", "row": "cost", "change": "set"}}
+    config = SearchConfig.model_validate(raw)
+    inputs = config.as_inputs(files)
+    set_defaults(files, inputs)
+    assert search._moved(config, inputs) == {"time": 0.1, "cost": 0.1, "bus": 1, "fare": 1, "bus time": 1}
+
+
 def test_a_pattern_stands_for_several_rows(files):
     config = SearchConfig.model_validate(_raw(expect=[_expect("fare", -0.5, 0.1)])).as_inputs(files)
     assert [a.row for a in config.inputs["bus"].address] == ["bus_a", "bus_b"]
@@ -345,7 +357,16 @@ def test_the_run_command_searches(tmp_path, monkeypatch):
     assert "resuming after compute_accessibility" in log and "school_location: done" in log
     # the first step reads the jobs, and it comes before the one that the runs start after
     jobs = [json.loads(p.read_text())["values"]["all jobs"] for p in (found / "runs").rglob("outputs.json")]
-    assert set(np.array(jobs) / min(jobs)) == {1, 2} and len(list((found / "start").iterdir())) == 3
+    assert set(np.array(jobs) / min(jobs)) == {1, 2}
+    assert {p.name for p in (found / "start").iterdir()} == {"0", "1", "2", "check"}
+    checked = (found / "start" / "check" / "run.log").stat().st_mtime_ns
     before = {p: p.stat().st_mtime_ns for p in (found / "runs").rglob("outputs.json")}
     assert cli.main(line) == 0  # nothing left to do
     assert before == {p: p.stat().st_mtime_ns for p in (found / "runs").rglob("outputs.json")}
+    assert checked == (found / "start" / "check" / "run.log").stat().st_mtime_ns
+    # people choose a school by how they would travel there, so these coefficients matter before tours have a mode
+    spec["runs"]["start_after"] = "workplace_location"
+    (configs / "search.yaml").write_text(yaml.safe_dump(spec))
+    with pytest.raises(SystemExit, match="workplace_location is too late.* in school_location already .on persons.sch"):
+        cli.main(line)
+    assert before == {p: p.stat().st_mtime_ns for p in (found / "runs").rglob("outputs.json")}  # it ran none
