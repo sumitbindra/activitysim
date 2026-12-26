@@ -54,6 +54,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from ..choices import Numbered
 from ..component import SKIMS, Component, MissingInputError, Needs, StepContext
 from ..logit import FormulaValues
 from ..spec.definition import AssignmentSpec, InteractionModelDefinition, InteractionTerm, LanguageScope
@@ -782,17 +783,17 @@ def _schedule_batch(ctx, batch, tour_ids, cols, person_rows, previous, tt, alts,
     offsets = np.concatenate([[0], np.cumsum(counts)[:-1]])
     width = int(counts.max()) if width is None else width
     padded = np.full((len(batch), width), PAD_UTILITY)
-    padded[tour_ix, np.arange(n) - offsets[tour_ix]] = utils
-    probs, bad = ctx.engine.probabilities(padded, shift=shift)
+    places = np.arange(n) - offsets[tour_ix]
+    padded[tour_ix, places] = utils
+    choice = ctx.choose(padded, CHANNEL, tour_ids[batch], shift=shift,
+                        numbered=Numbered(tour_ix, places, alt_ix, fits.shape[1]))
+    bad = choice.bad
     if bad.any():  # 1.x: skipped with their households, or the step stops
         ctx.failed_choices(f"{ctx.step}: tours with no usable probabilities: {tour_ids[batch][bad][:5].tolist()}",
                            table="tours", ids=tour_ids[batch][bad])
-    rands = ctx.random.uniform(CHANNEL, tour_ids[batch])
-    positions = np.where(bad, 0, ctx.engine.choose(probs, rands))  # 1.x clips failed choices to the first
-    chosen = alt_ix[offsets + positions]
+    chosen = alt_ix[offsets + choice.positions]
     if traced:
-        _trace(ctx, batch, tour_ids, tour_ix, alt_ix, utils, c["mode_choice_logsum"], probs,
-               offsets, rands, chosen, traced)
+        _trace(ctx, batch, tour_ids, tour_ix, alt_ix, utils, c["mode_choice_logsum"], choice, offsets, chosen, traced)
     return chosen
 
 
@@ -883,14 +884,14 @@ def _option_logsums(ctx, batch, tour_ids, cols, tour_ix, alt_ix, alts, logsum_pl
             "mode_choice_logsum": np.asarray(logsums, dtype=np.float64)[inverse]}
 
 
-def _trace(ctx, batch, tour_ids, tour_ix, alt_ix, utils, logsums, probs, offsets, rands, chosen, traced):
+def _trace(ctx, batch, tour_ids, tour_ix, alt_ix, utils, logsums, choice, offsets, chosen, traced):
     for k, pos in enumerate(batch):
         tid = int(tour_ids[pos])
         if tid not in traced:
             continue
         mine = np.flatnonzero(tour_ix == k)
-        rows = [[tid, int(alt_ix[r]), utils[r], logsums[r], probs[k, r - offsets[k]], rands[k, 0],
-                 int(alt_ix[r] == chosen[k])] for r in mine]
+        rows = [[tid, int(alt_ix[r]), utils[r], logsums[r], choice.probs[k, r - offsets[k]],
+                 choice.rands[k, 0], int(alt_ix[r] == chosen[k])] for r in mine]
         ctx.tracer.write(ctx.step, f"tour_{tid}", ["tour_id", "tdd", "utility", "mode_choice_logsum",
                                                    "probability", "random_draw", "chosen"], rows)
 

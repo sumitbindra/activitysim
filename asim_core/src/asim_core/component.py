@@ -34,6 +34,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .choices import Choice, Numbered, by_probabilities, with_error_terms
 from .seams import Engine
 from .store import Store
 
@@ -160,6 +161,7 @@ class StepContext:
         skim_names: tuple = (),
         processes=None,
         skipped=None,
+        explicit_error_terms: bool = False,
     ):
         # the processes running this step side by side (processes.py; default: this one alone)
         from .processes import ONE_PROCESS
@@ -167,6 +169,7 @@ class StepContext:
         self.processes = processes if processes is not None else ONE_PROCESS
         # 1.x's skip_failed_choices: households whose choices fail, set aside (skipped.py); None: off
         self._skipped = skipped
+        self.explicit_error_terms = explicit_error_terms  # 1.x's use_explicit_error_terms (see ``choose``)
         # where steps write their files (output steps: tables, trip matrices, ...)
         self.output_dir = Path(output_dir) if output_dir else None
         # the steps run before this one, in order (``StepRecord``s; read only)
@@ -246,6 +249,26 @@ class StepContext:
                 raise ValueError(f"{message} (and table '{table}' has no household_id to skip them by)")
         n = self._skipped.record(household_ids, self.step)
         self.warn(f"{message}: their households are skipped (1.x's skip_failed_choices; {n} so far)")
+
+    def choose(self, utils: np.ndarray, channel: str, ids, *, shift: bool = False, alternatives=None, nests=None,
+               logsums: bool = False, numbered: Numbered | None = None, draw: bool = True) -> Choice:
+        """
+        An alternative (a column of ``utils``) for each chooser, by its
+        ``ids``' random streams in ``channel``, in the way the run's settings
+        ask for: by probabilities, or with explicit error terms
+        (``choices.py``). ``shift``: overflow protection for the
+        probabilities; ``alternatives`` and ``nests``: a nested logit's;
+        ``numbered``: for a table of each chooser's own alternatives, which
+        of all of them each cell holds, so that each keeps its error term;
+        ``draw`` False: the logsums only, without a choice or random numbers.
+        Choosers with nothing to choose from are ``bad`` and get column 0:
+        report them (``failed_choices``) unless the step allows it.
+        """
+        if self.explicit_error_terms:
+            return with_error_terms(self.engine, self.random, utils, channel, ids, alternatives, nests, logsums,
+                                    numbered, draw)
+        return by_probabilities(self.engine, self.random, utils, channel, ids, shift, alternatives, nests, logsums,
+                                draw)
 
     def warn(self, message: str) -> None:
         """Report something worth a look that doesn't stop the step: collected in the

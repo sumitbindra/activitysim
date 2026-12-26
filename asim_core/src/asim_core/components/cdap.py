@@ -231,14 +231,13 @@ def cdap_simulate(configs_dirs: Sequence[str | Path], settings_file: str = "cdap
                         utils = utils + ctx.engine.utilities(FormulaValues(fn, c), joint_matrix, len(choosers))
             if len(hh_ids) == 0:
                 continue
-            probs, bad = ctx.engine.probabilities(utils, shift=shift)
+            choice = ctx.choose(utils, "households", hh_ids, shift=shift)
+            bad = choice.bad
             if bad.any():  # 1.x: skipped with their households, or the step stops
                 ctx.failed_choices(f"{STEP}: {int(bad.sum())} households of size {k} have no usable "
                                    f"probabilities, e.g. {hh_ids[bad][:5].tolist()}", household_ids=hh_ids[bad])
-            rands = ctx.random.uniform("households", hh_ids)
-            choice = np.where(bad, 0, ctx.engine.choose(probs, rands))
-            patterns.append(pd.Series(np.asarray(alts, dtype=object)[choice], index=hh_ids))
-            _trace(ctx, k, hh_ids, utils, probs, rands, choice, alts)
+            patterns.append(pd.Series(np.asarray(alts, dtype=object)[choice.positions], index=hh_ids))
+            _trace(ctx, k, hh_ids, utils, choice, alts)
         pattern = pd.concat(patterns) if patterns else pd.Series(dtype=object)
 
         # unpack: member with rank r takes the household pattern's r-th letter
@@ -596,11 +595,12 @@ def _spec_term(choosers: pd.DataFrame, expression: str):
     raise ValueError(f"unexpected CDAP spec expression {expression!r}")
 
 
-def _trace(ctx, hhsize, hh_ids, utils, probs, rands, choice, alts):
+def _trace(ctx, hhsize, hh_ids, utils, choice, alts):
     rows = ctx.tracer.targets("households", hh_ids)
     if not len(rows):
         return
-    out = [[hh_ids[r], hhsize] + list(utils[r]) + list(probs[r]) + [rands[r, 0], alts[choice[r]]] for r in rows]
+    out = [[hh_ids[r], hhsize] + list(utils[r]) + list(choice.probs[r])
+           + [choice.rands[r, 0], alts[choice.positions[r]]] for r in rows]
     header = (["household_id", "hhsize"] + [f"utility_{a}" for a in alts] + [f"probability_{a}" for a in alts]
               + ["random_draw", "pattern"])
     ctx.tracer.write(ctx.step, f"hhsize{hhsize}", header, out)

@@ -56,6 +56,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from ..choices import Choice
 from ..component import SKIMS, Component, MissingInputError, Needs, StepContext
 from ..logit import FormulaValues
 from ..skims import time_periods_from_settings
@@ -536,8 +537,8 @@ class TourModeChoiceModel:
         a draw, as 1.x broadcasts them. ``channel``: the random stream (tours,
         or persons in location choice).
 
-        Returns logsums, or (utilities, probabilities, unusable rows,
-        logsums, preprocessor values).
+        Returns logsums, or (utilities, preprocessor values): ``choose``
+        makes the choices.
         """
         if segment not in self.segments:
             raise ValueError(f"tour mode choice: no coefficients for segment '{segment}' "
@@ -586,8 +587,12 @@ class TourModeChoiceModel:
             utils = ctx.engine.utilities(FormulaValues(seg["terms"], c, s, k), seg["coef"], n)
         if logsums_only:
             return ctx.engine.nested_logsums(utils, self.alternatives, seg["nests"])
-        probs, bad, logsums = ctx.engine.nested_probabilities(utils, self.alternatives, seg["nests"])
-        return utils, probs, bad, logsums, pre_values
+        return utils, pre_values
+
+    def choose(self, ctx: StepContext, utils, segment: str, channel: str, ids) -> Choice:
+        """A mode for each row, with its logsum."""
+        return ctx.choose(utils, channel, ids, alternatives=self.alternatives, nests=self.segments[segment]["nests"],
+                          logsums=True)
 
 
 def tour_mode_choice(configs_dirs: Sequence[str | Path],
@@ -773,20 +778,19 @@ def tour_mode_choice_component(configs_dirs: Sequence[str | Path], settings_file
                 rows = active[purposes[active] == seg_purpose]
                 seg_ids = ids[rows]
                 c = {k: v[rows] for k, v in cols.items() if not (purpose is not None and k == "tour_purpose")}
-                utils, probs, bad, seg_logsums, pre_values = model.evaluate(
-                    ctx, bound, c, len(rows), seg_purpose, seg_ids)
+                utils, pre_values = model.evaluate(ctx, bound, c, len(rows), seg_purpose, seg_ids)
+                choice = model.choose(ctx, utils, seg_purpose, CHANNEL, seg_ids)
+                bad = choice.bad
                 if bad.any():  # 1.x: skipped with their households, or the step stops
                     ctx.failed_choices(f"{step}: {int(bad.sum())} '{seg_purpose}' tours have no usable "
                                        f"probabilities, e.g. tour IDs {seg_ids[bad][:5].tolist()}",
                                        table="tours", ids=seg_ids[bad])
-                rands = ctx.random.uniform(CHANNEL, seg_ids)
-                seg_choices = np.where(bad, 0, ctx.engine.choose(probs, rands))
-                choices[rows] = seg_choices
-                logsums[rows] = seg_logsums
+                choices[rows] = choice.positions
+                logsums[rows] = choice.logsums
                 local = np.flatnonzero(np.isin(rows, traced))
                 if len(local):
                     _trace(ctx, label + seg_purpose, seg_ids, local, pre_values, bound.preprocessor, utils,
-                           probs, seg_logsums, rands, seg_choices, alternatives)
+                           choice, alternatives)
 
         lot_bound = resolved.get("lot_bound") if category is None else None
         if lot_bound is None:
@@ -1007,8 +1011,7 @@ def _assign(old, new):
     return new
 
 
-def _trace(ctx, purpose, seg_ids, local, pre_values, preprocessor, utils, probs, logsums, rands,
-           choices, alts):
+def _trace(ctx, purpose, seg_ids, local, pre_values, preprocessor, utils, choice, alts):
     if preprocessor is not None:
         rows = []
         for r in local:
@@ -1017,8 +1020,8 @@ def _trace(ctx, purpose, seg_ids, local, pre_values, preprocessor, utils, probs,
         ctx.tracer.write(ctx.step, f"{purpose}.preprocessor", ["tour_id", "variable", "value"], rows)
     header = (["tour_id"] + [f"utility_{a}" for a in alts] + [f"probability_{a}" for a in alts]
               + ["logsum", "random_draw", "choice"])
-    rows = [[seg_ids[r]] + list(utils[r]) + list(probs[r]) + [logsums[r], rands[r, 0], alts[choices[r]]]
-            for r in local]
+    rows = [[seg_ids[r]] + list(utils[r]) + list(choice.probs[r])
+            + [choice.logsums[r], choice.rands[r, 0], alts[choice.positions[r]]] for r in local]
     ctx.tracer.write(ctx.step, f"{purpose}.choices", header, rows)
 
 

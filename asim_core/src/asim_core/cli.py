@@ -109,7 +109,9 @@ def add_run_args(parser: argparse.ArgumentParser, multiprocess: bool = True) -> 
     parser.add_argument("--persist-sharrow-cache", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--data_model", action="append", metavar="PATH",
                         help="the data model folder, with input_checker's checks (default: data_model)")
-    parser.add_argument("-r", "--resume", metavar="STEP", help="resume after a step (not supported yet)")
+    parser.add_argument("-r", "--resume", metavar="STEP",
+                        help="resume after a step (_: the last one done), from the checkpoints an earlier run left "
+                             "in the output folder")
     parser.add_argument("-p", "--pipeline", metavar="FILE", help=argparse.SUPPRESS)
 
 
@@ -318,7 +320,7 @@ def _check_model(args, settings_dir: Path) -> int:
 
     working, configs, data_dirs, ext = _model_paths(args)
     configs = _with_settings_file(args, configs, settings_dir)
-    settings, models, _, spec, components, not_built = _plan(args, configs, data_dirs, ext, working / "output")
+    settings, models, households, spec, components, not_built = _plan(args, configs, data_dirs, ext, working / "output")
     blocked = _cross_process(configs, models, components, _worker_steps(settings, models, args))
     rows = []
     for step in models:
@@ -346,7 +348,14 @@ def _check_model(args, settings_dir: Path) -> int:
         lines.append("\nIn full:")
         lines += [f"\n{step}: {why}" for step, why in long]
     status = 1 if missing else 0
+    from .components.initialize import household_list
     from .skims import skim_setup_problems
+    from .spec.legacy import left_out
+
+    _, note = household_list(settings, configs, data_dirs, int(households or 0))
+    if note:
+        lines.append(f"\nHouseholds: {note}")
+    lines += [f"\nsettings.yaml's {what} (asim_core doesn't have this setting)" for what in left_out(settings)]
 
     skim_problems = skim_setup_problems(configs, data_dirs)
     if skim_problems:
@@ -456,8 +465,6 @@ def run_model(args) -> int:
     from . import log
 
     logger = log.setup()
-    if args.resume:
-        raise SystemExit("asim_core: resuming after a step isn't supported yet")
     working, configs, data_dirs, ext = _model_paths(args)
     os.chdir(working)  # relative paths in the settings (e.g. network_cache_dir) as 1.x reads them
     output_dir = working / (args.output or "output")
@@ -482,11 +489,11 @@ def run_model(args) -> int:
 def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
     from . import log
     from .bridge import asim1_available
-    from .profiler import Profiler
-    from .runner import Runner
+    from .checkpoints import Checkpoints
+    from .model_run import ModelRun
     from .seams import Engine
     from .skims import prepare_skims_from_settings, remove_skim_cache, wants_skim_cache
-    from .store import Store
+    from .spec.legacy import left_out
 
     logger = log.setup()
     t0 = time.perf_counter()
@@ -506,93 +513,97 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
         if not asim1_available():
             raise SystemExit("asim_core: steps " + ", ".join(bridged) + " need ActivitySim 1.x's own code, but "
                              "ActivitySim isn't installed here (uv pip install activitysim, or the region's build)")
+    for what in left_out(settings):
+        logger.warning("run: settings.yaml's %s (asim_core doesn't have this setting)", what)
     skims_t0 = time.perf_counter()
     skims = prepare_skims_from_settings(configs, data_dirs, output_dir)
     skims_s = time.perf_counter() - skims_t0
     logger.info("run: skims ready in %.1f s", time.perf_counter() - t0)
     base_seed = int(settings.get("rng_base_seed") or 0)
     # 1.x's skip_failed_choices (on by default): households whose choices fail are set aside (skipped.py)
-    skip_settings = {"skip_failed_choices": bool(settings.get("skip_failed_choices", True)),
-                     "fraction_of_failed_choices_allowed": float(settings.get("fraction_of_failed_choices_allowed",
-                                                                              0.001))}
-    engine = Engine()
-    profiler = Profiler(split_memory=True)
-    run_dir = output_dir / "asim_core"
-    store = Store()
-    multiprocess = bool(settings.get("multiprocess")) or args.multiprocess not in (False, None)
-    run_t0 = time.perf_counter()
-    if multiprocess:
-        from .multiprocess import ModelFiles, plan_groups, run_in_groups
+    choice_settings = {"skip_failed_choices": bool(settings.get("skip_failed_choices", True)),
+                       "fraction_of_failed_choices_allowed": float(
+                           settings.get("fraction_of_failed_choices_allowed", 0.001)),
+                       "explicit_error_terms": bool(settings.get("use_explicit_error_terms"))}
+    groups = files = None
+    if bool(settings.get("multiprocess")) or args.multiprocess not in (False, None):
+        from .multiprocess import ModelFiles, plan_groups
 
         groups = plan_groups(settings, models)
         if args.multiprocess not in (False, None, -1):
             for g in groups:  # 1.x's -m N: every group's processes
                 g.num_processes = args.multiprocess
-        model = ModelFiles(tuple(str(c) for c in configs), tuple(str(d) for d in data_dirs), str(skims.path),
+        files = ModelFiles(tuple(str(c) for c in configs), tuple(str(d) for d in data_dirs), str(skims.path),
                            (), base_seed, households, bridge=spec, ext=tuple(ext),
-                           data_model=tuple(str(d) for d in _data_model(args)), **skip_settings)
-        store, history, timings = run_in_groups(groups, components, model, store, run_dir, skims, engine,
-                                                profiler, args.threads_per_process, save_outputs=False,
-                                                output_dir=output_dir)
-    else:
-        # 1.x's trace_od: [origin, destination] traces that pair in compute_accessibility; asim_core writes the
-        # origin's every destination, with each formula's value (asim_core/trace/compute_accessibility.*)
-        trace_od = settings.get("trace_od")
-        trace_ids = {"accessibility": [int(trace_od[0])]} if trace_od else None
-        runner = Runner([components[s] for s in models], run_dir, base_seed=base_seed, save_outputs=False,
-                        trace_ids=trace_ids,
-                        engine=engine, skims=skims, output_dir=output_dir, **skip_settings)
-        runner.run(models, store, profiler, start_note="every step from the input files")
-        if runner.skipped.ids:  # as 1.x's run summary
-            logger.warning("run: %s", runner.skipped.summary())
-        timings = None
-    _write_timing_log(output_dir, profiler, timings, skims_s)
+                           data_model=tuple(str(d) for d in _data_model(args)), **choice_settings)
+    # 1.x's trace_od: [origin, destination] traces that pair in compute_accessibility; asim_core writes the
+    # origin's every destination, with each formula's value (asim_core/trace/compute_accessibility.*)
+    trace_od = settings.get("trace_od")
+    checkpoints = Checkpoints(output_dir / "asim_core" / "checkpoints", settings.get("checkpoints", True))
+    model = ModelRun(models, components, output_dir / "asim_core", output_dir, skims=skims, engine=Engine(),
+                     base_seed=base_seed, trace_ids={"accessibility": [int(trace_od[0])]} if trace_od else None,
+                     groups=groups, model_files=files, threads_per_process=args.threads_per_process,
+                     checkpoints=checkpoints, **choice_settings)
+    run_t0 = time.perf_counter()
+    try:
+        after, start = _start(model, args.resume or settings.get("resume_after"))
+    except ValueError as err:
+        raise SystemExit(f"asim_core: {err}") from None
+    end = model.run(after, start)
+    if settings.get("cleanup_pipeline_after_run"):  # as 1.x, once a run has succeeded
+        checkpoints.start_over()
+    store = end.store
+    if end.skipped is not None and end.skipped.ids:  # as 1.x's run summary
+        logger.warning("run: %s", end.skipped.summary())
+    _write_timing_log(output_dir, model.timings, skims_s if groups is not None else None)
     _write_fallbacks(output_dir)
     done = (time.perf_counter() - run_t0, log.tables_rows(
         store, [t for t in ("households", "persons", "tours", "trips") if t in store]) or "no tables")
     if not wants_skim_cache(configs):  # as 1.x, which leaves a skim cache only where network_los.yaml asks
         cache = skims.path
-        skims = store = engine = runner = None  # (what holds the cache open)
+        skims = store = end = model = None  # (what holds the cache open)
         if remove_skim_cache(cache):
             logger.info("run: skim cache removed (network_los.yaml asks 1.x for none)")
     logger.info("run: done in %.1f s (%s)", *done)
     return 0
 
 
-def _write_timing_log(output_dir: Path, profiler, timings, skims_s: float = 0.0) -> None:
+def _start(model, resume_after: str | None) -> tuple[list[str], object]:
+    """The steps to run and the point to run them from: the whole list from the input files, or, as 1.x's
+    ``resume_after``, those after the step of a checkpoint."""
+    from . import log
+
+    if not resume_after:
+        model.checkpoints.start_over()
+        return model.models, None
+    step, steps, point = model.resume(resume_after)
+    log.setup().info("run: resuming after %s: %s", step, log.tables_rows(point.store, list(point.store.tables)))
+    model.check_all()  # (the skims the whole model declares)
+    return steps, point
+
+
+def _write_timing_log(output_dir: Path, timings, skims_s: float | None = None) -> None:
     """
     1.x's timing_log.csv (process_name, model_name, seconds, minutes, notes),
     added to as 1.x adds to it, so each run's rows follow the last run's. In
     one process, each step by MainProcess. In a multiprocess run, as 1.x's:
-    first MainProcess's mp_setup_skims (here, the skims made ready), then
-    each group's steps by the group's name (1.x: by its first process, e.g.
-    mp_initialize); a step run in processes, by its slowest process.
+    first MainProcess's mp_setup_skims (here, the skims made ready:
+    ``skims_s``), then each group's steps by the group's name (1.x: by its
+    first process, e.g. mp_initialize); a step run in processes, by its
+    slowest process.
     """
     import csv
 
-    if timings is None:
-        rows = [("MainProcess", r.step, r.wall_s) for r in profiler.records]
-    else:
-        rows = [("MainProcess", "mp_setup_skims", skims_s)]
-        owner = {step: t["group"] for t in timings for step in t.get("steps") or ()}
-        for t in timings:
-            if t.get("process_steps"):
-                per_step: dict[str, float] = {}
-                for steps in t["process_steps"]:
-                    for s in steps:
-                        per_step[s["step"]] = max(per_step.get(s["step"], 0.0), s["wall_s"] or 0.0)
-                rows += [(t["group"], step, secs) for step, secs in per_step.items()]
-            else:
-                rows += [(t["group"], r.step, r.wall_s) for r in profiler.records if owner.get(r.step) == t["group"]]
     from . import log
 
+    rows = [] if skims_s is None else [("MainProcess", "mp_setup_skims", skims_s)]
     path = log.log_file_path(output_dir, "timing_log.csv")
     new = not path.exists() or path.stat().st_size == 0
     with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         if new:
             w.writerow(["process_name", "model_name", "seconds", "minutes", "notes"])
-        for proc, step, secs in rows:
+        for proc, step, secs in [*rows, *timings]:
             w.writerow([proc, step, round(secs, 1), round(secs / 60, 1), ""])
 
 

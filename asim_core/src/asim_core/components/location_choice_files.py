@@ -22,6 +22,7 @@ from typing import Any, Literal
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
+from ..sampling import sample_plan
 from ..spec.definition import InteractionModelDefinition, InteractionTerm, LanguageScope
 from ..spec.legacy import find_config_file, load_global_constants, load_top_settings, read_settings
 from ..spec.model_file import (
@@ -82,7 +83,7 @@ class Options(BaseModel):
     utility_shift: bool = False
     max_rows: int | None = None
     shadow_pricing: Literal[False] = False  # not implemented yet
-    sample_method: Literal["inverse_cdf"] = "inverse_cdf"
+    sample_method: Literal["inverse_cdf", "eet", "poisson"] | None = None  # None: the run's (settings.yaml)
     sample_size_cap: Literal["zones_with_size"] = "zones_with_size"
     sample_order: Literal["by_zone"] = "by_zone"
     sample_probabilities: Literal["float32"] = "float32"
@@ -170,7 +171,8 @@ def load_model_file(path, configs_dirs: Sequence[Path], step: str):
             INDEX_NAMES[table]))
     return _Config(
         segments=dict(f.segments), segment_col=_column(f.segment, path), filter_col=_column(f.filter, path),
-        orig_col=_column(f.origin, path), alt_col=f.alternative_zone, sample_size=f.sample_size,
+        orig_col=_column(f.origin, path), alt_col=f.alternative_zone,
+        sampling=sample_plan(top, {"SAMPLE_SIZE": f.sample_size, "compute_settings": f.options.model_dump()}, path),
         size_selector=f.size_terms.selector, sample_defs=sample_defs, choice_defs=choice_defs,
         sample_fns={seg: d.utility_terms() for seg, d in sample_defs.items()},
         choice_fns={seg: d.utility_terms() for seg, d in choice_defs.items()},
@@ -276,7 +278,7 @@ def convert(configs_dirs: Sequence[str | Path], available: Mapping[str, set[str]
             "segment": f"{find_role(cfg.segment_col) or 'person'}.{cfg.segment_col}",
             "segments": dict(cfg.segments),
             "size_terms": {"file": "destination_choice_size_terms.csv", "selector": cfg.size_selector},
-            "sample_size": cfg.sample_size,
+            "sample_size": int(settings["SAMPLE_SIZE"]),
             "sample_terms": sample_path.name,
             "terms": terms_path.name,
             "coefficients": coef_path.name,
@@ -300,7 +302,8 @@ def convert(configs_dirs: Sequence[str | Path], available: Mapping[str, set[str]
     if settings.get("CONSTANTS"):
         data["constants"] = settings["CONSTANTS"]
     data["options"] = {"utility_shift": cfg.shift, "max_rows": None, "shadow_pricing": False,
-                       "sample_method": "inverse_cdf", "sample_size_cap": "zones_with_size",
+                       "sample_method": (settings.get("compute_settings") or {}).get("sample_method"),
+                       "sample_size_cap": "zones_with_size",
                        "sample_order": "by_zone", "sample_probabilities": "float32"}
     yaml_path = out_dir / Path(settings_file).name
     write_yaml(yaml_path, data, "# asim_core model file (formulas in asim_core's language; see docs/options.md)\n"
