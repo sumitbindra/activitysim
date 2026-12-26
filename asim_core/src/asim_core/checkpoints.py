@@ -111,21 +111,26 @@ class Checkpoints:
 
     # --- loading ----------------------------------------------------------------------
 
+    def find(self, step: str) -> str:
+        """The step (``_``: the last there is), if there is a checkpoint of it."""
+        names = self.names()
+        if not names:
+            raise ValueError(f"can't resume after {step}: there are no checkpoints in {self.folder}. A run with "
+                             "this output folder leaves them, unless its settings have checkpoints: False")
+        step = names[-1] if step == LAST else step
+        if step not in names:
+            raise ValueError(f"can't resume after {step}: there is no checkpoint of it in {self.folder}. There are "
+                             f"checkpoints of {', '.join(names)}")
+        return step
+
     def load(self, step: str, skipped: SkippedHouseholds) -> tuple[str, Store, list[StepRecord], SkippedHouseholds]:
         """
         The step (``_``: the last there is), its tables, the records of the steps up to it, and the
         households set aside so far (added to ``skipped``, which has the settings). The later
         checkpoints are forgotten.
         """
-        found = self._read()
-        if not found:
-            raise ValueError(f"can't resume after {step}: there are no checkpoints in {self.folder}. A run with "
-                             "this output folder leaves them, unless its settings have checkpoints: False")
+        step, found = self.find(step), self._read()
         names = [c["step"] for c in found]
-        step = names[-1] if step == LAST else step
-        if step not in names:
-            raise ValueError(f"can't resume after {step}: there is no checkpoint of it in {self.folder}. There are "
-                             f"checkpoints of {', '.join(names)}")
         at = len(names) - 1 - names[::-1].index(step)  # the last one of that name, as 1.x
         self._list, self._saved = found[:at + 1], {}
         checkpoint = found[at]

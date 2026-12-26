@@ -362,6 +362,27 @@ Other settings of `sensitivity.yaml`:
 `-m 4` runs the model in 4 processes, as in any other run, with the same
 results.
 
+**Start the calibration partway.** An ordinary run keeps the model's tables
+after every step in its output folder. A later run with the same output folder
+can start after one of them, and a calibration can too: with `-r STEP`, or
+`resume_after: STEP` in `settings.yaml`. To try it with the example, after part
+5, turn its calibration on again, and start it after `compute_accessibility`:
+
+```bash
+python -c "p = 'try/configs/calibration.yaml'; t = open(p).read(); open(p, 'w').write(t.replace('enable: False', 'enable: True'))"
+```
+
+```bash
+asim_core run -c try/configs -c activitysim/examples/prototype_mtc/configs -d activitysim/examples/prototype_mtc/data -o try/output_ordinary -r compute_accessibility
+```
+
+- The coefficients come out the same as from the beginning, as long as nothing
+  that the earlier steps use changed since the ordinary run.
+- Name a step that comes before all that are calibrated. With a later one, the
+  run stops at once and says so.
+- Only the calibration starts there. The tests before and after it always run
+  the model from the beginning, as an input can matter in any step.
+
 ## 7. What the results mean
 
 | Result | Meaning |
@@ -424,6 +445,9 @@ The rules are yours. A wrong response can also mean that the rule is wrong.
 | `the model wrote no final tables` | `output_tables` in `settings.yaml` has to write CSV or Parquet, with `h5_store: False`. |
 | `the model as it is today: it stopped with an error: ...` | The model itself doesn't run. The log is at the path in the message. |
 | `calibration: already done` | The output folder has a finished calibration. Use a new one, and put the first coefficient files back. |
+| `can't resume after ...: the calibration changes ...` | Name a step before the first one that is calibrated. |
+| `can't resume after ...: there are no checkpoints` | `-r` starts from the tables that an ordinary run left in the same output folder. Do that run first, or leave `-r` out. |
+| `sensitivity tests can't start partway` | `--test` runs the whole model each time: leave out `-r` and `resume_after`. |
 | `calibration: an earlier run stopped in round ...` | It goes on from there by itself. The report keeps the test from before the calibration. |
 
 ## 10. Limits

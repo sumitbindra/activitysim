@@ -309,6 +309,22 @@ def _calibration(configs, models, output_dir=None) -> tuple:
     return config, [] if config is None else calibration_problems(config, configs, models, output_dir)
 
 
+def _check_calibration(args, configs, settings: dict, output_dir) -> None:
+    """Stop if the run's calibration couldn't start."""
+    from .checkpoints import Checkpoints
+
+    models = list(settings.get("models") or [])
+    calibration, wrong = _calibration(configs, models, output_dir)
+    if wrong:
+        raise SystemExit("asim_core: the calibration can't run:\n  " + "\n  ".join(wrong))
+    after = args.resume or settings.get("resume_after")
+    if after:
+        try:
+            _check_resume(Checkpoints(output_dir / "asim_core" / "checkpoints"), after, models, calibration)
+        except ValueError as err:
+            raise SystemExit(f"asim_core: {err}") from None
+
+
 def _sensitivity(args, configs, data_dirs):
     """The run's sensitivity tests (sensitivity.yaml), as (what runs them, the model, their settings), or None."""
     from .sensitivity import SENSITIVITY_SETTINGS_FILE_NAME, read_sensitivity_settings
@@ -371,7 +387,8 @@ def _run_sensitivity(args, configs, data_dirs, output_dir, start_dir, run) -> in
         if tests is None:
             return _run_untested(args, configs, output_dir, run, calibrates)
         orchestrator, model, config = tests
-        if calibrates:  # (and what would stop the tests after it is found now, before the long part)
+        if calibrates:  # (and what would stop it, or the tests after it, is found now, before the long part)
+            _check_calibration(args, configs, model.settings(model.settings_file), output_dir)
             orchestrator.before_calibration(model, config, args, output_dir, start_dir, _processes(args, model.top))
     except RuntimeError as err:
         raise SystemExit(f"asim_core: sensitivity tests: {err}") from err
@@ -492,7 +509,7 @@ def _check_model(args, settings_dir: Path) -> int:
         tests = _sensitivity(args, folders, data_dirs)
         if tests is not None:
             orchestrator, model, config = tests
-            said = orchestrator.check(model, config, _processes(args, model.top))
+            said = orchestrator.check(model, config, _processes(args, model.top), calibrates=model.calibrates)
             runs = f"up to {orchestrator.number_of_runs(config)} runs of the model"
             if model.calibrates:
                 runs += " after the calibration"
@@ -734,16 +751,23 @@ def _start(model, resume_after: str | None, calibration) -> tuple[list[str], obj
         model.checkpoints.start_over()
         steps, point = model.models, None
     else:
+        _check_resume(model.checkpoints, resume_after, model.models, calibration)
         step, steps, point = model.resume(resume_after)
         log.setup().info("run: resuming after %s: %s", step, log.tables_rows(point.store, list(point.store.tables)))
         model.check_all()  # (the skims the whole model declares)
-        done = [s for s in calibration.run.calibrate_models if s not in steps] if calibration is not None else []
-        if done:
-            raise ValueError(f"can't resume after {step}: the calibration changes {', '.join(done)}, which "
-                             "is before it")
     if calibration is not None:  # its steps run many times: it keeps its own place (calibration/loop.py)
         model.checkpoints.steps = False
     return steps, point
+
+
+def _check_resume(checkpoints, resume_after: str, models: list[str], calibration) -> None:
+    """Stop if there is nothing to resume from, or if a calibration changes a step before that point."""
+    step = checkpoints.find(resume_after)
+    before = models[:models.index(step) + 1] if step in models else []
+    done = [s for s in calibration.run.calibrate_models if s in before] if calibration is not None else []
+    if done:
+        raise ValueError(f"can't resume after {step}: the calibration changes {', '.join(done)}, which "
+                         "is before it")
 
 
 def _write_timing_log(output_dir: Path, timings, skims_s: float | None = None) -> None:

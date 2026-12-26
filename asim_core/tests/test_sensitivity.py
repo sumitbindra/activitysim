@@ -23,6 +23,7 @@ from asim_core.omx import read_omx, write_omx
 from asim_core.sensitivity import design, execution, expect, formulas, inputs, orchestrator, outputs, report
 from asim_core.sensitivity.meta_model import MetaModel, findings, number
 from asim_core.sensitivity.settings import SensitivityConfig, read_sensitivity_settings
+from asim_core.spec.legacy import read_settings
 
 SETTINGS = {
     "input_table_list": [
@@ -954,6 +955,20 @@ def test_with_calibration_on_too(model, tmp_path, capsys):
     files = inputs.RunFiles(model, tmp_path / "run", tmp_path / "shared")
     files.write(config, {name: i.default for name, i in config.inputs.items()})
     assert yaml.safe_load((files.configs / "calibration.yaml").read_text()) == {"enable": False}
+
+
+def test_a_calibration_can_start_partway_but_not_the_runs(model, tmp_path):
+    configs = tmp_path / "configs"
+    (configs / "calibration.yaml").write_text("enable: True\n")
+    with open(configs / "settings.yaml", "a") as f:
+        f.write("\nresume_after: write_tables\n")
+    model, config = inputs.Model(model.configs, model.data), _config()
+    orchestrator.check(model, config, calibrates=True)
+    with pytest.raises(RuntimeError, match="can't start partway"):
+        orchestrator.check(model, config)
+    files = inputs.RunFiles(model, tmp_path / "run", tmp_path / "shared")
+    files.write(config, {name: i.default for name, i in config.inputs.items()})
+    assert read_settings([files.configs, configs], "settings.yaml")["resume_after"] is None
 
 
 def test_tests_do_not_resume(model, tmp_path, capsys):
