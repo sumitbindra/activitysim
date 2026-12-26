@@ -140,7 +140,7 @@ def _verdicts(config: SensitivityConfig, y) -> tuple[pd.DataFrame, pd.DataFrame,
 
 def _calibrated(before: str | None = None, **last) -> Calibrated:
     outcome = pd.DataFrame([_record(2, 0.5, 0, 1, True, **last)])
-    outcome = outcome.assign(model_before=0.2, coefficient_before=0.0, tolerance=0.01)
+    outcome = outcome.assign(model_before=0.2, coefficient_before=0.0, tolerance=0.01, check=False)
     was = {} if before is None else {("cost", "cars", "down"): {"result": before, "low": 0.3, "high": 0.4}}
     return Calibrated(outcome, {STEP: "coefficients.csv"}, was)
 
@@ -194,6 +194,17 @@ def test_the_report_says_which_targets_are_not_met():
     assert "It doesn't match all its targets." in page and "can't move further: <code>coef_a</code>" in page
     assert "0 to 1 (at its limit)" in page and "More runs" not in page
     assert "More runs of a step" in _page(_calibrated("as expected", converged=False), lambda c: 1 / c)
+
+
+def test_the_report_has_the_targets_that_are_only_checked():
+    calibrated = _calibrated("as expected")
+    base = {**_record(2, 0.4, float("nan"), float("nan"), False), "coefficient": "check: No car", "slipped": False}
+    base.update(description="No car", target_value=0.5, model_before=0.8, tolerance=0.01, check=True)
+    calibrated.outcome = pd.concat([calibrated.outcome.assign(slipped=False), pd.DataFrame([base])], ignore_index=True)
+    page = markdown(_page(calibrated, lambda c: 1 / c))
+    assert "1 of 2 targets are met." in page and "A row without one is only checked." in page
+    assert f"| No car | {STEP} | 0.5, give or take 0.01 | 0.8 | 0.4 | **not met** |  | only checked |" in page
+    assert "only checked" not in markdown(_page(_calibrated("as expected"), lambda c: 1 / c))
 
 
 def test_plain_text():

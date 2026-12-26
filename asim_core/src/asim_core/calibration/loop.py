@@ -1,5 +1,5 @@
 """
-The order a calibration runs things in, 1.x's but for the last:
+The order a calibration runs things in, as 1.x does:
 
 1. the steps before the first calibrated one, once;
 2. round after round (``global_iterations``), always from the tables as they
@@ -10,14 +10,20 @@ The order a calibration runs things in, 1.x's but for the last:
    as soon as every target is met;
 3. the steps after the last calibrated one, in the last round (in every
    round with ``complete_steps``). A round where every step meets its targets
-   is the last;
-4. in place of 3 in the last round, the final run (``final_run``, on unless
-   it is turned off): the whole model from its input files, with the last
-   coefficients. The steps before the first calibrated one can use them too
-   (e.g. workplaces, by the tour modes), so only then is every table the one
-   that these coefficients give. It keeps its checkpoints as any other run,
-   and each step's targets are looked at again, reported as one more round in
-   which nothing moves.
+   is the last.
+
+The steps before a calibrated one can use its coefficients too (e.g.
+workplaces, by the tour modes). In 1.x's order they go on using the old ones,
+so two things are different, unless ``final_run`` is off:
+
+* where such steps come before the first calibrated one, every round begins
+  with the first of them. A round that moves coefficients they use isn't the
+  last, if more are asked for, even if every target is met in it;
+* in place of 3 in the last round, the final run: the whole model from its
+  input files, with the last coefficients, so every table is the one that
+  they give. It keeps its checkpoints as any other run, and each step's
+  targets are looked at again, reported as one more round in which nothing
+  moves.
 
 Coefficients are written to the model's own files after every move, and the
 model's steps read them from there. ``calibration_progress.json`` says how
@@ -107,6 +113,7 @@ class StepCalibration:
             raise ValueError(f"{settings.calibration_spec} has targets for coefficients that {step}'s utilities don't "
                              f"use: {unused}")
         self.names = Names(configs, settings, output_dir, skims, bridge_spec)
+        self.moved = False  # whether any coefficient has moved
 
     def run(self, model: ModelRun, steps: Sequence[str], start: Point, reports: Reports, round_: int,
             attempt: int) -> tuple[Point, dict]:
@@ -141,6 +148,7 @@ class StepCalibration:
             {"global_iter": round_, "attempt": attempt, "component_iter": iteration}, update=update)
         moved = any(r["coef_delta"] for r in records)
         if moved:
+            self.moved = True
             self.coefficients.write()
         reports.iteration(self.step, records, summary, self.settings.reports.generic)
         logger.info("calibration: %s: %s: %d of %d targets met; furthest off: %s, by %.4g", self.step, name,
@@ -171,6 +179,14 @@ def calibration_problems(config: CalibrationConfig, configs: Sequence[str | Path
         except Exception as err:  # noqa: BLE001  (a helper module can fail in any way when it is loaded)
             problems.append(f"{step}: {err if isinstance(err, ValueError) else f'{type(err).__name__}: {err}'}")
     return problems
+
+
+def _earlier_users(model: ModelRun, calibrated: dict[str, Coefficients]) -> dict[str, list[str]]:
+    """By calibrated step: the steps of the model before it that are made from its coefficients file too."""
+    last = max(model.models.index(step) for step in calibrated)
+    files = {s: model.files_of(s) for s in model.models[:last]}
+    return {step: [s for s in model.models[:model.models.index(step)] if c.path.resolve() in files[s]]
+            for step, c in calibrated.items()}
 
 
 def run_calibration(config: CalibrationConfig, model: ModelRun, configs: Sequence[str | Path],
@@ -237,7 +253,18 @@ def run_calibration(config: CalibrationConfig, model: ModelRun, configs: Sequenc
         logger.warning("calibration: an earlier run stopped in round %d: starting it again, with the coefficients in "
                        "the model's files now", restart.first_round)
 
-    before = model.run(models[:first], start)
+    # the steps before a calibrated one that use its coefficients (users), and where in the list a round begins
+    users: dict[str, list[str]] = dict.fromkeys(calibrated, [])
+    begin = first
+    if config.run.final_run and rounds > restart.first_round:
+        users = _earlier_users(model, {s: step_calibration(s).coefficients for s in calibrated})
+        begin = min([first, *(models.index(s) for u in users.values() for s in u if s in models)])
+        if too_early := [s for s in model.models if s not in models and any(s in u for u in users.values())]:
+            logger.warning("calibration: steps before the checkpoint use the coefficients too (%s): they run with the "
+                           "new ones only in the final run", ", ".join(too_early))
+            users = {step: [s for s in u if s in models] for step, u in users.items()}
+
+    before, old = model.run(models[:begin], start), True
     for round_ in range(restart.first_round, rounds + 1):
         attempt = restart.attempt if round_ == restart.first_round else 1
         done: dict = {}
@@ -249,15 +276,22 @@ def run_calibration(config: CalibrationConfig, model: ModelRun, configs: Sequenc
 
         in_progress()
         logger.info("calibration: round %d of %d: %s", round_, rounds, ", ".join(calibrated))
-        at, met = before, True
+        if old:  # the tables of the steps that use the coefficients: none yet, or from before the last moves
+            start_of_round = model.run(models[begin:first], before)
+        at, met, old_for = start_of_round, True, []
         for k, step in enumerate(calibrated):
             if k:
                 at = model.run(models[ends[calibrated[k - 1]]:models.index(step)], at)
             one = step_calibration(step)
             at, done[step] = one.run(model, models[models.index(step):ends[step]], at, reports, round_, attempt)
             met = met and done[step]["converged"]
+            old_for += [s for s in users[step] if one.moved and s not in old_for]
             in_progress()
-        is_last = met or round_ == rounds
+        old = bool(old_for)
+        is_last = round_ == rounds or (met and not old)
+        if old and not is_last:
+            logger.info("calibration: round %d: steps before the calibrated one use the coefficients that moved too "
+                        "(%s): the next round runs them again", round_, ", ".join(old_for))
         if not config.run.final_run if is_last else config.run.complete_steps:
             at = model.run(models[ends[calibrated[-1]]:], at)
         if is_last:
@@ -271,7 +305,7 @@ def run_calibration(config: CalibrationConfig, model: ModelRun, configs: Sequenc
         reports.write_progress(in_progress_iteration=None, next_global_iteration=rounds + 1,
                                last_completed_global_iteration=round_, converged=met, attempt=attempt,
                                completed_components=done)
-        before = at = None  # (their memory)
+        before = start_of_round = at = None  # (their memory)
         at, met = final_run(round_)
     finish(round_, met, attempt, done)
     logger.info("calibration: done after round %d of %d: %s", round_, rounds,

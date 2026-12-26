@@ -292,6 +292,49 @@ Without a `sensitivity.yaml` that has inputs, there is nothing to test. The
 calibration still runs, as ActivitySim 1.x's does, but the log warns at the start
 and at the end that nothing was tested, and so does the report.
 
+**Check the option that has no constant.** In a choice such as the tour's mode,
+one option has no constant, so no coefficient can move it. It gets what the
+others leave. Each of them can be within its tolerance while this one is well
+off, and nothing says so. Give it a row in the targets too, and leave
+`coefficient` empty:
+
+```
+description,coefficient,model_value,target_value,hold_fast,min,max,damping,method,tolerance
+bus share,coef_bus,tours.tour_mode.eq('BUS').mean(),0.12,False,-5,5,1,log_ratio,0.005
+walk share,coef_walk,tours.tour_mode.eq('WALK').mean(),0.10,False,-5,5,1,log_ratio,0.005
+drive share,,tours.tour_mode.eq('DRIVE').mean(),0.78,,,,,,0.005
+```
+
+The row needs a description, the two values and a tolerance. It counts as a
+target. In a file with such a row, every coefficient goes on moving until all
+the rows are met, so allow more runs of the step (`submodel_max_iterations`),
+and give every option but this one a row with a coefficient. If the shares
+swing from one run to the next, lower `damping`, for example to 0.5.
+ActivitySim 1.x doesn't have such rows.
+
+**Steps with files for each segment.** The settings of some steps, such as
+`mandatory_tour_scheduling` and `stop_frequency`, name a `SPEC` and a
+`COEFFICIENTS` file for each segment, and none for the whole step. Put those of
+the segment to calibrate in a small settings file of their own, for example
+`work_departures.yaml`:
+
+```yaml
+SPEC: tour_scheduling_work.csv
+COEFFICIENTS: tour_scheduling_work_coefficients.csv
+```
+
+and name it in `calibration.yaml`. The step's own settings stay as they are:
+
+```yaml
+model_settings:
+  mandatory_tour_scheduling:
+    model_settings_file: work_departures.yaml
+    calibration_spec: work_departure_targets.csv
+```
+
+One calibration can have one segment of a step. ActivitySim 1.x has this setting
+too.
+
 A `sensitivity.yaml` with one rule:
 
 ```yaml
@@ -370,16 +413,26 @@ Other settings of `sensitivity.yaml`:
 `-m 4` runs the model in 4 processes, as in any other run, with the same
 results.
 
-**The final run.** While a step is calibrated, the steps before the first
-calibrated one aren't run again. Some of them use its coefficients too: where
-people work depends on how they can get there. So a calibration ends with the
-whole model, from its input files, with the last coefficients. All the output
-tables, and the tables kept after each step, are of that run. They are the ones
-that an ordinary run with the new coefficients gives. The targets are looked at
-again in it, and if one that was met isn't any more, the log and the report say
-which. It takes as long as an ordinary run. To leave it out, as ActivitySim 1.x
-does, for a first try or to compare with 1.x, put this in `calibration.yaml`
-(1.x itself refuses a file with this line):
+**More rounds.** Some of the steps before a calibrated one use its coefficients
+too: where people work depends on how they can get there. While the step is
+calibrated, they aren't run again. With `global_iterations: 3` under `run`,
+every round after the first begins with the first of these steps, so the
+coefficients are matched to the workplaces that they lead to. It stops earlier,
+once every target is met in a round where nothing had to move. The log names the
+steps, which are found from the files that each step reads. Ask for 3 rounds
+when you calibrate tour or trip modes. With 1, the final run says if a target
+was lost.
+
+**The final run.** A calibration ends with the whole model, from its input
+files, with the last coefficients. All the output tables, and the tables kept
+after each step, are of that run. They are the ones that an ordinary run with
+the new coefficients gives. The targets are looked at again in it, and if one
+that was met isn't any more, the log and the report say which. It takes as long
+as an ordinary run.
+
+ActivitySim 1.x has no final run, and its rounds don't run earlier steps again.
+For its order, to compare with it, put this in `calibration.yaml` (1.x itself
+refuses a file with this line):
 
 ```yaml
 run:
@@ -471,6 +524,9 @@ The rules are yours. A wrong response can also mean that the rule is wrong.
 | `the model as it is today: it stopped with an error: ...` | The model itself doesn't run. The log is at the path in the message. |
 | `calibration: already done` | The output folder has a finished calibration. Use a new one, and put the first coefficient files back. |
 | `every target met then, but not in the final run` | See [the final run](#6-use-it-with-your-own-model). More rounds can bring them back. |
+| `steps before the calibrated one use the coefficients that moved too` | Nothing: the next round runs them again, with the new coefficients. |
+| `steps before the checkpoint use the coefficients too` | Rounds can't go back to before the checkpoint. If the final run then misses a target, calibrate without `-r`. |
+| `the step's settings name no COEFFICIENTS file` | The step has files for each segment: see [part 6](#6-use-it-with-your-own-model). |
 | `can't resume after ...: the calibration changes ...` | Name a step before the first one that is calibrated. |
 | `can't resume after ...: there are no checkpoints` | `-r` starts from the tables that an ordinary run left in the same output folder. Do that run first, or leave `-r` out. |
 | `sensitivity tests can't start partway` | `--test` runs the whole model each time: leave out `-r` and `resume_after`. |

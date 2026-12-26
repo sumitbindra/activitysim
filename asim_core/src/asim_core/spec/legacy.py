@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import copy
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 import pandas as pd
@@ -51,10 +52,26 @@ _NOT_YET_SUPPORTED = {
 }
 
 
+_FOUND: set[Path] | None = None  # the files found since files_found began
+
+
+@contextmanager
+def files_found() -> Iterator[set[Path]]:
+    """The files that ``find_config_file`` finds meanwhile (their full paths), e.g. those a step is made from."""
+    global _FOUND
+    _FOUND = found = set()
+    try:
+        yield found
+    finally:
+        _FOUND = None
+
+
 def find_config_file(configs_dirs: Sequence[Path], file_name: str) -> Path:
     for d in configs_dirs:
         p = Path(d) / file_name
         if p.exists():
+            if _FOUND is not None:
+                _FOUND.add(p.resolve())
             return p
     raise FileNotFoundError(f"'{file_name}' not found in {[str(d) for d in configs_dirs]}")
 
