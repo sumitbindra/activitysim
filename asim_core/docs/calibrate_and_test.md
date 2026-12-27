@@ -402,6 +402,10 @@ settings:
   households_sample_size: 5000
 ```
 
+These settings are for the test runs only, and win over the command line there:
+with `--households_sample_size 20000` or `-m 8` on it, the calibration uses
+those, and the tests use what `sensitivity.yaml` says. The log says so.
+
 Other settings of `sensitivity.yaml`:
 
 | Setting | What it does |
