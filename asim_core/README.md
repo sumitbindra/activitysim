@@ -28,6 +28,27 @@ explains both, with example files to start from, and how to run without them on
 purpose (the results are then 1.x's). The trips table also has the second each trip
 leaves and arrives, `depart_seconds` and `arrive_seconds`.
 
+### Which branch is which
+
+You are reading the page of `household-day`, **the one to use if you aren't
+sure: it has everything but the search.** Each of these four has everything in
+the ones above it:
+
+| Branch | What it adds |
+|---|---|
+| `asim_core` | asim_core itself: runs an ActivitySim 1.x model, faster, with the same results |
+| `asim_core-sensitivity` | Sensitivity tests: runs the model many times with different inputs, and reports how the outputs respond |
+| `asim_core-calibration-check` | Calibration, with sensitivity tests before and after it and one report. Also `asim_core find` and `asim_core check --trial`, which catch mistakes before the tests |
+| `household-day` | Each household's people and cars on one timeline, as above |
+
+These start from `asim_core` too:
+
+| Branch | What it is |
+|---|---|
+| `asim_core-options` | Other ways to do the same calculations, to compare their speed. Off unless asked for. `household-day` has them too |
+| `asim_core-search` | A search for coefficients that match today and also respond as you expect. Experimental, and in no other branch |
+| `asim_core-1-foundations` to `asim_core-4-steps` | `asim_core` in smaller parts, for review. Not for running a model |
+
 The rest of this page is for an agency that runs an ActivitySim 1.x model
 and wants to run it with asim_core.
 
