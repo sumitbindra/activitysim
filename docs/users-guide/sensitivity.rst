@@ -88,6 +88,11 @@ No special command is needed. When ``sensitivity.yaml`` is there with ``enable: 
 the tests run instead of the model. If they stop halfway, the same command does only
 what is left. Your model's own files are never changed.
 
+What ``settings`` in ``sensitivity.yaml`` has is for these runs only, so it wins over
+the command line: with ``--households_sample_size 20000`` or ``-m 8`` on it, the runs
+still have the sample and the number of processes that ``settings`` gives. The log says
+so.
+
 The model has to write its final tables as CSV or Parquet: the step ``write_tables``,
 and ``output_tables`` with ``h5_store: False``.
 

@@ -393,18 +393,36 @@ def test_links_that_cannot_hold():
         design.draw(_config(inputs=some), 20)
 
 
-def test_same_command(monkeypatch):
+def test_same_command(monkeypatch, caplog):
     line = "run -c a --config b -d=x -o out -m 2 -e ext --households_sample_size 9"
     monkeypatch.setattr(sys, "argv", ["model.py", *line.split()])
     monkeypatch.setattr(sys, "orig_argv", ["python", "-X", "dev", *sys.argv])
     args = argparse.Namespace(config=["a", "b"], data=["x"], output="out")
-    assert execution.same_command(args) == [
+    assert execution.same_command(args, {"models": ["a"]}) == [
         *(sys.executable, "-X", "dev", "model.py", "run"),
         *("-e", "ext", "--households_sample_size", "9"),
     ]
+    assert not caplog.text
+    # what sensitivity.yaml sets is for these runs, so it wins over the command line
+    for settings, not_used in (
+        ({"households_sample_size": 5}, "--households_sample_size 9"),
+        ({"multiprocess": False}, "-m 2"),
+        ({"num_processes": 3}, "-m 2"),
+        ({"num_processes": 2, "households_sample_size": 9}, None),
+        (
+            {"multiprocess": False, "households_sample_size": 5},
+            "--households_sample_size 9 and -m 2",
+        ),
+    ):
+        caplog.clear()
+        with caplog.at_level("INFO", "activitysim"):
+            command = execution.same_command(args, settings)
+        sample = "households_sample_size" in settings
+        assert ("--households_sample_size" in command) != sample
+        assert (f"not {not_used} from" in caplog.text) if not_used else not caplog.text
     args.output = "elsewhere"  # a script that sets its own folders
     with pytest.raises(RuntimeError, match="on the command line"):
-        execution.same_command(args)
+        execution.same_command(args, {})
 
 
 MODEL = """
@@ -430,11 +448,11 @@ def runner(state, tmp_path, monkeypatch):
     monkeypatch.setattr(
         execution,
         "same_command",
-        lambda _: [sys.executable, str(tmp_path / "model.py")],
+        lambda *_: [sys.executable, str(tmp_path / "model.py")],
     )
     (tmp_path / "output").mkdir()
 
-    def make(**changes) -> execution.Runner:
+    def make(multiprocess=False, **changes) -> execution.Runner:
         some = {
             "inputs": {"cost": INPUTS["cost"]},
             "outputs": {"cars": {"address": "households.cars.mean()"}},
@@ -442,10 +460,28 @@ def runner(state, tmp_path, monkeypatch):
         }
         config = _config(**{**some, **changes})
         inputs.set_defaults(state, config)
-        args = argparse.Namespace(multiprocess=False)
+        args = argparse.Namespace(multiprocess=multiprocess)
+        if multiprocess:  # as activitysim run does
+            state.settings.num_processes = multiprocess
         return execution.Runner(state, config, tmp_path / "output", args, str(tmp_path))
 
     return make
+
+
+def test_the_settings_win_over_multiprocess(state, runner, tmp_path):
+    """The number of processes: from -m, unless sensitivity.yaml says it."""
+    for settings, expected in (
+        ({}, {"multiprocess": True, "num_processes": 2}),
+        ({"multiprocess": False}, {"multiprocess": False, "num_processes": 2}),
+        ({"num_processes": 3}, {"multiprocess": True, "num_processes": 3}),
+    ):
+        some = runner(settings=settings, multiprocess=2)
+        files = inputs.RunFiles(
+            state, tmp_path / str(expected["num_processes"]) / str(settings)
+        )
+        files.write(some.config, {"cost": 18.5}, some.multiprocess)
+        written = yaml.safe_load((files.configs / "settings.yaml").read_text())
+        assert {k: written[k] for k in expected} == expected
 
 
 def _made(tmp_path) -> list[str]:
@@ -631,7 +667,7 @@ def test_meta_model():
     assert found.accuracy.typical["y"] < 0.02 and not found.accuracy.weak["y"]
     often, never = found.answers
     assert len(often.causes) == 1 and often.covers > 0.9
-    ((name, side), limit) = next(iter(often.causes[0].limits.items()))
+    (name, side), limit = next(iter(often.causes[0].limits.items()))
     assert (name, side) == ("a", "above") and 5 < limit < 6.2
     assert "almost never" in never.note
 

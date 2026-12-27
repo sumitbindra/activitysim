@@ -305,7 +305,7 @@ class RunFiles:
                 self._apply(i, values[name])
         self._differ(
             self.state.filesystem.settings_file_name,
-            {**config.settings, **(multiprocess or {})},
+            {**(multiprocess or {}), **config.settings},
         )
         self._own_travel_times()
         # the run itself is a normal one

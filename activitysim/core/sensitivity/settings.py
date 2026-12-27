@@ -221,7 +221,7 @@ class SensitivityConfig(PydanticReadable, extra="forbid"):
     scope: SensitivityScope = SensitivityScope()
     settings: dict[str, Any] = {}
     """Settings for every test, on top of the model's settings.yaml, such as a smaller
-    households_sample_size."""
+    households_sample_size. They win over the command line's too."""
 
     runs: SensitivityRunSettings = SensitivityRunSettings()
     random_seed: int = 1234
