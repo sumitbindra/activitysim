@@ -66,7 +66,7 @@ def test_each_run_is_an_ordinary_one(monkeypatch):
     for own in (["--test"], ["-r", "a_step"], ["--resume", "a_step"]):
         monkeypatch.setattr(sys, "argv", ["asim_core", "run", *own, "-c", "a", "-d", "b", "-o", "c", "-m", "2"])
         monkeypatch.setattr(sys, "orig_argv", ["python", *sys.argv])
-        assert execution.same_command(args)[-3:] == ["run", "-m", "2"]
+        assert execution.same_command(args, {})[-3:] == ["run", "-m", "2"]
 
 
 def test_before_the_calibration_only_what_the_rules_need():

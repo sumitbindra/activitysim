@@ -392,27 +392,28 @@ def test_same_command(monkeypatch, caplog):
     monkeypatch.setattr(sys, "argv", ["model.py", *line.split()])
     monkeypatch.setattr(sys, "orig_argv", ["python", "-X", "dev", *sys.argv])
     args = argparse.Namespace(config=["a", "b"], data=["x"], output="out")
-    assert execution.same_command(args) == [
+    assert execution.same_command(args, {}) == [
         *(sys.executable, "-X", "dev", "model.py", "run", "-w", "here"),
         *("-m", "2", "-e", "ext", "--households_sample_size", "9"),
     ]
     # what sensitivity.yaml sets is for these runs, so it wins over the command line
-    for settings, left, processes in (
-        ({"households_sample_size": 5}, ["-m", "2", "-e", "ext"], 2),
-        ({"households_sample_size": 5, "multiprocess": False}, ["-e", "ext"], 1),
-        ({"num_processes": 3}, ["-e", "ext", "--households_sample_size", "9", "-m"], 3),
-        ({"models": ["a"]}, ["-m", "2", "-e", "ext", "--households_sample_size", "9"], 2),
+    for settings, left, not_used, processes in (
+        ({"households_sample_size": 5}, ["-m", "2", "-e", "ext"], "--households_sample_size 9", 2),
+        ({"households_sample_size": 9, "multiprocess": False}, ["-e", "ext"], "-m 2", 1),
+        ({"num_processes": 3}, ["-e", "ext", "--households_sample_size", "9", "-m"], "-m 2", 3),
+        ({"num_processes": 2, "households_sample_size": 5, "multiprocess": True}, ["-e", "ext", "-m"],
+         "--households_sample_size 9", 2),
+        ({"multiprocess": True}, ["-m", "2", "-e", "ext", "--households_sample_size", "9"], None, 2),
     ):
         caplog.clear()
         with caplog.at_level("INFO", "asim_core"):
             command = execution.same_command(args, settings)
         assert command[7:] == left
-        assert ("--households_sample_size 9 " in caplog.text) == ("households_sample_size" in settings)
-        assert ("-m 2 " in caplog.text) == (left[:1] != ["-m"])
+        assert (f"not {not_used} from" in caplog.text) if not_used else not caplog.text
         assert cli._processes(argparse.Namespace(multiprocess=2), settings, settings) == processes
     args.output = "elsewhere"  # a script that sets its own folders
     with pytest.raises(RuntimeError, match="on the command line"):
-        execution.same_command(args)
+        execution.same_command(args, {})
 
 
 MODEL = """

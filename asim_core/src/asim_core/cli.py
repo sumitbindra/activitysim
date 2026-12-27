@@ -411,14 +411,11 @@ def _processes(args, settings, own) -> int:
     """How many processes a sensitivity test uses. ``own``: sensitivity.yaml's settings, which win over -m."""
     from .cpus import run_processes
 
-    n = args.multiprocess
-    if n is not False and "multiprocess" in own:
-        n = False
-    elif n is not False and "num_processes" in own:
-        n = -1
-    if n not in (False, None, -1):
-        return n
-    return run_processes({**settings, "multiprocess": True} if n == -1 else settings)
+    if args.multiprocess in (False, None) or not own.get("multiprocess", True):
+        return run_processes(settings)
+    if args.multiprocess == -1 or "num_processes" in own:
+        return run_processes({**settings, "multiprocess": True})
+    return args.multiprocess
 
 
 def _worker_steps(settings, models, args) -> set[str]:
