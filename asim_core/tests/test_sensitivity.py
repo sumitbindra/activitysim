@@ -387,7 +387,7 @@ def test_links_that_cannot_hold():
         design.draw(_config(inputs=some), 20)
 
 
-def test_same_command(monkeypatch):
+def test_same_command(monkeypatch, caplog):
     line = "run -w here -c a --config b -d=x -o out -m 2 -e ext --households_sample_size 9"
     monkeypatch.setattr(sys, "argv", ["model.py", *line.split()])
     monkeypatch.setattr(sys, "orig_argv", ["python", "-X", "dev", *sys.argv])
@@ -396,6 +396,20 @@ def test_same_command(monkeypatch):
         *(sys.executable, "-X", "dev", "model.py", "run", "-w", "here"),
         *("-m", "2", "-e", "ext", "--households_sample_size", "9"),
     ]
+    # what sensitivity.yaml sets is for these runs, so it wins over the command line
+    for settings, left, processes in (
+        ({"households_sample_size": 5}, ["-m", "2", "-e", "ext"], 2),
+        ({"households_sample_size": 5, "multiprocess": False}, ["-e", "ext"], 1),
+        ({"num_processes": 3}, ["-e", "ext", "--households_sample_size", "9", "-m"], 3),
+        ({"models": ["a"]}, ["-m", "2", "-e", "ext", "--households_sample_size", "9"], 2),
+    ):
+        caplog.clear()
+        with caplog.at_level("INFO", "asim_core"):
+            command = execution.same_command(args, settings)
+        assert command[7:] == left
+        assert ("--households_sample_size 9 " in caplog.text) == ("households_sample_size" in settings)
+        assert ("-m 2 " in caplog.text) == (left[:1] != ["-m"])
+        assert cli._processes(argparse.Namespace(multiprocess=2), settings, settings) == processes
     args.output = "elsewhere"  # a script that sets its own folders
     with pytest.raises(RuntimeError, match="on the command line"):
         execution.same_command(args)
@@ -424,7 +438,7 @@ def runner(model, tmp_path, monkeypatch):
     monkeypatch.setattr(
         execution,
         "same_command",
-        lambda _: [sys.executable, str(tmp_path / "model.py")],
+        lambda *_: [sys.executable, str(tmp_path / "model.py")],
     )
     (tmp_path / "output").mkdir()
 

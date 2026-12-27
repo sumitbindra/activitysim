@@ -390,7 +390,8 @@ def _run_sensitivity(args, configs, data_dirs, output_dir, start_dir, run) -> in
         orchestrator, model, config = tests
         if calibrates:  # (and what would stop it, or the tests after it, is found now, before the long part)
             _check_calibration(args, configs, model.settings(model.settings_file), output_dir)
-            orchestrator.before_calibration(model, config, args, output_dir, start_dir, _processes(args, model.top))
+            orchestrator.before_calibration(model, config, args, output_dir, start_dir,
+                                           _processes(args, model.top, config.settings))
     except RuntimeError as err:
         raise SystemExit(f"asim_core: sensitivity tests: {err}") from err
     if calibrates:
@@ -399,20 +400,25 @@ def _run_sensitivity(args, configs, data_dirs, output_dir, start_dir, run) -> in
             return status
     try:
         orchestrator, model, config = _sensitivity(args, configs, data_dirs)  # a calibration changed the model's files
-        orchestrator.run_sensitivity_tests(model, config, args, output_dir, start_dir, _processes(args, model.top),
-                                           calibrates)
+        orchestrator.run_sensitivity_tests(model, config, args, output_dir, start_dir,
+                                           _processes(args, model.top, config.settings), calibrates)
     except RuntimeError as err:
         raise SystemExit(f"asim_core: sensitivity tests: {err}") from err
     return 0
 
 
-def _processes(args, settings) -> int:
-    """How many processes a run uses."""
+def _processes(args, settings, own) -> int:
+    """How many processes a sensitivity test uses. ``own``: sensitivity.yaml's settings, which win over -m."""
     from .cpus import run_processes
 
-    if args.multiprocess not in (False, None, -1):
-        return args.multiprocess
-    return run_processes({**settings, "multiprocess": True} if args.multiprocess == -1 else settings)
+    n = args.multiprocess
+    if n is not False and "multiprocess" in own:
+        n = False
+    elif n is not False and "num_processes" in own:
+        n = -1
+    if n not in (False, None, -1):
+        return n
+    return run_processes({**settings, "multiprocess": True} if n == -1 else settings)
 
 
 def _worker_steps(settings, models, args) -> set[str]:
@@ -511,7 +517,8 @@ def _check_model(args, settings_dir: Path) -> int:
         tests = _sensitivity(args, folders, data_dirs)
         if tests is not None:
             orchestrator, model, config = tests
-            said = orchestrator.check(model, config, _processes(args, model.top), calibrates=model.calibrates)
+            said = orchestrator.check(model, config, _processes(args, model.top, config.settings),
+                                      calibrates=model.calibrates)
             runs = f"up to {orchestrator.number_of_runs(config)} runs of the model"
             if model.calibrates:
                 runs += " after the calibration"
