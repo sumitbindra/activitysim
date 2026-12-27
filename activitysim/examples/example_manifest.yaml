@@ -8,6 +8,7 @@
     - prototype_mtc/data
     - prototype_mtc/configs
     - prototype_mtc/configs_mp
+    - prototype_mtc/configs_sensitivity
     - prototype_mtc/output
     - prototype_mtc/README.MD
 
@@ -410,6 +411,7 @@
     - prototype_mwcog/data
     - prototype_mwcog/configs
     - prototype_mwcog/configs_mp
+    - prototype_mwcog/configs_sensitivity
     - prototype_mwcog/output
     - prototype_mwcog/README.MD
     - prototype_mwcog/simulation.py

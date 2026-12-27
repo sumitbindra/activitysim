@@ -18,6 +18,10 @@ from activitysim.core.configuration.logit import (
 )
 from activitysim.core.configuration.network import NetworkSettings
 from activitysim.core.exceptions import ModelConfigurationError
+from activitysim.core.sensitivity.settings import (
+    SENSITIVITY_SETTINGS_FILE_NAME,
+    SensitivityConfig,
+)
 from activitysim.core.workflow import State
 from activitysim.core.simulate import (
     eval_coefficients,
@@ -649,23 +653,19 @@ def check_model_settings(
     # Collect all errors
     all_errors = []
 
-    # calibration.yaml is optional and is not itself a model step, so validate
-    # it explicitly using the same Pydantic/error-aggregation path as model
-    # settings files.
-    try:
-        CalibrationConfig.read_settings_file(
-            state.filesystem,
-            CALIBRATION_SETTINGS_FILE_NAME,
-            mandatory=False,
-        )
-    except Exception as error:
-        all_errors.append(
-            SettingsCheckerError(
-                "calibration",
-                error,
-                CALIBRATION_SETTINGS_FILE_NAME,
+    # calibration.yaml and sensitivity.yaml are optional and are not themselves
+    # model steps, so validate them explicitly using the same Pydantic/error-
+    # aggregation path as model settings files.
+    for name, config_class, file_name in (
+        ("calibration", CalibrationConfig, CALIBRATION_SETTINGS_FILE_NAME),
+        ("sensitivity", SensitivityConfig, SENSITIVITY_SETTINGS_FILE_NAME),
+    ):
+        try:
+            config_class.read_settings_file(
+                state.filesystem, file_name, mandatory=False
             )
-        )
+        except Exception as error:
+            all_errors.append(SettingsCheckerError(name, error, file_name))
 
     # additional logging set up
     formatter = logging.Formatter(
