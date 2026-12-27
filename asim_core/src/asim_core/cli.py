@@ -3,7 +3,8 @@ asim_core's command line: a model run from the same folders and settings as
 ActivitySim 1.x's ``activitysim run``.
 
     asim_core run -w <model folder> -c configs -d data -o output [-e extensions] [-m [N]]
-    asim_core check -w <model folder> -c configs -d data [-e extensions]
+    asim_core check -w <model folder> -c configs -d data [-e extensions] [--trial [N]]
+    asim_core find WORD ... -w <model folder> -c configs -d data [--add NUMBER --min X --max Y]
     asim_core verify -w <model folder> -c configs -d data -e extensions [-o folder] [--steps STEP ...]
 
 ``run`` reads the model's settings (the ``models`` list, ``multiprocess`` and
@@ -15,7 +16,12 @@ support yet, or a step named with ``--bridge``) runs with ActivitySim 1.x's
 own code through the bridge (``bridge.py``), which needs 1.x installed.
 
 ``check`` says, for each step, which of the two will run it, without running
-anything.
+anything. With ``--trial``, it also runs each input of the model's sensitivity
+tests (sensitivity.yaml) at its lowest and highest, with few households.
+
+``find`` lists the inputs and outputs that sensitivity tests can have, by a
+word in their names or in what the model's formulas say they are for, and
+writes the one chosen into sensitivity.yaml.
 
 ``verify`` checks a region's steps written for asim_core (its extensions
 folder's ``asim_core_steps``, ``extension.py``) against the same steps run
@@ -78,6 +84,24 @@ def main(argv=None) -> int:
     check.add_argument("--no-skim-checks", action="store_true",
                        help="check the input tables but not the skims (reading every skim value takes a "
                             "while at full scale)")
+    check.add_argument("--test", action="store_true",
+                       help="check the sensitivity tests in sensitivity.yaml also with enable: False, as run --test")
+    check.add_argument("--trial", type=int, nargs="?", const=1000, metavar="N",
+                       help="run each input of the sensitivity tests at its lowest and highest too, with N households "
+                            "(default: 1000), and say which values the model doesn't run with and which inputs do "
+                            "nothing")
+    check.add_argument("-o", "--output", metavar="PATH", help="output folder, for the trial (default: output)")
+    find = sub.add_parser("find", help="list the inputs and outputs that sensitivity tests can have, by a word, and "
+                                       "write one into sensitivity.yaml")
+    find.add_argument("words", nargs="+", metavar="WORD",
+                      help="a word in its name or in what a formula says it is for, such as parking; or several")
+    _add_model_args(find)
+    find.add_argument("--add", type=_numbers, nargs="+", metavar="NUMBER",
+                      help="write these from the list into sensitivity.yaml: 1 3, or 1-4 for all from 1 to 4. Several "
+                           "inputs become one, which changes them all")
+    find.add_argument("--name", help="what the input is called in the report (default: the words)")
+    find.add_argument("--min", type=_number, metavar="X", help="its lowest value")
+    find.add_argument("--max", type=_number, metavar="Y", help="its highest value")
     verify = sub.add_parser("verify", help="check a region's steps written for asim_core against 1.x's code")
     _add_model_args(verify)
     verify.add_argument("-o", "--output", metavar="PATH", default="output/verify",
@@ -89,7 +113,26 @@ def main(argv=None) -> int:
         return run(args)
     if args.command == "verify":
         return verify_model(args)
+    if args.command == "find":
+        return find_inputs(args)
     return check_model(args)
+
+
+def _numbers(text: str) -> range:
+    """The numbers from a list that "3" or "1-4" stands for."""
+    first, _, last = text.partition("-")
+    try:
+        numbers = range(int(first), int(last or first) + 1)
+    except ValueError:
+        numbers = range(0)
+    if not numbers:
+        raise argparse.ArgumentTypeError(f"{text!r} isn't a number from the list, such as 3, or several, such as 1-4")
+    return numbers
+
+
+def _number(text: str) -> float:
+    value = float(text)
+    return int(value) if value.is_integer() else value
 
 
 def add_run_args(parser: argparse.ArgumentParser, multiprocess: bool = True) -> None:
@@ -330,9 +373,11 @@ def _sensitivity(args, configs, data_dirs):
     """The run's sensitivity tests (sensitivity.yaml), as (what runs them, the model, their settings), or None."""
     from .sensitivity import SENSITIVITY_SETTINGS_FILE_NAME, read_sensitivity_settings
 
-    asked = getattr(args, "test", False)
+    trial = getattr(args, "trial", None) is not None
+    asked = trial or getattr(args, "test", False)
     if asked and not any((c / SENSITIVITY_SETTINGS_FILE_NAME).exists() for c in configs):
-        raise RuntimeError(f"--test: there is no {SENSITIVITY_SETTINGS_FILE_NAME} in the configs folders")
+        raise RuntimeError(f"--{'trial' if trial else 'test'}: there is no {SENSITIVITY_SETTINGS_FILE_NAME} in the "
+                           "configs folders")
     try:
         config = read_sensitivity_settings(configs, _calibrates(args, configs), asked)
     except ValueError as err:
@@ -344,7 +389,63 @@ def _sensitivity(args, configs, data_dirs):
         from .sensitivity.inputs import Model
     except ImportError as err:
         raise RuntimeError(f"they need {err.name}: uv pip install 'asim_core[sensitivity]'") from None
-    return orchestrator, Model(configs, data_dirs, args.settings_file, config.settings), config
+    ext = _model_paths(args)[3]
+    return orchestrator, Model(configs, data_dirs, args.settings_file, config.settings, ext), config
+
+
+def find_inputs(args) -> int:
+    """``asim_core find``: what the model's files have for a word, and the one chosen written into sensitivity.yaml."""
+    working, configs, data_dirs, ext = _model_paths(args)
+    try:
+        from .sensitivity import find
+        from .sensitivity.inputs import Model
+    except ModuleNotFoundError as err:
+        raise SystemExit(f"asim_core: find needs {err.name}: uv pip install 'asim_core[sensitivity]'") from None
+    from .sensitivity import SENSITIVITY_SETTINGS_FILE_NAME
+
+    words = " ".join(args.words)
+    try:
+        model = Model(configs, data_dirs, args.settings_file, ext=ext)
+        outputs, inputs, more = find.find(model, words)
+    except (RuntimeError, FileNotFoundError) as err:
+        raise SystemExit(f"asim_core: {err}") from None
+    if not outputs and not inputs:
+        print(f"Nothing in the model's files or formulas has {words!r} in its name or description. Try one word of it.")
+        return 1
+    if not args.add:
+        print("\n".join(find.listing(outputs, inputs, more)))
+        print("\nTo write one into sensitivity.yaml, add its number to this command: --add 1. An input needs its range "
+              "too: --min 0.5 --max 2.\nA column or matrix is multiplied by the value. Anything else is set to it.")
+        return 0
+    found = [*outputs, *inputs]
+    chosen = [n for some in args.add for n in some]
+    if wrong := [n for n in chosen if not 1 <= n <= len(found)]:
+        raise SystemExit(f"asim_core: --add {wrong[0]}: the list has 1 to {len(found)}")
+    # the file that a run would read, or a new one in the first folder that was named
+    folder = next((c for c in configs if (c / SENSITIVITY_SETTINGS_FILE_NAME).exists()),
+                  working / (args.config or ["configs"])[0])
+    try:
+        said = find.add(model, folder / SENSITIVITY_SETTINGS_FILE_NAME, words, [found[n - 1] for n in chosen],
+                        args.name, args.min, args.max)
+    except RuntimeError as err:
+        raise SystemExit(f"asim_core: {err}") from None
+    print("\n".join(said))
+    return 0
+
+
+def _trial(args, tests, output: Path) -> tuple[list[str], int]:
+    """The short trial of the sensitivity tests' inputs, for ``check``."""
+    from . import log
+    from .sensitivity.mistakes import trial
+
+    _, model, config = tests
+    log.setup()
+    failed, notes = trial(model, config, args, output / "sensitivity" / "trial", os.getcwd(), args.trial)
+    lines = [f"\nTrial: each input at its lowest and highest, with {args.trial:,} households"]
+    lines += [f"  the model doesn't run with {f}" for f in failed] + [f"  {n}" for n in notes]
+    if not failed and not notes:
+        lines.append("  the model runs with all of them, and every input changes an output")
+    return lines, int(bool(failed))
 
 
 def _calibrates(args, configs) -> bool:
@@ -502,7 +603,7 @@ def _check_model(args, settings_dir: Path) -> int:
     if skim_problems:
         lines.append("\nSkims (network_los.yaml): " + "; ".join(skim_problems))
         status = 1
-    calibration, wrong = _calibration(configs, models)
+    calibration, wrong = (None, []) if args.test else _calibration(configs, models)
     if wrong:
         lines.append("\nCalibration (calibration.yaml): " + "\n  ".join(["it can't run:", *wrong]))
         status = 1
@@ -514,15 +615,20 @@ def _check_model(args, settings_dir: Path) -> int:
         tests = _sensitivity(args, folders, data_dirs)
         if tests is not None:
             orchestrator, model, config = tests
+            calibrates = _calibrates(args, configs)
             said = orchestrator.check(model, config, _processes(args, model.top, config.settings),
-                                      calibrates=model.calibrates)
+                                      calibrates=calibrates)
             runs = f"up to {orchestrator.number_of_runs(config)} runs of the model"
-            if model.calibrates:
+            if calibrates:
                 runs += " after the calibration"
                 if config.expect:
                     first = orchestrator.number_of_runs(config.before_calibration())
                     runs = f"{first} runs of the model before the calibration, and {runs}"
             lines.append(f"\nSensitivity tests (sensitivity.yaml) are on: {runs}" + "".join(f"\n  {s}" for s in said))
+            if args.trial is not None:
+                trial, failed = _trial(args, tests, working / (args.output or "output"))
+                lines += trial
+                status = max(status, failed)
         elif calibration is not None:
             lines.append(f"\nSensitivity tests: how the calibrated model responds won't be tested: {NO_TESTS}")
     except RuntimeError as err:

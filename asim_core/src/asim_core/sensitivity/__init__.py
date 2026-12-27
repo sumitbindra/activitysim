@@ -9,6 +9,9 @@ different inputs, and reports what its outputs do.
 * ``design.py``: which runs to make, one input at a time and all at once.
 * ``inputs.py``: finds each input in the model's files, reads its value today,
   and writes the files of one run.
+* ``mistakes.py``: what looks wrong before the long runs, and the short trial.
+* ``names.py``: the names in the model's files, and what its formulas do with them.
+* ``find.py``: ``asim_core find``.
 * ``execution.py``: runs the model, and keeps track of which runs are done.
 * ``outputs.py``: works out each output from a run's final tables.
 * ``meta_model.py``: the meta-model, and what is learned from it.
@@ -21,8 +24,9 @@ different inputs, and reports what its outputs do.
 The modules, the file, the runs and the results are 1.x's. ``design.py`` and
 ``meta_model.py`` are the same code. What is asim_core's own: runs that don't
 change the travel times share one converted copy of them; ``expect``; runs that
-end after the last ``step`` that an output comes from; and, in a run that
-calibrates the model, tests before it and after, with one report of both.
+end after the last ``step`` that an output comes from; ``mistakes.py`` and
+``find.py``; and, in a run that calibrates the model, tests before it and after,
+with one report of both.
 
 ``design.py`` and ``meta_model.py`` need SciPy and scikit-learn (the
 ``sensitivity`` extra), so nothing here imports them before they are used.

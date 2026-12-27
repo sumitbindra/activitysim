@@ -16,8 +16,9 @@ from ..calibration.settings import read_calibration_settings
 from . import design, expect, outputs, report
 from .execution import Runner
 from .formulas import look_at
-from .inputs import Model, end_after_the_last_step, set_defaults, warnings
+from .inputs import Model, end_after_the_last_step, set_defaults
 from .meta_model import Findings, MetaModel, findings
+from .mistakes import warnings
 from .plain_text import markdown
 from .record import remember
 from .settings import SensitivityConfig

@@ -52,6 +52,11 @@ def same_command(args: argparse.Namespace, settings: Mapping) -> list[str]:
     parser.add_argument("-o", "--output")
     parser.add_argument("--test", action="store_true")  # each run is one of the tests
     parser.add_argument("-r", "--resume")  # and starts from the beginning, wherever a calibration starts
+    if checks := getattr(args, "command", "") == "check":  # for its trial: the runs are of the run command
+        parser.add_argument("--trial", nargs="?")
+        parser.add_argument("--out")
+        parser.add_argument("--no-input-checks", action="store_true")
+        parser.add_argument("--no-skim-checks", action="store_true")
     if sample := "households_sample_size" in settings:
         parser.add_argument("--households_sample_size", type=int)
     one_process = not settings.get("multiprocess", True)
@@ -63,6 +68,8 @@ def same_command(args: argparse.Namespace, settings: Mapping) -> list[str]:
             "sensitivity tests start each run with the command that started this one, "
             "so the folders have to be on the command line (-c, -d and -o)"
         )
+    if checks:
+        rest[0] = "run"
     left_out = []
     if sample and given.households_sample_size not in (None, settings["households_sample_size"]):
         left_out.append(f"--households_sample_size {given.households_sample_size}")
@@ -71,7 +78,7 @@ def same_command(args: argparse.Namespace, settings: Mapping) -> list[str]:
             rest.append("-m")  # as many as num_processes says
         if one_process or n not in (-1, settings["num_processes"]):
             left_out.append("-m" if n == -1 else f"-m {n}")
-    if left_out:
+    if left_out and not checks:
         logger.info(
             f"sensitivity tests: their runs use the settings in {SENSITIVITY_SETTINGS_FILE_NAME}, "
             f"not {' and '.join(left_out)} from the command line"
@@ -85,6 +92,8 @@ def _minutes(seconds: float) -> str:
 
 
 class Runner:
+    """``choices``: whether to keep a fingerprint of the tours and trips of each run."""
+
     def __init__(
         self,
         model: Model,
@@ -92,8 +101,9 @@ class Runner:
         folder: Path,
         args: argparse.Namespace,
         start_dir: str,
+        choices: bool = False,
     ):
-        self.model, self.config, self.folder = model, config, folder
+        self.model, self.config, self.folder, self.choices = model, config, folder, choices
         self.command, self.start_dir = same_command(args, config.settings), start_dir
         # a file that changed since makes every run a new one
         files = [
@@ -171,6 +181,7 @@ class Runner:
             "problem": problem,
             "values": record.get("values", {}),
             "households": record.get("households"),
+            "choices": record.get("choices", ""),
             "ran": ran,
         }
 
@@ -196,6 +207,8 @@ class Runner:
             path.write_text("{}\n", "utf-8")
         values, households = outputs.measure(self.model, self.config.outputs, files.output, files.data)
         record = {"addresses": addresses, "values": values, "households": households}
+        if self.choices:
+            record["choices"] = outputs.choices(self.model, files.output)
         path.write_text(json.dumps(record, indent=1), "utf-8")
         if not self.config.runs.keep_outputs:
             shutil.rmtree(files.output)
