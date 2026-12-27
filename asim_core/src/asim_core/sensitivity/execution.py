@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -40,18 +41,38 @@ KINDS = {
 }
 
 
-def same_command(args: argparse.Namespace) -> list[str]:
+def same_command(args: argparse.Namespace, settings: Mapping) -> list[str]:
     """The command that started this program, without its folders, which each run gets
-    its own way. So a script that adds steps of its own still adds them."""
+    its own way. So a script that adds steps of its own still adds them. ``settings``:
+    those of sensitivity.yaml. They are for these runs only, so they win over the sample
+    size and the number of processes on the command line."""
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("-c", "--config", action="append")
     parser.add_argument("-d", "--data", action="append")
     parser.add_argument("-o", "--output")
+    if sample := "households_sample_size" in settings:
+        parser.add_argument("--households_sample_size", type=int)
+    one_process = not settings.get("multiprocess", True)
+    if processes := one_process or "num_processes" in settings:
+        parser.add_argument("-m", "--multiprocess", default=False, const=-1, nargs="?", type=int)
     given, rest = parser.parse_known_args(sys.argv[1:])
     if any(getattr(given, k) != getattr(args, k) for k in ("config", "data", "output")):
         raise RuntimeError(
             "sensitivity tests start each run with the command that started this one, "
             "so the folders have to be on the command line (-c, -d and -o)"
+        )
+    left_out = []
+    if sample and given.households_sample_size not in (None, settings["households_sample_size"]):
+        left_out.append(f"--households_sample_size {given.households_sample_size}")
+    if processes and (n := given.multiprocess) is not False:
+        if not one_process:
+            rest.append("-m")  # as many as num_processes says
+        if one_process or n not in (-1, settings["num_processes"]):
+            left_out.append("-m" if n == -1 else f"-m {n}")
+    if left_out:
+        logger.info(
+            f"sensitivity tests: their runs use the settings in {SENSITIVITY_SETTINGS_FILE_NAME}, "
+            f"not {' and '.join(left_out)} from the command line"
         )
     start = sys.orig_argv[1 : len(sys.orig_argv) - len(sys.argv) + 1]
     return [sys.executable, *start, *rest]
@@ -71,7 +92,7 @@ class Runner:
         start_dir: str,
     ):
         self.model, self.config, self.folder = model, config, folder
-        self.command, self.start_dir = same_command(args), start_dir
+        self.command, self.start_dir = same_command(args, config.settings), start_dir
         # a file that changed since makes every run a new one
         files = [
             [str(p), p.stat().st_size, p.stat().st_mtime_ns]

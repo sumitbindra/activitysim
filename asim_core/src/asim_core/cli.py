@@ -307,19 +307,22 @@ def _run_sensitivity(args, configs, data_dirs, output_dir, start_dir) -> bool:
         if tests is None:
             return False
         orchestrator, model, config = tests
-        orchestrator.run_sensitivity_tests(model, config, args, output_dir, start_dir, _processes(args, model.top))
+        orchestrator.run_sensitivity_tests(model, config, args, output_dir, start_dir,
+                                           _processes(args, model.top, config.settings))
     except RuntimeError as err:
         raise SystemExit(f"asim_core: sensitivity tests: {err}") from err
     return True
 
 
-def _processes(args, settings) -> int:
-    """How many processes a run uses."""
+def _processes(args, settings, own) -> int:
+    """How many processes a sensitivity test uses. ``own``: sensitivity.yaml's settings, which win over -m."""
     from .cpus import run_processes
 
-    if args.multiprocess not in (False, None, -1):
-        return args.multiprocess
-    return run_processes({**settings, "multiprocess": True} if args.multiprocess == -1 else settings)
+    if args.multiprocess in (False, None) or not own.get("multiprocess", True):
+        return run_processes(settings)
+    if args.multiprocess == -1 or "num_processes" in own:
+        return run_processes({**settings, "multiprocess": True})
+    return args.multiprocess
 
 
 def _worker_steps(settings, models, args) -> set[str]:
@@ -410,7 +413,7 @@ def _check_model(args, settings_dir: Path) -> int:
         tests = _sensitivity(args, folders, data_dirs)
         if tests is not None:
             orchestrator, model, config = tests
-            said = orchestrator.check(model, config, _processes(args, model.top))
+            said = orchestrator.check(model, config, _processes(args, model.top, config.settings))
             lines.append(f"\nSensitivity tests (sensitivity.yaml) are on: up to {orchestrator.number_of_runs(config)} "
                          "runs of the model" + "".join(f"\n  {s}" for s in said))
     except RuntimeError as err:
