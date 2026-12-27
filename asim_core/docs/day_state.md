@@ -102,8 +102,9 @@ in), and tour modes that need a car but whose trips aren't said to drive one.
 
 `CHECKS: True` checks every person's day after each step that changes tours or
 trips, logs the counts, and writes them to `day_checks.csv` in the run's
-`asim_core` folder. Each check takes about 0.3 s on the full region. Results
-are unchanged. The checks:
+`asim_core` folder. In a run in several processes, the log has each process's
+counts, and the file has their sums. Each check takes about 0.3 s on the full
+region. Results are unchanged. The checks:
 
 - tours that overlap;
 - subtours outside their work tour;

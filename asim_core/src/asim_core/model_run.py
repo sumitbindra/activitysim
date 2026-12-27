@@ -25,6 +25,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .component import Component, StepRecord
+from .day_state import write_checks
 from .profiler import Profiler
 from .runner import Runner
 from .skipped import SkippedHouseholds
@@ -120,7 +121,10 @@ class ModelRun:
                 profiler, self.threads_per_process, save_outputs=False, output_dir=self.output_dir,
                 history=start.history or None, declared=self.declared, checkpoints=self.checkpoints)
             self.timings += _group_timings(profiler, timings)
-            return Point(store, history)
+            day_checks = start.day_checks + [c for t in timings for c in t["day_checks"]]
+            if day_checks:
+                write_checks(day_checks, self.run_dir)
+            return Point(store, history, day_checks=day_checks)
         runner = Runner([self.components[s] for s in steps], self.run_dir, base_seed=self.base_seed,
                         save_outputs=False, trace_ids=self.trace_ids, engine=self.engine, skims=self.skims,
                         output_dir=self.output_dir, declared_skims=self.declared, checkpoints=self.checkpoints,

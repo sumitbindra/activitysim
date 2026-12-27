@@ -865,6 +865,11 @@ CHECKS = ["tours_overlapping", "subtours_outside_work_tour", "trips_outside_tour
           "trips_late"]
 
 
+def write_checks(day_checks: list[dict], folder: Path) -> None:
+    """``day_checks.csv``: each check's count after each step."""
+    pd.DataFrame(day_checks).to_csv(folder / "day_checks.csv", index=False)
+
+
 def check_day(ctx, day: DayState, store) -> dict:
     """Every person's day: the counts of each check (only those the tables have the columns for)."""
     counts: dict = {}

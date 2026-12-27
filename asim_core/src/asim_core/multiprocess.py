@@ -103,13 +103,15 @@ class Group:
 
 @dataclass
 class GroupResult:
-    """What a group run in processes left: per process, its step profiles and wall time."""
+    """What a group run in processes left: per process, its step profiles and wall time; and the day checks'
+    counts (``day_state.py``), of all processes together."""
 
     group: str
     processes: int
     wall_s: float
     process_wall_s: list[float] = field(default_factory=list)
     profiles: list[list[StepProfile]] = field(default_factory=list)
+    day_checks: list[dict] = field(default_factory=list)
 
 
 def plan_groups(settings: dict, models: Sequence[str]) -> list[Group]:
@@ -336,7 +338,7 @@ def _work(k, model, steps, in_dir, out_dir, names, declared, count, sync_dir, ou
             _BARRIER.abort()  # the others stop instead of waiting for this one
         raise
     written = write_tables(store, Path(out_dir) / "tables")
-    return {"tables": written, "history": runner.history, "profile": profiler.records,
+    return {"tables": written, "history": runner.history, "profile": profiler.records, "day_checks": runner.day_checks,
             "wall_s": time.perf_counter() - t0}
 
 
@@ -409,8 +411,17 @@ def run_group_in_processes(group: Group, model: ModelFiles, store: Store, work_d
     del stores
     release_arrow_memory()  # the workers' tables, read and now merged
     result = GroupResult(group.name, n, time.perf_counter() - t0, [r["wall_s"] for r in results],
-                         [r["profile"] for r in results])
+                         [r["profile"] for r in results], added_up([r["day_checks"] for r in results]))
     return merged, result
+
+
+def added_up(day_checks: Sequence[list[dict]]) -> list[dict]:
+    """The processes' day checks as one process gives them: a household is in one process, with all its people,
+    tours and cars, so each check's count is the sum of theirs."""
+    counts: dict[tuple, int] = {}
+    for c in (c for of_one in day_checks for c in of_one):
+        counts[c["step"], c["check"]] = counts.get((c["step"], c["check"]), 0) + c["count"]
+    return [{"step": step, "check": check, "count": n} for (step, check), n in counts.items()]
 
 
 def dealt(table: Table, sizes: Sequence[int]) -> Table:
@@ -487,7 +498,8 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
     the final store, the checkpoints (as 1.x names them in multiprocess runs:
     ``init`` first, the steps of a group run in the main process by step, a
     group run in processes, or split by zones, by its name) and, per group,
-    where it ran, how long it took and, in processes, each process's steps.
+    where it ran, how long it took and, in processes, each process's steps;
+    and the day checks' counts after its steps (``day_state.py``).
     ``save_outputs``: the main process's steps save the columns they write
     (``Runner``); ``on_group(group, timing)``: called as each group starts
     (timing None) and ends. ``output_dir``: where the steps write their files
@@ -536,6 +548,7 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
                         on_step_done=lambda step, secs, name=g.name: log.mp_step_done(name, step, secs),
                         day_state=load_day_state(model.configs))
         process_steps: list = []
+        day_checks = runner.day_checks
         if not g.sliced:  # in the main process, step by step
             # 1.x runs each group in a fresh process that reloads every table: the first checkpoint of
             # any group but the first saves them all again
@@ -550,7 +563,7 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
             store, res = run_group_in_processes(g, model, store, out_dir / "processes", threads_per_process,
                                                 declared, output_dir=runner.output_dir)
             history = history + [group_record(g.name, store)]
-            where, per_process = f"{g.num_processes} processes", res.process_wall_s
+            where, per_process, day_checks = f"{g.num_processes} processes", res.process_wall_s, res.day_checks
             own_peaks = [max((r.anon_peak_mb or 0.0) for r in prof) if prof else None for prof in res.profiles]
             process_steps = [[{"step": r.step, "wall_s": r.wall_s, "cpu_s": r.cpu_s, "own_peak_mb": r.anon_peak_mb,
                                "peak_mb": r.peak_mb} for r in prof] for prof in res.profiles]
@@ -565,7 +578,7 @@ def run_in_groups(groups: Sequence[Group], components: dict, model: ModelFiles, 
         timings.append({"group": g.name, "steps": list(g.steps), "first_step": g.steps[0], "last_step": g.steps[-1],
                         "where": where,
                         "wall_s": time.perf_counter() - t0, "process_wall_s": per_process,
-                        "process_own_peak_mb": own_peaks, "process_steps": process_steps})
+                        "process_own_peak_mb": own_peaks, "process_steps": process_steps, "day_checks": day_checks})
         spread = (f"; processes {min(per_process):,.1f} to {max(per_process):,.1f} s" if per_process else "")
         own = [m for m in own_peaks if m]
         logger.info("group %s: done in %s s%s%s", g.name, f"{timings[-1]['wall_s']:,.1f}", spread,

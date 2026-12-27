@@ -189,7 +189,7 @@ def test_a_run_changes_only_times(runs):
 def test_a_calibration_gives_the_same_day(tmp_path):
     """MWCOG's example with everything in its day_state.yaml on, run in one stretch, and again step by step as a
     calibration does, whose coefficients are held, without its final run and with it: the same day. Late trips move
-    once in each, after the last trip step."""
+    once in each, after the last trip step. In two processes too: the day checks count the households of both."""
     models = yaml.safe_load((MWCOG / "configs" / "settings.yaml").read_text(encoding="utf-8"))["models"]
     for step, after in CAR_STEPS.items():
         models.insert(models.index(after) + 1, step)
@@ -200,8 +200,11 @@ def test_a_calibration_gives_the_same_day(tmp_path):
         w = tmp_path / name
         w.mkdir()
         (w / "settings.yaml").write_text(yaml.safe_dump({
-            "inherit_settings": True, "households_sample_size": 1500, "multiprocess": False, "models": models},
-            sort_keys=False), encoding="utf-8")
+            "inherit_settings": True, "households_sample_size": 1500, "models": models,
+            "multiprocess": name == "two processes", "num_processes": 2, "multiprocess_steps": [
+                {"name": "mp_initialize", "begin": models[0]},
+                {"name": "mp_households", "begin": "school_location", "slice": {"tables": ["households", "persons"]}},
+                {"name": "mp_summarize", "begin": "write_data_dictionary"}]}, sort_keys=False), encoding="utf-8")
         (w / "day_state.yaml").write_bytes(DAY_STATE.read_bytes())
         if name != "whole":
             for step, (file, coefficient) in held.items():
@@ -210,7 +213,7 @@ def test_a_calibration_gives_the_same_day(tmp_path):
                     "description,coefficient,model_value,target_value,hold_fast,min,max,damping,method,tolerance\n"
                     f"held,{coefficient},len(households),1,TRUE,,,1,log_ratio,0.1\n", encoding="utf-8")
             (w / "calibration.yaml").write_text(yaml.safe_dump({
-                "enable": True, "run": {"calibrate_models": list(held), "final_run": name == "final run"},
+                "enable": True, "run": {"calibrate_models": list(held), "final_run": name != "calibrated"},
                 "model_settings": {step: {"calibration_spec": f"{step}_targets.csv", "submodel_max_iterations": 2}
                                    for step in held}}), encoding="utf-8")
         done = subprocess.run([sys.executable, "-m", "asim_core", "run", "-w", str(w), "-c", str(w), "-c",
@@ -220,9 +223,15 @@ def test_a_calibration_gives_the_same_day(tmp_path):
         return w / "out", done.stdout + done.stderr
 
     with ThreadPoolExecutor(3) as pool:
-        (whole, _), *calibrated = pool.map(run, ("whole", "calibrated", "final run"))
+        (whole, _), *calibrated, (split, _) = pool.map(run, ("whole", "calibrated", "final run", "two processes"))
     for (out, log), times in zip(calibrated, (1, 2), strict=True):
         assert log.count("late trips leave later") == times and "household_vehicle_tracking_trips: late trips" in log
         for file in ("final_households.csv", "final_persons.csv", "final_tours.csv", "final_trips.csv"):
             assert (whole / file).read_bytes() == (out / file).read_bytes(), file
         pd.testing.assert_frame_equal(*(pd.read_csv(o / "asim_core" / "day_checks.csv") for o in (whole, out)))
+    # (the rows are in the split's order, process by process)
+    pd.testing.assert_frame_equal(*(pd.read_csv(o / "final_trips.csv").set_index("trip_id").sort_index()
+                                    for o in (whole, split)))
+    checks = [pd.read_csv(o / "asim_core" / "day_checks.csv") for o in (whole, split)]
+    pd.testing.assert_frame_equal(*checks)
+    assert checks[0]["count"].sum() > 0

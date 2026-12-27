@@ -33,6 +33,7 @@ from .asim1 import Asim1State
 from .compare import ColumnComparison, compare_column
 from . import log
 from .component import SKIMS, Component, ContractError, MissingInputError, StepContext, StepRecord, Tracer
+from .day_state import check_day, write_checks
 from .leave_later import leave_later
 from .profiler import Profiler
 from .seams import Engine
@@ -318,7 +319,7 @@ class Runner:
         (self.out_dir / "run_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         profiler.write_csv(self.out_dir / "profile.csv")
         if self.day_checks:
-            pd.DataFrame(self.day_checks).to_csv(self.out_dir / "day_checks.csv", index=False)
+            write_checks(self.day_checks, self.out_dir)
         logger.info("run: %d step%s done in %s s", len(plan), "" if len(plan) == 1 else "s",
                     f"{time.perf_counter() - run_t0:,.1f}")
         return report
@@ -353,8 +354,6 @@ class Runner:
 
     def _check_day(self, step, store: Store) -> None:
         """Every person's day after ``step`` (day_state.py): each check's count, logged and kept."""
-        from .day_state import check_day
-
         if self.skims is None:
             return
         t0 = time.perf_counter()
