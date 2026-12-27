@@ -41,12 +41,11 @@ KINDS = {
 }
 
 
-def same_command(args: argparse.Namespace, settings: Mapping | None = None) -> list[str]:
+def same_command(args: argparse.Namespace, settings: Mapping) -> list[str]:
     """The command that started this program, without its folders, which each run gets
     its own way. So a script that adds steps of its own still adds them. ``settings``:
-    those of sensitivity.yaml. They are for these runs only, so they win over the same
-    ones on the command line (the sample size, the number of processes)."""
-    settings = settings or {}
+    those of sensitivity.yaml. They are for these runs only, so they win over the sample
+    size and the number of processes on the command line."""
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("-c", "--config", action="append")
     parser.add_argument("-d", "--data", action="append")
@@ -55,7 +54,8 @@ def same_command(args: argparse.Namespace, settings: Mapping | None = None) -> l
     parser.add_argument("-r", "--resume")  # and starts from the beginning, wherever a calibration starts
     if sample := "households_sample_size" in settings:
         parser.add_argument("--households_sample_size", type=int)
-    if processes := "multiprocess" in settings or "num_processes" in settings:
+    one_process = not settings.get("multiprocess", True)
+    if processes := one_process or "num_processes" in settings:
         parser.add_argument("-m", "--multiprocess", default=False, const=-1, nargs="?", type=int)
     given, rest = parser.parse_known_args(sys.argv[1:])
     if any(getattr(given, k) != getattr(args, k) for k in ("config", "data", "output")):
@@ -66,10 +66,11 @@ def same_command(args: argparse.Namespace, settings: Mapping | None = None) -> l
     left_out = []
     if sample and given.households_sample_size not in (None, settings["households_sample_size"]):
         left_out.append(f"--households_sample_size {given.households_sample_size}")
-    if processes and given.multiprocess is not False:
-        left_out.append("-m" if given.multiprocess == -1 else f"-m {given.multiprocess}")
-        if "multiprocess" not in settings:  # in processes, as many as num_processes says
-            rest.append("-m")
+    if processes and (n := given.multiprocess) is not False:
+        if not one_process:
+            rest.append("-m")  # as many as num_processes says
+        if one_process or n not in (-1, settings["num_processes"]):
+            left_out.append("-m" if n == -1 else f"-m {n}")
     if left_out:
         logger.info(
             f"sensitivity tests: their runs use the settings in {SENSITIVITY_SETTINGS_FILE_NAME}, "
