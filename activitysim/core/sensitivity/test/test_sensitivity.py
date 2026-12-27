@@ -470,15 +470,17 @@ def runner(state, tmp_path, monkeypatch):
 
 def test_the_settings_win_over_multiprocess(state, runner, tmp_path):
     """The number of processes: from -m, unless sensitivity.yaml says it."""
-    for settings, expected in (
-        ({}, {"multiprocess": True, "num_processes": 2}),
-        ({"multiprocess": False}, {"multiprocess": False, "num_processes": 2}),
-        ({"num_processes": 3}, {"multiprocess": True, "num_processes": 3}),
+    for folder, settings, expected in (
+        ("both_from_m", {}, {"multiprocess": True, "num_processes": 2}),
+        (
+            "one_process",
+            {"multiprocess": False},
+            {"multiprocess": False, "num_processes": 2},
+        ),
+        ("three", {"num_processes": 3}, {"multiprocess": True, "num_processes": 3}),
     ):
         some = runner(settings=settings, multiprocess=2)
-        files = inputs.RunFiles(
-            state, tmp_path / str(expected["num_processes"]) / str(settings)
-        )
+        files = inputs.RunFiles(state, tmp_path / folder)
         files.write(some.config, {"cost": 18.5}, some.multiprocess)
         written = yaml.safe_load((files.configs / "settings.yaml").read_text())
         assert {k: written[k] for k in expected} == expected
