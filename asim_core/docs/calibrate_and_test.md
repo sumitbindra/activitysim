@@ -386,6 +386,94 @@ expect:
 Nothing is guessed. `asim_core check` looks up every name in the model's files
 before anything runs, and says which one it can't find.
 
+**Find the names.** `asim_core find` lists what the model has for a word: by its
+name in the files, or by what a formula says it is for. With the example:
+
+```bash
+mkdir mine
+```
+
+```bash
+mkdir mine/configs
+```
+
+```bash
+asim_core find parking cost -c mine/configs -c activitysim/examples/prototype_mtc/configs -d activitysim/examples/prototype_mtc/data
+```
+
+```text
+Inputs
+  1  {file: land_use.csv, column: PRKCST}  today: average 181.6, from 82 to 318.9  (used for: _dest_hourly_peak_parking_cost)
+  2  {file: land_use.csv, column: OPRKCST}  today: average 560.2, from 225 to 1,085  (used for: _dest_hourly_offpeak_parking_cost)
+  3  {file: tour_mode_choice.yaml, setting: CONSTANTS.costShareSr2}  today: 1.75  (used for: SHARED2FREE - Parking cost)
+     and in trip_mode_choice.yaml: CONSTANTS.costShareSr2
+```
+
+The part in braces is the `address`. Write it into the file yourself, or have
+the command do it: with `--add`, the numbers from the list (`1 2`, or `1-2`), and
+the range. This
+makes one input that changes both parking costs, from half to three times
+today's:
+
+```bash
+asim_core find parking cost -c mine/configs -c activitysim/examples/prototype_mtc/configs -d activitysim/examples/prototype_mtc/data --add 1 2 --min 0.5 --max 3
+```
+
+It writes to `sensitivity.yaml` in the first of the folders that has one, or
+makes one in the first folder, and leaves the rest of the file as it is.
+Without `--name "..."`, the input is called what you searched for. The usual
+outputs are found in the same way:
+
+```bash
+asim_core find tours mode -c mine/configs -c activitysim/examples/prototype_mtc/configs -d activitysim/examples/prototype_mtc/data --add 1
+```
+
+One word is best to start with. `find` only knows the words that the model's
+own files use: "gasoline" finds nothing in a model that calls it
+`costPerMile`.
+
+A run also needs a `day_state.yaml` on this branch. This one turns nothing on:
+
+```bash
+cp asim_core/configs/calibrate_and_test/day_state.yaml mine/configs/
+```
+
+**Look for mistakes before the long runs.** An input can do nothing without any
+error, and all its runs then look like a model that doesn't respond. `asim_core
+check` reads the model's files, and warns when
+
+- the formulas don't use a constant, because a coefficient file has the same
+  name with a value for each purpose (`COEFFICIENT_TEMPLATE`), which is used in
+  its place. It says which coefficients to list instead;
+- another file has the same constant or coefficient, which stays as it is;
+- no formula uses it at all, or this run doesn't read that settings file;
+- it is 0 today and multiplied, or the range looks like values where it is
+  times today's;
+- there are few runs for so many inputs.
+
+With `--trial`, it also runs the model with each input at its lowest and its
+highest, with 1,000 households (`--trial 5000` for another number):
+
+```bash
+asim_core check --trial -c mine/configs -c activitysim/examples/prototype_mtc/configs -d activitysim/examples/prototype_mtc/data -o mine/output
+```
+
+```text
+Trial: each input at its lowest and highest, with 1,000 households
+  the model runs with all of them, and every input changes an output
+```
+
+Otherwise it says which value the model stops with, which input gives the same
+tours and trips as today, which one changes them but none of the outputs, and
+which output has no number. That is two runs for each input and one more, so it
+takes minutes where the tests take hours. It finds what is broken. It doesn't
+show how large a response is, and with so few households a small effect can be
+missing. The exit code is 1 if a value stops the model.
+
+`check` looks at the tests if a run would make them: with `enable: True` or a
+calibration. For a file with `enable: False`, add `--test`, as for `run`.
+`--trial` does so by itself.
+
 Good rules to start with, whatever the model: more income, more cars; more
 homes and people on the same land, fewer cars; a higher parking cost, less
 driving alone; a higher fare, fewer transit tours. A rule about each calibrated
@@ -490,7 +578,10 @@ The rules are yours. A wrong response can also mean that the rule is wrong.
 
 ## 8. For an AI agent
 
-1. Run part 1, then part 2 or your own model's folders.
+1. Run part 1, then part 2 or your own model's folders. For your own model, take
+   the names from `asim_core find`, and run `asim_core check --trial` before the
+   tests ([part 6](#6-use-it-with-your-own-model)). Its exit code is 1 if
+   something would stop them. Read its warnings too.
 2. Exit code 0 means that the run finished, not that all is well. Exit code 1
    means that it didn't finish, or that a response is wrong with
    `stop_if_wrong: True`. The last lines say why.
@@ -523,6 +614,10 @@ The rules are yours. A wrong response can also mean that the rule is wrong.
 | `there is no sensitivity.yaml in the configs folders` | `--test` needs one. Name its folder with `-c`. |
 | `input ...: no column ... (there are ...)` | The name isn't in the file. Take one from the list in the message. |
 | `output ...: the model's settings have no step ... in models` | `step` has to be a name in `models` in `settings.yaml`. |
+| `the formulas don't use the ... of ...` | List the coefficients that the message names, in place of the constant. |
+| `... is also in ..., and stays as it is there` | List each address, or leave it if only this step should change. |
+| `no formula in the model's files uses ...` | Look for the right name with `asim_core find`. If your own step's code uses it, it can be right. |
+| `the same tours and trips as today` | As above: the model may not use it. If it should have a small effect, try more households: `--trial 10000`. |
 | `today's value, 1, is outside ...` | Widen `min` or `max`, so that the range has today's value in it. |
 | `the model wrote no final tables` | `output_tables` in `settings.yaml` has to write CSV or Parquet, with `h5_store: False`. |
 | `the model as it is today: it stopped with an error: ...` | The model itself doesn't run. The log is at the path in the message. |

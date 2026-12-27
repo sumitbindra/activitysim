@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import csv
 import fnmatch
-import re
 import shutil
 from collections.abc import Sequence
 from copy import deepcopy
@@ -21,7 +20,6 @@ import pandas as pd
 import yaml
 
 from ..calibration.settings import FILE_NAME as CALIBRATION_SETTINGS_FILE_NAME
-from ..cpus import available
 from ..day_state_settings import last_to_change
 from ..inputs.reader import find_data_file
 from ..skims import omx_files_from_settings
@@ -45,7 +43,7 @@ WRITE = "write_tables"
 
 class Model:
     """The model's folders, and what is in them as a run finds it. ``extra``: settings
-    for every test, on top of the model's own."""
+    for every test, on top of the model's own. ``ext``: the folders of its own steps."""
 
     def __init__(
         self,
@@ -53,9 +51,11 @@ class Model:
         data: Sequence[str | Path],
         settings_file: str = "settings.yaml",
         extra: dict | None = None,
+        ext: Sequence[str | Path] = (),
     ):
         self.configs = [Path(c).resolve() for c in configs]
         self.data = [Path(d).resolve() for d in data]
+        self.ext = list(ext)
         self.settings_file = settings_file if settings_file.lower().endswith(".yaml") else f"{settings_file}.yaml"
         self.top = {**self.settings(self.settings_file), **(extra or {})}
         self.calibrates = bool(
@@ -158,7 +158,7 @@ def _matrices(f, a: SensitivityAddress) -> list[str]:
     return sorted(found)
 
 
-def _today(model: Model, a: SensitivityAddress):
+def today(model: Model, a: SensitivityAddress):
     """A setting's or row's value, or the numbers of a column, or matrix names."""
     if a.kind == "setting":
         part, key = _part(model.settings(a.file), a.setting)
@@ -178,7 +178,7 @@ def set_defaults(model: Model, config: SensitivityConfig) -> None:
         defaults = []
         for a in i.address:
             try:
-                now = _today(model, a)
+                now = today(model, a)
             except Exception as err:
                 raise RuntimeError(f"input {name}: {a.file}: {err}") from err
             if a.file == model.settings_file and a.setting.split(".")[0] in config.settings:
@@ -239,54 +239,6 @@ def end_after_the_last_step(model: Model, config: SensitivityConfig) -> None:
         shorter["multiprocess_steps"] = groups
     config.settings.update(shorter)
     model.top.update(shorter)
-
-
-# --- what looks wrong, but could be meant -----------------------------------------
-
-
-def warnings(model: Model, config: SensitivityConfig, processes: int) -> list[str]:
-    """What to look at before the runs start. ``processes``: how many each run uses."""
-    said, everywhere = [], {}
-    for file in sorted({p.relative_to(c).as_posix() for c in model.configs for p in c.rglob("*.yaml")}):
-        try:
-            everywhere[file] = model.settings(file)
-        except Exception:  # a folder can hold files that the model never reads
-            continue
-    text = "\n".join(map(str, everywhere.values()))
-    for name, i in config.inputs.items():
-        mine = {(a.file, a.setting) for a in i.address}
-        for a in i.address:
-            if a.kind in ("column", "matrix") and not _is_named(a.file, text):
-                said.append(f"{name}: the model's settings don't name {a.file}")
-            now = 1 if a.kind == "matrix" else _today(model, a)
-            if a.change in ("multiply", "divide") and not np.any(now):
-                said.append(f"{name}: {a.target} is 0 today, so multiplying does nothing")
-            if a.kind == "setting" and "." in a.setting:
-                for file, content in everywhere.items():
-                    try:
-                        part, key = _part(content, a.setting)
-                    except ValueError:
-                        continue
-                    if (file, a.setting) not in mine and part[key] == now:
-                        said.append(
-                            f"{name}: {file} has {a.setting} too, with the same value, "
-                            "and it stays as it is. To change both, list both addresses"
-                        )
-                        mine.add((file, a.setting))
-    at_once = config.runs.at_once
-    if at_once > 1 and at_once * processes > available():
-        said.append(
-            f"{at_once} runs at once with {processes} process(es) each is more than this machine's {available()} cores"
-        )
-    return said
-
-
-def _is_named(file: str, text: str) -> bool:
-    """Whether settings name a data file, by its name or by a pattern such as *.omx."""
-    if Path(file).name in text:
-        return True
-    patterns = re.findall(r"[\w./-]*\*[\w.*/-]*", text)
-    return any(fnmatch.fnmatch(Path(file).name, Path(p).name) for p in patterns)
 
 
 # --- writing one run's files ------------------------------------------------------

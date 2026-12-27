@@ -9,6 +9,7 @@ by name: ``households.auto_ownership.mean()``. One that gives several numbers, s
 from __future__ import annotations
 
 import ast
+import hashlib
 import re
 from pathlib import Path
 
@@ -146,6 +147,14 @@ def measure(
             ) from err
     households = len(tables["households"]) if "households" in tables.files else None
     return values, households
+
+
+def choices(model: Model, output: Path) -> str:
+    """A fingerprint of the tours and trips of one run: the same for two runs that made the
+    same ones. "" if it made none."""
+    files = Tables(model, output, set()).files
+    made = [files[name].read_bytes() for name in ("tours", "trips") if name in files]
+    return hashlib.sha256(b"".join(made)).hexdigest() if made else ""
 
 
 def all_households(model: Model) -> int | None:

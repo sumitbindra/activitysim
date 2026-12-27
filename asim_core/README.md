@@ -257,7 +257,8 @@ outputs:
 
 ```bash
 uv pip install 'asim_core[sensitivity]'
-asim_core check -c sensitivity -c configs -d data   # the number of runs, and what would stop them
+asim_core find mile -c sensitivity -c configs -d data      # the exact names in the model's files for a word
+asim_core check --trial -c sensitivity -c configs -d data  # what would stop the runs, and inputs that do nothing
 asim_core run -c sensitivity -c configs -d data -o output
 ```
 
@@ -311,7 +312,13 @@ makes the same runs, with the same results and report. What is different here:
 - **Travel times** are converted from OMX once for all the runs that don't
   change them. A run that does change them converts its own.
 - `asim_core check` reads the file too, and finds a wrong address, a range
-  without today's value and the like before anything runs.
+  without today's value and the like before anything runs. It warns of an input
+  that does less than it seems to: a constant that a coefficient for each
+  purpose replaces, or one that another file has too. With `--trial`, it runs
+  each input at its lowest and highest with 1,000 households.
+- `asim_core find` lists inputs and outputs by a word, and writes one into the
+  file: `--add 1 --min 0.5 --max 2`. [The guide](docs/calibrate_and_test.md)
+  has examples.
 
 ## 6. Calibrate a model
 

@@ -20,7 +20,7 @@ pytest.importorskip("tables", reason="needs the omx extra")
 
 from asim_core import cli
 from asim_core.omx import read_omx, write_omx
-from asim_core.sensitivity import design, execution, expect, formulas, inputs, orchestrator, outputs, report
+from asim_core.sensitivity import design, execution, expect, formulas, inputs, mistakes, orchestrator, outputs, report
 from asim_core.sensitivity.meta_model import MetaModel, findings, number
 from asim_core.sensitivity.settings import SensitivityConfig, read_sensitivity_settings
 from asim_core.spec.legacy import read_settings
@@ -309,9 +309,12 @@ def test_a_file_that_includes_another(model, tmp_path):
 
 
 def test_warnings(model, tmp_path):
+    (tmp_path / "configs" / "tour.csv").write_text(
+        "Label,Expression,A\nu,df.miles * costPerMile + skims['WAIT'] + df.acres,coef_a\n"
+    )
     config = _config()
     inputs.set_defaults(model, config)
-    assert inputs.warnings(model, config, 1) == []
+    assert mistakes.warnings(model, config, 1) == []
 
     (tmp_path / "data" / "old.csv").write_text("zone_id,acres\n1,0\n2,0\n")
     config = _config(
@@ -327,8 +330,8 @@ def test_warnings(model, tmp_path):
     )
     inputs.set_defaults(model, config)
     config.runs.at_once = 1000
-    said = "\n".join(inputs.warnings(model, config, 2))
-    assert "cost: trip.yaml has CONSTANTS.costPerMile too" in said
+    said = "\n".join(mistakes.warnings(model, config, 2))
+    assert "cost: CONSTANTS.costPerMile is also in trip.yaml (18.5 today), and stays as it is there" in said
     assert "acres: the model's settings don't name old.csv" in said
     assert "acres: acres is 0 today" in said
     assert "1000 runs at once with 2 process(es) each is more than" in said
