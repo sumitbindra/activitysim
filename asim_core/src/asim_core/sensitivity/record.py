@@ -91,7 +91,7 @@ def say_what_was_tested(configs: Sequence[str | Path], settings_file: str = "set
         path = _path(configs)
         if not rules or path is None:
             return
-        again = "To test it: the same command with --test"
+        again = "To test it: the same command with --sensitivity"
         last = (yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None) or {}
         if not last:
             logger.warning(f"expected responses: this model was never tested. {again}")

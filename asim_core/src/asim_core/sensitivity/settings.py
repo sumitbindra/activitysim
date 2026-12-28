@@ -344,7 +344,7 @@ def read_sensitivity_settings(
     configs: Sequence[str | Path], calibrates: bool = False, asked: bool = False
 ) -> SensitivityConfig | None:
     """The run's sensitivity tests; None without a sensitivity.yaml, or with ``enable: False``. A run that
-    ``calibrates`` the model, or that was ``asked`` for them (run --test), has them whatever ``enable`` says."""
+    ``calibrates`` the model, or that was ``asked`` for them (run --sensitivity), has them whatever ``enable`` says."""
     raw = read_settings(configs, SENSITIVITY_SETTINGS_FILE_NAME, mandatory=False)
     if asked or (calibrates and raw.get("inputs")):  # (a file can be there with no tests in it)
         raw["enable"] = True

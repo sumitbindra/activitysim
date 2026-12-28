@@ -80,7 +80,8 @@ source asim_env/bin/activate
 On Windows, that is `asim_env\Scripts\activate`, and the pip command starts
 with `asim_env\Scripts\python`.
 
-To see that you have the right version, this has to print a line with `--test`:
+To see that you have the right version, this has to print a line with
+`--sensitivity`:
 
 ```bash
 asim_core run --help
@@ -227,12 +228,12 @@ to `sensitivity.yaml`.
 
 ## 4. Test without calibrating
 
-With `--test`, the run command only tests the model as it is now. Nothing is
-calibrated, and no coefficient is changed. Use it right after an estimation,
-or after changing a coefficient by hand:
+With `--sensitivity`, the run command only tests the model as it is now.
+Nothing is calibrated, and no coefficient is changed. Use it right after an
+estimation, or after changing a coefficient by hand:
 
 ```bash
-asim_core run --test -c try/configs -c activitysim/examples/prototype_mtc/configs -d activitysim/examples/prototype_mtc/data -o try/output_test
+asim_core run --sensitivity -c try/configs -c activitysim/examples/prototype_mtc/configs -d activitysim/examples/prototype_mtc/data -o try/output_test
 ```
 
 The report is `try/output_test/sensitivity/report.html`, and `report.md` next
@@ -263,7 +264,7 @@ asim_core run -c try/configs -c activitysim/examples/prototype_mtc/configs -d ac
 
 ```text
 4 of 4 were as expected when last tested
-expected responses: changed since: auto_ownership_coefficients.csv. To test it: the same command with --test
+expected responses: changed since: auto_ownership_coefficients.csv. To test it: the same command with --sensitivity
 ```
 
 Keep `sensitivity_record.yaml` with the model's configs, in version control
@@ -460,7 +461,7 @@ show how large a response is, and with so few households a small effect can be
 missing. The exit code is 1 if a value stops the model.
 
 `check` looks at the tests if a run would make them: with `enable: True` or a
-calibration. For a file with `enable: False`, add `--test`, as for `run`.
+calibration. For a file with `enable: False`, add `--sensitivity`, as for `run`.
 `--trial` does so by itself.
 
 Good rules to start with, whatever the model: more income, more cars; more
@@ -488,7 +489,7 @@ Other settings of `sensitivity.yaml`:
 | Setting | What it does |
 |---|---|
 | `stop_if_wrong: True` | A response that isn't as expected is an error, not a warning. The run ends with exit code 1, and a wrong response before the calibration stops it before any coefficient is changed. |
-| `enable: True` | Every run is these tests, as with `--test`. A run that calibrates makes them either way. |
+| `enable: True` | Every run is these tests, as with `--sensitivity`. A run that calibrates makes them either way. |
 | `runs: together`, `checks` | Runs with every input varied at once, after the calibration, for the meta-model: how much each input matters. Without `together`, 10 for each input. |
 
 `-m 4` runs the model in 4 processes, as in any other run, with the same
@@ -557,7 +558,7 @@ What to do with them:
 | Targets | Responses | What it means |
 |---|---|---|
 | met | as expected | The model matches today and responds as you said it should. |
-| met | not tested | Only half of the answer. Add a `sensitivity.yaml`, and run with `--test`. |
+| met | not tested | Only half of the answer. Add a `sensitivity.yaml`, and run with `--sensitivity`. |
 | met | wrong before and after | Something was wrong before the calibration: an estimated coefficient, a unit, the data. Calibrating again doesn't repair it. Look at the coefficients under *Where to look*. |
 | met | as expected before, wrong after | The calibration did it. Look at the coefficients that moved most, and at their limits in the targets file. |
 | met, but not in the final run | any | The steps before the calibrated one changed with the new coefficients. Ask for more rounds (`global_iterations`), and run it again in the same output folder: it goes on from there. |
@@ -575,7 +576,7 @@ The rules are yours. A wrong response can also mean that the rule is wrong.
    means that it didn't finish, or that a response is wrong with
    `stop_if_wrong: True`. The last lines say why.
 3. Read `<output>/calibration_report.md`, and start with *In short*. It is the
-   whole result, and needs no other file. After `--test`, read
+   whole result, and needs no other file. After `--sensitivity`, read
    `<output>/sensitivity/report.md`.
 4. For the numbers, unrounded, in the output folder:
 
@@ -600,7 +601,7 @@ The rules are yours. A wrong response can also mean that the rule is wrong.
 | `they need sklearn` (or `scipy`) | Install the `sensitivity` extra: `uv pip install "./asim_core[sensitivity]"`. |
 | `OMX files need PyTables` | Install the `omx` extra in the same way. |
 | `how the model responds won't be tested` | A calibration without tests. Add a `sensitivity.yaml` ([part 6](#6-use-it-with-your-own-model)). |
-| `there is no sensitivity.yaml in the configs folders` | `--test` needs one. Name its folder with `-c`. |
+| `there is no sensitivity.yaml in the configs folders` | `--sensitivity` needs one. Name its folder with `-c`. |
 | `input ...: no column ... (there are ...)` | The name isn't in the file. Take one from the list in the message. |
 | `output ...: the model's settings have no step ... in models` | `step` has to be a name in `models` in `settings.yaml`. |
 | `the formulas don't use the ... of ...` | List the coefficients that the message names, in place of the constant. |
@@ -617,7 +618,7 @@ The rules are yours. A wrong response can also mean that the rule is wrong.
 | `the step's settings name no COEFFICIENTS file` | The step has files for each segment: see [part 6](#6-use-it-with-your-own-model). |
 | `can't resume after ...: the calibration changes ...` | Name a step before the first one that is calibrated. |
 | `can't resume after ...: there are no checkpoints` | `-r` starts from the tables that an ordinary run left in the same output folder. Do that run first, or leave `-r` out. |
-| `sensitivity tests can't start partway` | `--test` runs the whole model each time: leave out `-r` and `resume_after`. |
+| `sensitivity tests can't start partway` | `--sensitivity` runs the whole model each time: leave out `-r` and `resume_after`. |
 | `calibration: an earlier run stopped in round ...` | It goes on from there by itself. The report keeps the test from before the calibration. |
 
 ## 10. Limits
