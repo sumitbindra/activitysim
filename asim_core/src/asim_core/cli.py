@@ -84,8 +84,9 @@ def main(argv=None) -> int:
     check.add_argument("--no-skim-checks", action="store_true",
                        help="check the input tables but not the skims (reading every skim value takes a "
                             "while at full scale)")
-    check.add_argument("--test", action="store_true",
-                       help="check the sensitivity tests in sensitivity.yaml also with enable: False, as run --test")
+    check.add_argument("--sensitivity", action="store_true",
+                       help="check the sensitivity tests in sensitivity.yaml also with enable: False, as "
+                            "run --sensitivity")
     check.add_argument("--trial", type=int, nargs="?", const=1000, metavar="N",
                        help="run each input of the sensitivity tests at its lowest and highest too, with N households "
                             "(default: 1000), and say which values the model doesn't run with and which inputs do "
@@ -155,7 +156,7 @@ def add_run_args(parser: argparse.ArgumentParser, multiprocess: bool = True) -> 
     parser.add_argument("--persist-sharrow-cache", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--data_model", action="append", metavar="PATH",
                         help="the data model folder, with input_checker's checks (default: data_model)")
-    parser.add_argument("--test", action="store_true",
+    parser.add_argument("--sensitivity", action="store_true",
                         help="run only the sensitivity tests in sensitivity.yaml, of the model as it is now: nothing "
                              "is calibrated")
     parser.add_argument("-r", "--resume", metavar="STEP",
@@ -402,10 +403,10 @@ def _sensitivity(args, configs, data_dirs):
     from .sensitivity import SENSITIVITY_SETTINGS_FILE_NAME, read_sensitivity_settings
 
     trial = getattr(args, "trial", None) is not None
-    asked = trial or getattr(args, "test", False)
+    asked = trial or getattr(args, "sensitivity", False)
     if asked and not any((c / SENSITIVITY_SETTINGS_FILE_NAME).exists() for c in configs):
-        raise RuntimeError(f"--{'trial' if trial else 'test'}: there is no {SENSITIVITY_SETTINGS_FILE_NAME} in the "
-                           "configs folders")
+        raise RuntimeError(f"--{'trial' if trial else 'sensitivity'}: there is no {SENSITIVITY_SETTINGS_FILE_NAME} in "
+                           "the configs folders")
     try:
         config = read_sensitivity_settings(configs, _calibrates(args, configs), asked)
     except ValueError as err:
@@ -481,7 +482,9 @@ def _calibrates(args, configs) -> bool:
     from .calibration import FILE_NAME
     from .spec.legacy import read_settings
 
-    return bool(read_settings(configs, FILE_NAME, mandatory=False).get("enable")) and not getattr(args, "test", False)
+    if getattr(args, "sensitivity", False):
+        return False
+    return bool(read_settings(configs, FILE_NAME, mandatory=False).get("enable"))
 
 
 def _run_untested(args, configs, output_dir, run, calibrates: bool) -> int:
@@ -636,7 +639,7 @@ def _check_model(args, settings_dir: Path) -> int:
     lines += ["", "Each household's day (day_state.yaml):", *(f"  {p}" for p in problems or ["no problems"]),
               *(f"  note: {n}" for n in notes)]
     status = max(status, int(bool(problems)))
-    calibration, wrong = (None, []) if args.test else _calibration(configs, models)
+    calibration, wrong = (None, []) if args.sensitivity else _calibration(configs, models)
     if wrong:
         lines.append("\nCalibration (calibration.yaml): " + "\n  ".join(["it can't run:", *wrong]))
         status = 1

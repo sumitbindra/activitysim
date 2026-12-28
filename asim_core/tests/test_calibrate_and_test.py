@@ -63,7 +63,7 @@ def test_when_a_run_has_the_tests(tmp_path, file, ordinary, calibrates, asked):
 
 def test_each_run_is_an_ordinary_one(monkeypatch):
     args = argparse.Namespace(config=["a"], data=["b"], output="c")
-    for own in (["--test"], ["-r", "a_step"], ["--resume", "a_step"]):
+    for own in (["--sensitivity"], ["-r", "a_step"], ["--resume", "a_step"]):
         monkeypatch.setattr(sys, "argv", ["asim_core", "run", *own, "-c", "a", "-d", "b", "-o", "c", "-m", "2"])
         monkeypatch.setattr(sys, "orig_argv", ["python", *sys.argv])
         assert execution.same_command(args, {})[-3:] == ["run", "-m", "2"]
@@ -308,7 +308,7 @@ def test_an_ordinary_run_says_what_was_tested(tmp_path, says):
     calibration = {"enable": False, "model_settings": {STEP: {"calibration_spec": "targets.csv"}}}
     (tmp_path / "calibration.yaml").write_text(yaml.safe_dump(calibration))
     ((level, said),) = says(tmp_path)
-    assert level == "WARNING" and "never tested" in said and said.endswith("the same command with --test")
+    assert level == "WARNING" and "never tested" in said and said.endswith("the same command with --sensitivity")
 
     _, _, good = _verdicts(_config(), lambda c: 1 / c)
     record.remember([tmp_path], "settings.yaml", good)
@@ -319,7 +319,8 @@ def test_an_ordinary_run_says_what_was_tested(tmp_path, says):
     (tmp_path / "targets.csv").write_text("description\nmore\n")
     assert len(says(tmp_path)) == 1
     (tmp_path / "coefficients.csv").write_text("coefficient_name,value\ncoef_a,2\n")
-    assert ("WARNING", "changed since: coefficients.csv. To test it: the same command with --test") in says(tmp_path)
+    changed = "changed since: coefficients.csv. To test it: the same command with --sensitivity"
+    assert ("WARNING", changed) in says(tmp_path)
     (tmp_path / "sensitivity.yaml").write_text(yaml.safe_dump({**TESTS, "expect": [{**RULE, "goes": "up"}]}))
     assert "changed since: coefficients.csv, sensitivity.yaml." in says(tmp_path)[-1][1]
 
@@ -539,14 +540,14 @@ def test_a_calibration_starts_partway_and_its_tests_dont(tmp_path):
     _end(*whole)
     assert _coefficient(folder) == _coefficient(tmp_path / "whole") != AS_IT_IS
     # without a calibration there is only the model to start partway, and the tests are of the whole of it
-    assert "can't start partway" in _end(*_start(folder, "--test"), status=1)
+    assert "can't start partway" in _end(*_start(folder, "--sensitivity"), status=1)
 
 
 def test_a_wrong_response_stops_a_calibration_and_can_be_tested_alone(tmp_path):
     wrong = {"expect": [{"when": "one car", "then": "homes", "goes": "down"}]}
     started = [
         _start(tmp_path / "stops", stop_if_wrong=True, **wrong),
-        _start(tmp_path / "alone", "--test", **wrong),
+        _start(tmp_path / "alone", "--sensitivity", **wrong),
     ]
     stops, alone = _end(*started[0], status=1), _end(*started[1])
     assert "the model isn't calibrated: not every response is as expected" in stops
@@ -574,6 +575,6 @@ def test_check_says_that_a_calibration_is_tested(tmp_path):
 def test_tests_without_a_file(tmp_path):
     (tmp_path / "configs").mkdir()
     (tmp_path / "configs" / "settings.yaml").write_text("models: [write_tables]\n")
-    line = [sys.executable, "-m", "asim_core", "run", "--test", "-w", str(tmp_path)]
+    line = [sys.executable, "-m", "asim_core", "run", "--sensitivity", "-w", str(tmp_path)]
     done = subprocess.run(line, capture_output=True, text=True)
     assert done.returncode == 1 and "there is no sensitivity.yaml in the configs folders" in done.stdout + done.stderr

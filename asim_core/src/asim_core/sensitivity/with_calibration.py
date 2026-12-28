@@ -71,7 +71,7 @@ class Calibrated:
         said = (
             "<b>How it responds wasn't tested.</b> No sensitivity.yaml in the configs folders has inputs to test. A "
             "model that meets its targets can still respond the wrong way when something changes. To test it now, add "
-            "the file, and give the same command with --test."
+            "the file, and give the same command with --sensitivity."
         )
         items = "".join(f"<li>{s}</li>" for s in [*self._targets(), said])
         return page("Calibration, without sensitivity tests", f"<h2>In short</h2><ul>{items}</ul>{self._table()}")

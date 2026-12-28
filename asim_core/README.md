@@ -288,8 +288,8 @@ meta-model, a quick stand-in for the model learned from those runs, then says
 which inputs matter and what leads to an outcome you ask about. The results
 are `report.html` and `results.csv` in `output/sensitivity/`, with `report.md`,
 the same report as plain text. The model's own files aren't changed, and the
-same command again does only the runs that are left. `asim_core run --test`
-runs the tests also with `enable: False`.
+same command again does only the runs that are left.
+`asim_core run --sensitivity` runs the tests also with `enable: False`.
 
 **Say how it should respond** (optional). A rule names an input, an output and
 the way the output should go when only that input goes up:
@@ -398,9 +398,9 @@ are as expected, and whether a wrong one was there before the calibration or
 came with it. [docs/calibrate_and_test.md](docs/calibrate_and_test.md) is a
 guide with an example to run, step by step. There is no setting that turns the
 tests off: a calibration without a `sensitivity.yaml` runs as 1.x's does, but
-says in its log and its report that nothing was tested. `asim_core run --test`
-does the opposite: only the tests, with no calibration. (1.x's stops when both
-files are on.)
+says in its log and its report that nothing was tested.
+`asim_core run --sensitivity` does the opposite: only the tests, with no
+calibration. (1.x's stops when both files are on.)
 
 What to know next to 1.x:
 

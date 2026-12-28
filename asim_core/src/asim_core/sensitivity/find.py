@@ -32,7 +32,7 @@ OUTPUTS = {  # every ActivitySim model has these tables and columns
 LEVER = "something that policy sets. If nobody controls it: uncertainty"
 NEW_FILE = """\
 # What each part means: asim_core/docs/calibrate_and_test.md
-enable: False  # asim_core run --test makes these tests. With True, every run with this folder is these tests
+enable: False  # asim_core run --sensitivity makes these tests. With True, every run with this folder is these tests
 """
 
 

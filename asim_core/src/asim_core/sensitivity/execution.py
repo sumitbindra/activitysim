@@ -50,7 +50,7 @@ def same_command(args: argparse.Namespace, settings: Mapping) -> list[str]:
     parser.add_argument("-c", "--config", action="append")
     parser.add_argument("-d", "--data", action="append")
     parser.add_argument("-o", "--output")
-    parser.add_argument("--test", action="store_true")  # each run is one of the tests
+    parser.add_argument("--sensitivity", action="store_true")  # each run is one of the tests
     parser.add_argument("-r", "--resume")  # and starts from the beginning, wherever a calibration starts
     if checks := getattr(args, "command", "") == "check":  # for its trial: the runs are of the run command
         parser.add_argument("--trial", nargs="?")

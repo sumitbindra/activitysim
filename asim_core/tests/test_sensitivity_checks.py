@@ -313,7 +313,7 @@ def test_a_trial_that_ends_before_the_tours():
 
 def test_the_runs_of_a_trial_are_ordinary_ones(monkeypatch):
     """The command that started it says check, and what is only for a check isn't for the runs."""
-    line = "check --trial 500 -c a -m 2 --out report.txt -d x -e ext --no-input-checks --test"
+    line = "check --trial 500 -c a -m 2 --out report.txt -d x -e ext --no-input-checks --sensitivity"
     monkeypatch.setattr(sys, "argv", ["asim_core", *line.split()])
     monkeypatch.setattr(sys, "orig_argv", ["python", *sys.argv])
     args = argparse.Namespace(command="check", config=["a"], data=["x"], output=None)
@@ -322,7 +322,7 @@ def test_the_runs_of_a_trial_are_ordinary_ones(monkeypatch):
 
 
 def test_check_with_and_without_the_tests(model, tmp_path, capsys):
-    """check --test looks at the tests with enable: False too, as run --test does."""
+    """check --sensitivity looks at the tests with enable: False too, as run --sensitivity does."""
     line = ["check", "-c", str(tmp_path / "configs"), "-d", str(tmp_path / "data"), "--no-input-checks"]
     assert cli.main([*line, "--trial"]) == 1
     assert "--trial: there is no sensitivity.yaml" in capsys.readouterr().out
@@ -331,7 +331,7 @@ def test_check_with_and_without_the_tests(model, tmp_path, capsys):
     (tmp_path / "configs" / "sensitivity.yaml").write_text(yaml.safe_dump(text))
     cli.main(line)
     assert "Sensitivity tests" not in capsys.readouterr().out
-    cli.main([*line, "--test"])
+    cli.main([*line, "--sensitivity"])
     assert "formulas don't use the CONSTANTS.cost" in capsys.readouterr().out
 
 
