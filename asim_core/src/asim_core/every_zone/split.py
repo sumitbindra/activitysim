@@ -9,13 +9,20 @@ where a zone table depends only on zones (a skim, a land use column, or somethin
 multiplying keep that form. Anything else (clip, a comparison, a lookup) is applied to the zone tables alone, or, where
 travellers and zones mix inside it, once for each distinct set of traveller values in it. More than MAX_PATTERNS of
 those means the formula doesn't split, and `CantSplit` says so.
+
+A formula that mixes both ends of a stop's way (the log of the distance there and onwards) has no table with a row per zone:
+its row is worked out for each traveller (PAIR).
 """
 
+import ast
 import types
 
 import numpy as np
 
+from ..spec.translate import parse_pandas_query
+
 MAX_PATTERNS = 64
+PAIR = "op"  # the row of a table that depends on both zones fixed for a traveller, 'o' and 'p'
 UNAVAILABLE = -500.0  # a coefficient at or below this rules the alternative out (specs use -999)
 
 
@@ -31,16 +38,19 @@ def intern(*key) -> int:
     return _ids.setdefault(key, len(_ids))
 
 
-class Table:
-    """A zone table not worked out yet: `fn` of other tables, or a skim or land use column. `row` names the zone that is
-    fixed for a traveller ('o', 'p', ...), or is None if the table only depends on the zone being chosen."""
+def joint_row(rows):
+    """The row of a table made of tables with these rows."""
+    rows = {r for r in rows if r}
+    return PAIR if len(rows) > 1 else rows.pop() if rows else None
 
-    def __init__(self, key, fn, args=(), row=None):
-        self.key, self.fn, self.args = key, fn, args
-        rows = {a.row for a in args if isinstance(a, (Table, Mix)) and a.row} | ({row} if row else set())
-        if len(rows) > 1:
-            raise CantSplit(f"a formula multiplies or compares tables of different zone pairs ({sorted(rows)})")
-        self.row = rows.pop() if rows else None
+
+class Table:
+    """A zone table not worked out yet: `fn` (its `name`) of other tables, or a skim or land use column. `row` names the zone
+    that is fixed for a traveller ('o' or 'p', or PAIR), or is None if the table only depends on the zone being chosen."""
+
+    def __init__(self, key, fn, args=(), row=None, name=None):
+        self.key, self.fn, self.args, self.name = key, fn, args, name
+        self.row = joint_row([row, *(a.row for a in args if isinstance(a, (Table, Mix)))])
 
     def values(self, env):
         if self.key not in env.done:
@@ -55,10 +65,7 @@ class Mix:
     def __init__(self, const, terms):
         self.const, self.terms = const, terms  # terms: [(weight, Table)]
         self.key = intern("mix", const, tuple((w, t.key) for w, t in terms))
-        rows = {t.row for _, t in terms if t.row}
-        if len(rows) > 1:
-            raise CantSplit(f"a formula mixes tables of different zone pairs ({sorted(rows)})")
-        self.row = rows.pop() if rows else None
+        self.row = joint_row(t.row for _, t in terms)
 
     def values(self, env):
         if not self.terms:
@@ -72,17 +79,23 @@ class Mix:
 
 
 class Env:
-    """Where tables get their numbers: `matrix(name, period)` is a whole skim, `rows` the zones worked out."""
+    """Where tables get their numbers: `matrix(name, period)` is a whole skim, `rows` the zones worked out, or for PAIR tables
+    {'o': the travellers' zones, 'p': ...}."""
 
     def __init__(self, matrix, period, rows, n):
-        self.matrix, self.period, self.count, self.n, self.done = matrix, period, len(rows), n, {}
-        together = rows[-1] - rows[0] + 1 == len(rows)
-        self.rows = slice(rows[0], rows[-1] + 1) if together else rows  # (a slice reads the skim without copying it)
+        self.matrix, self.period, self.n, self.done, self.rows = matrix, period, n, {}, rows
+        self.count = len(rows["o"] if isinstance(rows, dict) else rows)
+        if not isinstance(rows, dict) and rows[-1] - rows[0] + 1 == len(rows):
+            self.rows = slice(rows[0], rows[-1] + 1)  # (a slice reads the skim without copying it)
 
-    def skim(self, name, period, to_row):
+    def skim(self, name, period, row, to_row):
         """The skim from each of the rows' zones to every zone, or (`to_row`) the other way round."""
-        m = self.matrix(name, period)
-        return m[:self.n, self.rows].T if to_row else m[self.rows, :self.n]
+        m, rows = self.matrix(name, period), self.rows[row] if isinstance(self.rows, dict) else self.rows
+        return m[:self.n, rows].T if to_row else m[rows, :self.n]
+
+    def between(self, name, period, a, b):
+        """The skim between the travellers' own two zones: one number for all zones on offer."""
+        return self.matrix(name, period)[self.rows[a], self.rows[b]][:, None]
 
 
 class Term:
@@ -97,6 +110,9 @@ class Split(np.lib.mixins.NDArrayOperatorsMixin):
 
     def __init__(self, terms, flag=False):
         self.terms, self.flag = terms, flag  # flag: True where the value is a true/false one
+
+    def __bool__(self):  # `x and y`, `if x`: Python would take any object as true
+        raise CantSplit("a formula tests a whole column as one true/false value")
 
     @staticmethod
     def column(key, values):
@@ -163,8 +179,7 @@ class Split(np.lib.mixins.NDArrayOperatorsMixin):
 
     def __array_function__(self, func, types_, args, kwargs):
         if func is np.where and len(args) == 3 and not all(not isinstance(x, Split) or x.who_only() for x in args):
-            cond, a, b = args
-            return Split((cond * a + ~cond * b).terms, _flag(a) and _flag(b))
+            return choose_values(*args)
         return lift((func.__name__, repr(sorted(kwargs.items()))), lambda *x: func(*x, **kwargs), *args)
 
 
@@ -201,6 +216,30 @@ def _multiply(a, b):
                 table = Table(intern("mul", *sorted((x.table.key, y.table.key))), lambda env, p, q: p * q, (x.table, y.table))
             out.append(Term(x.w * y.w, tuple(sorted(x.who + y.who, key=lambda p: p[0])), table))
     return out or [Term(0.0)]
+
+
+def choose_values(cond, a, b):
+    """np.where. The side not chosen may be no number at all (the log of a negative distance), so it can't just be
+    multiplied by 0: it is left out zone by zone."""
+    flag = _flag(a) and _flag(b)
+    if not isinstance(a, Split) and not isinstance(b, Split):
+        return Split((cond * a + ~cond * b).terms, flag)
+    out = []
+    for name, test, value in (("true", lambda x: np.asarray(x) != 0, a), ("false", lambda x: np.asarray(x) == 0, b)):
+        for here in lift(name, test, cond).terms:
+            for t in _terms(value):
+                who, table = tuple(sorted(here.who + t.who, key=lambda p: p[0])), t.table
+                if here.who and t.who and not np.isfinite(_product(t.who)).all():
+                    kept = np.where(_product(here.who) != 0, _product(t.who), 0.0)
+                    who = ((intern("kept", tuple(k for k, _ in who)), kept),)
+                if here.table is not None:
+                    table = Table(intern("if", here.table.key, t.table and t.table.key), _where_true, (here.table, t.table), name="if")
+                out.append(Term(here.w * t.w, who, table))
+    return Split(out, flag)
+
+
+def _where_true(env, here, x):
+    return np.where(here, 1.0 if x is None else x, 0.0)
 
 
 def patterns(columns):
@@ -279,7 +318,7 @@ def lift(name, fn, *args):
                     tables.append((w, t.table))
             mixes.append(Mix(const, tables))
         key = intern("fn", name, tuple(m.key if isinstance(m, Mix) else repr(m) for m in mixes))
-        table = Table(key, lambda env, *x: _flat(fn, x), tuple(mixes))
+        table = Table(key, lambda env, *x: _flat(fn, x), tuple(mixes), name=name)
         out.append(Term(1.0, ((intern("is", tuple(names), tuple(row)), code == j),) if names else (), table))
     return Split(out, name in BOOLEAN)
 
@@ -313,12 +352,52 @@ def _flat(fn, args):
     return out.reshape(shape) if out.size == np.prod(shape) else out
 
 
+class _Operators(ast.NodeTransformer):
+    """A plain-style formula, as pandas reads it, in operators that Splits have: `and` as &, `a < b < c` as two tests."""
+
+    def visit_BoolOp(self, node):
+        node = self.generic_visit(node)
+        out = node.values[0]
+        for value in node.values[1:]:
+            out = ast.BinOp(out, ast.BitAnd() if isinstance(node.op, ast.And) else ast.BitOr(), value)
+        return out
+
+    def visit_UnaryOp(self, node):
+        node = self.generic_visit(node)
+        return ast.UnaryOp(ast.Invert(), node.operand) if isinstance(node.op, ast.Not) else node
+
+    def visit_Compare(self, node):
+        node = self.generic_visit(node)
+        sides, out = [node.left, *node.comparators], None
+        for a, op, b in zip(sides, node.ops, sides[1:], strict=False):
+            if isinstance(op, (ast.In, ast.NotIn, ast.Is, ast.IsNot)):
+                raise CantSplit("a plain formula with 'in' or 'is' that mixes travellers and zones")
+            test = ast.Compare(a, [op], [b])
+            out = test if out is None else ast.BinOp(out, ast.BitAnd(), test)
+        return out
+
+
+def plain_formula(helper, text, names):
+    """asim_core's _pandas_eval with Splits among the columns `names`. On travellers' columns alone, pandas does it."""
+    if all(not isinstance(v, Split) or v.who_only() for v in names.values()):
+        return lift(("_pandas_eval", text, tuple(names)), lambda *x: helper(text, dict(zip(names, x, strict=True))),
+                    *names.values())
+    tree = _Operators().visit(parse_pandas_query(text))
+    called = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    if any(not isinstance(getattr(np, name, None), np.ufunc) for name in called):
+        raise CantSplit(f"the formula {text!r} calls {sorted(called)}")
+    code = compile(ast.fix_missing_locations(ast.Expression(tree)), "<plain formula>", "eval")
+    return eval(code, {"__builtins__": {}, **{name: getattr(np, name) for name in called}}, dict(names))
+
+
 def splitting(fn):
     """The generated function with its helpers taking Splits too."""
     def wrap(name, helper):
         def call(*args, **kwargs):
             if name == "_full" and not isinstance(args[0], Split) and np.ndim(args[0]) == 0:
                 return Split.single(args[0])
+            if name == "_pandas_eval":
+                return plain_formula(helper, *args)
             if not any(isinstance(a, Split) for a in args):
                 return helper(*args, **kwargs)
             if name == "_full" or (name == "_clip" and args[1] is None and args[2] is None):
@@ -360,9 +439,9 @@ def form(n, terms, scale=1.0) -> Form:
                 g = groups.setdefault((tuple(k for k, _ in t.who), t.table.row), (t.who, []))
                 g[1].append((w, t.table))
     for names, row in [k for k in groups if k[1] is None]:  # land use columns join a zone pair table that goes with them
-        pair = next((k for k in groups if k[0] == names and k[1]), None)
-        if pair:
-            groups[pair][1].extend(groups.pop((names, None))[1])
+        other = min((k for k in groups if k[0] == names and k[1]), key=lambda k: k[1] == PAIR, default=None)
+        if other:
+            groups[other][1].extend(groups.pop((names, None))[1])
     # which zones are ruled out, by the travellers' distinct cases
     who = {tuple(k for k, _ in t.who): t.who for t in ruled_out if t.who}
     values, code = patterns([_product(w) for w in who.values()]) if who else (np.empty((1, 0)), np.zeros(n, int))
@@ -403,7 +482,7 @@ def form(n, terms, scale=1.0) -> Form:
 
 
 def _row(recipe):
-    return next((t.row for _, t in recipe if t.row), None)
+    return joint_row(t.row for _, t in recipe)
 
 
 HUGE = 1e8
@@ -415,7 +494,7 @@ def recipe_key(recipe):
 
 
 def recipe_row(recipe):
-    return _row(recipe[0]) or (recipe[1].row if recipe[1] else None)
+    return joint_row([_row(recipe[0]), recipe[1].row if recipe[1] else None])
 
 
 def cook(recipe, env):
@@ -425,8 +504,11 @@ def cook(recipe, env):
     total = np.zeros(shape, np.float32)
     for w, t in tables:
         total += t.values(env) if w == 1 else w * t.values(env)
+    gone = np.broadcast_to(mask.values(env), shape) if mask is not None else np.zeros((1, 1), dtype=bool)
+    if mask is not None:
+        total[gone] = fill * HUGE
+    if np.isnan(total).any():  # (the compiled loops would take such a zone as impossible, without a word)
+        raise CantSplit("a utility formula gives no number (NaN) for some zones")
     if mask is None:
         return total, np.ones(len(total), dtype=bool)
-    gone = np.broadcast_to(mask.values(env), shape)
-    total[gone] = fill * HUGE
     return total, ~gone.all(axis=1)

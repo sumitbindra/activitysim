@@ -15,9 +15,6 @@ from .tables import Kernel, Nests
 
 logger = logging.getLogger(__name__)
 
-LEAST_LOGSUM = -100.0  # the specs' "stop not accessible" rule
-
-
 def _no_values(env):
     raise CantSplit("a formula does more with a mode choice logsum than add it up or rule zones out by it")
 
@@ -67,7 +64,7 @@ def skim_table(name, by_period, row, to_row, period=None, how="get"):
     if how == "reverse":
         to_row = not to_row
     def values(env):
-        return env.skim(name, (period or env.period) if by_period else None, to_row)
+        return env.skim(name, (period or env.period) if by_period else None, row, to_row)
     return Split.table(Table(intern("skim", name, by_period, row, to_row, period), values, row=row))
 
 
@@ -115,19 +112,30 @@ class Step:
 
 
 def take_logsums(terms, n, n_legs):
-    """Takes the logsums out of the destination utility's terms: their weights, and the rest of the terms."""
-    weight, rest = np.zeros((n, n_legs)), []
-    too_low = {(Split.table(LOGSUMS[leg]) < -100).terms[0].table.key for leg in range(n_legs)}
+    """Takes the logsums out of the destination utility's terms: their weights, the logsum below which a leg rules a zone
+    out (the specs' "stop not accessible" rule, od_logsum < -100; -inf without one), and the rest of the terms."""
+    weight, least, rest = np.zeros((n, n_legs)), np.full(n_legs, -np.inf), []
+
+    def rule(t):
+        """(leg, number) if the term is `that leg's logsum < number`."""
+        if t.table is not None and t.table.name == "less" and not t.who:
+            low, number = t.table.args
+            leg = next((j for j in range(n_legs) if isinstance(low, split.Mix) and low.key == split.Mix(0.0, [(1.0, LOGSUMS[j])]).key), None)
+            if leg is not None and isinstance(number, (int, float)):
+                return leg, float(number)
+        return None
     for coef, value in terms:
         keep = []
         for t in split._terms(value):
             leg = next((j for j in range(n_legs) if t.table is not None and t.table.key == LOGSUMS[j].key), None)
             if leg is not None and coef > split.UNAVAILABLE:
                 weight[:, leg] += coef * t.w * split._product(t.who)
-            elif not (t.table is not None and t.table.key in too_low and coef <= split.UNAVAILABLE):
+            elif coef * t.w <= split.UNAVAILABLE and rule(t):
+                least[rule(t)[0]] = max(least[rule(t)[0]], rule(t)[1])
+            else:
                 keep.append(t)
         rest.append((coef, Split(keep or [split.Term(0.0)], getattr(value, "flag", False))))
-    return weight, rest
+    return weight, least, rest
 
 
 class Sizes:
@@ -193,14 +201,14 @@ def tour_segment(step, ctx, ids, columns, logsum_columns, orig_zones, zone_colum
         c[name] = by_zone(name, values) if np.ndim(values) else float(values)
     fn, coefs, _ = choice_terms
     values = splitting(fn)(c, n, None, lambda accessor, name, how="get": skim_table(name, False, "o", False, how=how))
-    weight, rest = take_logsums(list(zip(coefs, values)), n, 1)
+    weight, least, rest = take_logsums(list(zip(coefs, values, strict=True)), n, 1)
     base, minutes = form(n, rest), split.Form(n)
     step.seconds["formulas"] += time.perf_counter() - t0
 
     i = np.argsort(rows["o"], kind="stable")
     forms, base, minutes, rows = [some(f, i) for f in forms], some(base, i), some(minutes, i), {"o": rows["o"][i]}
     step.kernel.prepare(None, [(forms + [base, minutes], rows)])
-    at, ls = step.kernel.choose(None, nests, [forms], base, minutes, rows, weight[i], np.full(n, np.inf), rand[i], -np.inf)
+    at, ls = step.kernel.choose(None, nests, [forms], base, minutes, rows, weight[i], np.full(n, np.inf), rand[i], least)
     chosen, logsum = np.empty(n), np.empty(n)
     chosen[i], logsum[i] = np.where(at < 0, np.nan, step.zones[at]), np.where(at < 0, np.nan, ls)
     step.choices += n
@@ -224,15 +232,15 @@ def trip_round(step, ctx, trip_ids, cols, order, objs, choice_defs, model, bound
     step.seconds["formulas"] += time.perf_counter() - t0
     for period in np.unique(period_of):  # one period's zone tables at a time
         groups = []
-        for sel, (nests, legs, base, minutes, rows, *numbers) in calls:
+        for sel, (nests, legs, base, minutes, rows, *numbers, least) in calls:
             i = np.flatnonzero(period_of[sel] == period)
             if len(i):
                 i = i[np.argsort(rows["o"][i], kind="stable")]  # stops from the same zone read the same rows
                 groups.append((sel[i], nests, [[some(f, i) for f in leg] for leg in legs], some(base, i), some(minutes, i),
-                               {k: v[i] for k, v in rows.items()}, *(v[i] for v in numbers)))
+                               {k: v[i] for k, v in rows.items()}, *(v[i] for v in numbers), least))
         step.kernel.prepare(period, [([f for leg in legs for f in leg] + [base, minutes], rows) for _, _, legs, base, minutes, rows, *_ in groups])
         for sel, *group in groups:
-            at, ls = step.kernel.choose(period, *group, LEAST_LOGSUM)
+            at, ls = step.kernel.choose(period, *group)
             ok = at >= 0
             chosen[sel[ok]], logsum[sel[ok]] = step.zones[at[ok]], ls[ok]
     step.choices += len(trip_ids)
@@ -259,15 +267,18 @@ def trip_utilities(step, ctx, purpose, ids, columns, objs, choice_terms, model, 
 
     def s(accessor, name):
         a, b, period = SAMPLE_SKIMS[accessor]
-        if "d" not in (a, b) or "n" in (a, b):
+        if "n" in (a, b):
             raise CantSplit(f"{accessor} in the destination utility")
+        if "d" not in (a, b):  # between the stop's two fixed zones
+            return Split.table(Table(intern("skim between", name, period is not None, a, b), row=split.PAIR,
+                                     fn=lambda env: env.between(name, env.period if period else None, a, b)))
         return skim_table(name, period is not None, b if a == "d" else a, to_row=(a == "d"))
 
     fn, coefs, _ = choice_terms
     values = splitting(fn)(c, n, SimpleNamespace(size_terms=Sizes(objs.size_terms, step.zones)), s)
-    weight, rest = take_logsums(list(zip(coefs, values)), n, 2)
+    weight, least, rest = take_logsums(list(zip(coefs, values, strict=True)), n, 2)
     minutes, room = minutes_form(fit, n)
-    return nests, legs, form(n, rest), minutes, rows, weight, room, rand
+    return nests, legs, form(n, rest), minutes, rows, weight, room, rand, least
 
 
 def some(f, i):

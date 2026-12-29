@@ -183,9 +183,9 @@ def choose_one(z, place, form_start, slot_row, kind, level, theta, x, constant, 
         return -1, 0.0
     for leg in range(n_legs):
         leg_logsum(z, place, form_start, slot_row, kind, level, theta, x, constant, rows, n, n_modes, i, leg, v, total, state, ls)
-        w = weight[i, leg]
+        w, least = weight[i, leg], least_logsum[leg]
         for d in range(n):
-            utility[d] = -1e6 if ls[d] < least_logsum else utility[d] + w * ls[d]
+            utility[d] = -1e6 if ls[d] < least else utility[d] + w * ls[d]
     if room[i] < 1e300 and evaluate(z, place, form_start, slot_row, x, constant, rows, n, i, base + 1, minutes):
         most, fits = room[i], 0
         for d in range(n):
@@ -209,7 +209,7 @@ def choose_one(z, place, form_start, slot_row, kind, level, theta, x, constant, 
 
 
 _ARRAYS = ("float32[::1],uint64[:,::1],int64[::1],int64[::1],int64[::1],int64[::1],float64[::1],float64[:,::1],float64[:,::1],"
-           "int64[:,::1],float64[:,::1],float64[::1],float64[::1],int64[::1],float64[::1],int64,int64,int64,float64")
+           "int64[:,::1],float64[:,::1],float64[::1],float64[::1],int64[::1],float64[::1],int64,int64,int64,float64[::1]")
 
 
 @njit(f"void({_ARRAYS},int64,int64)")
