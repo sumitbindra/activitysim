@@ -118,6 +118,27 @@ def test_a_condition_no_traveller_here_meets_stays_true_or_false():
     assert not _values(condition & Split.column(intern("test", "outbound"), WHO["outbound"])).any()
 
 
+def test_a_number_compared_with_a_text_is_different_from_it():
+    """As arrays compare: MTC extended's `parent_tour_mode == 'BIKE'` for persons who have none."""
+    none = Split.single(0.0)
+    assert not np.any((none == "BIKE").number()) and np.all((none != "BIKE").number())
+
+
+def test_a_lookup_that_depends_on_the_zone_being_chosen_stops_the_run():
+    from asim_core.every_zone.steps import LandUse
+
+    class Tables:
+        def count(self, table, column, keys):
+            return np.asarray(keys) * 2
+
+    lookup = LandUse.__new__(LandUse)
+    lookup.tables, lookup.zones = Tables(), np.arange(ZONES)
+    trip_num = Split.column(intern("test", "trip_num"), WHO["trip_num"])
+    np.testing.assert_array_equal(lookup.count("tours", "x", trip_num).number(), WHO["trip_num"] * 2)
+    with pytest.raises(CantSplit, match="depends on the zone being chosen"):
+        lookup.count("tours", "x", _splits()["od"])
+
+
 def test_a_utility_that_is_no_number_stops_the_run():
     """The compiled loops would take the zone as impossible, without a word."""
     recipe = split.form(N, [(1.0, np.log(_splits()["od"] - 10))]).slots[0][1]
@@ -135,14 +156,15 @@ def test_zones_are_ruled_out_by_logsum_only_where_the_spec_says_so():
 
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory):
-    """Two examples over every zone, by asim_core's own code and by the compiled loops: MTC's with shadow prices, and
-    ARC's with its day_state.yaml, whose stop formulas need both ends of the way."""
+    """Examples over every zone, by asim_core's own code and by the compiled loops: MTC's with shadow prices, ARC's with
+    its day_state.yaml, whose stop formulas need both ends of the way, and MTC extended, with disaggregate accessibility
+    and formulas that pandas evaluates."""
     folder = tmp_path_factory.mktemp("every_zone")
 
-    def run(name, example, settings, day, sample):
+    def run(name, examples, settings, day, sample):
         w = folder / name
         w.mkdir()
-        models = yaml.safe_load((EXAMPLES / example / "configs" / "settings.yaml").read_text(encoding="utf-8"))[
+        models = yaml.safe_load((EXAMPLES / examples[0] / "configs" / "settings.yaml").read_text(encoding="utf-8"))[
             "models"
         ]
         models = models[: models.index("trip_destination") + 1] + ["write_tables"]
@@ -162,7 +184,8 @@ def runs(tmp_path_factory):
         given = yaml.safe_load(day.read_text(encoding="utf-8"))
         given.pop("VEHICLES", None)  # (the car steps come after these)
         (w / "day_state.yaml").write_text(yaml.safe_dump(given, sort_keys=False), encoding="utf-8")
-        folders = [str(EXAMPLES / example / "configs"), "-d", str(EXAMPLES / example / "data")]
+        folders = [x for e in examples for x in ("-c", str(EXAMPLES / e / "configs"))]
+        folders += ["-d", str(EXAMPLES / examples[-1] / "data")]
         done = subprocess.run(
             [
                 sys.executable,
@@ -173,7 +196,6 @@ def runs(tmp_path_factory):
                 str(w),
                 "-c",
                 str(w),
-                "-c",
                 *folders,
                 "-o",
                 str(w / "out"),
@@ -188,17 +210,18 @@ def runs(tmp_path_factory):
     prices, as_1x = {"use_shadow_pricing": True}, HERE / "as_1x" / "day_state.yaml"
     with ThreadPoolExecutor(2) as pool:
         jobs = {
-            (example, how): pool.submit(run, f"{example}_{how}", example, {**settings, **extra}, day, sample)
-            for example, extra, day, sample in (
-                ("prototype_mtc", prices, as_1x, 0),  # (shadow prices need everyone)
-                ("prototype_arc", {}, DOCS / "day_state_arc.yaml", 2000),
+            (examples[0], how): pool.submit(run, f"{examples[0]}_{how}", examples, {**settings, **extra}, day, sample)
+            for examples, extra, day, sample in (
+                (["prototype_mtc"], prices, as_1x, 0),  # (shadow prices need everyone)
+                (["prototype_arc"], {}, DOCS / "day_state_arc.yaml", 2000),
+                (["prototype_mtc_extended", "prototype_mtc"], {}, as_1x, 500),
             )
             for how, settings in (("own", OVER_EVERY_ZONE), ("compiled", COMPILED))
         }
         return {name: job.result() for name, job in jobs.items()}
 
 
-@pytest.mark.parametrize("example", ["prototype_mtc", "prototype_arc"])
+@pytest.mark.parametrize("example", ["prototype_mtc", "prototype_arc", "prototype_mtc_extended"])
 def test_a_run_chooses_the_same_zones_as_asim_cores_own_code(runs, example):
     own, compiled = runs[example, "own"], runs[example, "compiled"]
     for table in own:

@@ -15,10 +15,12 @@ zone: its row is worked out for each traveller (PAIR).
 """
 
 import ast
+import operator
 import types
 
 import numpy as np
 
+from ..spec.fallback import _PLANS
 from ..spec.translate import parse_pandas_query
 
 MAX_PATTERNS = 64
@@ -158,6 +160,8 @@ class Split(np.lib.mixins.NDArrayOperatorsMixin):
         if method != "__call__" or kwargs:
             return NotImplemented
         name = ufunc.__name__
+        # as arrays compare: a number is not equal to a text (the ufunc itself has no such comparison)
+        ufunc = {"equal": operator.eq, "not_equal": operator.ne}.get(name, ufunc)
         a = inputs[0]
         if name == "multiply" and all(_numeric(x) for x in inputs):
             return Split(_multiply(*inputs))
@@ -418,6 +422,26 @@ def plain_formula(helper, text, names):
     return eval(code, {"__builtins__": {}, **{name: getattr(np, name) for name in called}}, dict(names))
 
 
+def pandas_formula(helper, i, c, v, s, t, n, k=None):
+    """A formula asim_core leaves to pandas (spec/fallback.py): fine if it reads nothing of the zone being chosen."""
+    plan = _PLANS[i]
+    if plan.skims or plan.df_columns is None:
+        raise CantSplit("a formula evaluated with pandas reads skims, or the whole table")
+    keys = []
+
+    def plain(x):
+        if isinstance(x, Split) and not x.who_only():
+            raise CantSplit("a formula evaluated with pandas depends on the zone being chosen")
+        keys.append(x.key() if isinstance(x, Split) else repr(x))
+        return x.number() if isinstance(x, Split) else x
+
+    columns = {x: plain(c[x]) for x in plan.df_columns}
+    value = helper(i, columns, {x: plain(v[x]) for x in plan.earlier}, s, t.tables, n, k)
+    if isinstance(value, dict):
+        raise CantSplit("a formula evaluated with pandas gives several columns")
+    return Split.column(intern("pandas", i, tuple(keys)), value) if np.ndim(value) else Split.single(value)
+
+
 def splitting(fn):
     """The generated function with its helpers taking Splits too."""
 
@@ -427,6 +451,8 @@ def splitting(fn):
                 return Split.single(args[0])
             if name == "_pandas_eval":
                 return plain_formula(helper, *args)
+            if name == "_eval_1x":
+                return pandas_formula(helper, *args)
             if not any(isinstance(a, Split) for a in args):
                 return helper(*args, **kwargs)
             if name == "_full" or (name == "_clip" and args[1] is None and args[2] is None):

@@ -178,6 +178,7 @@ destination_kernel: True
 ```
 
 The zones chosen are the ones `disable_destination_sampling` gives on its own.
+This covers schools, workplaces, tours, stops and disaggregate accessibility.
 It needs Numba (`pip install "asim_core[every-zone]"`). A model with something
 it can't do stops with a message: two zone systems, explicit error terms, or
 park-and-ride lots in the mode choice logsum. `destination_kernel_threads` (1)

@@ -590,7 +590,18 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
             out[t] = sorted(set(out[t]) | set(c))
         return out
 
-    def location_logsums(ctx, name, zones, sizes) -> pd.DataFrame | None:
+    def every_zone_at_once(ctx, cfg, kernel, ids, cols, sel, seg, purpose, bound, zone_values, channel):
+        """The logsums with destination_kernel, in place of _sample, _logsums and _choose."""
+        from ..every_zone.steps import tour_segment
+
+        who = np.asarray(cols[PERSON_ID])[sel]
+        merged = _Rows(ctx, ctx.positions(MERGED, who))
+        persons = {**{c: merged[c] for c in bound.columns if c in merged}, PERSON_ID: who}
+        return tour_segment(kernel, ctx, ids[sel], {k: np.asarray(v)[sel] for k, v in cols.items()}, persons,
+                            np.asarray(cols[cfg.orig_col])[sel], zone_values, cfg.choice_fns[seg], cfg.model,
+                            bound, purpose, cfg.periods_for(purpose), cfg.alt_col, channel, draw=False)[1]
+
+    def location_logsums(ctx, name, zones, sizes, kernel=None) -> pd.DataFrame | None:
         """1.x's run_location_choice with skip_choice: each chooser's logsum, segment by segment."""
         cfg = locs[name][0]
         ids = ctx.ids(MERGED)
@@ -611,6 +622,12 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
             alt_zones, alt_size = zones[size > 0], size[size > 0]
             if not len(alt_zones):
                 raise ValueError(f"{step}: {name}: no zone has a size for segment '{seg}'")
+            if kernel is not None:
+                ls = every_zone_at_once(ctx, cfg, kernel, person_ids, cols, sel, seg, cfg.logsum_purpose(seg),
+                                        resolved["bound"][name, seg], {"size_term": size, **lc.ALT_VALUES},
+                                        PERSONS_CHANNEL)
+                frames.append(pd.DataFrame({"logsums": ls}, index=pd.Index(person_ids[sel], name=PERSON_ID)))
+                continue
             if presample:
                 sample = _presample(ctx, sel, person_ids, cols, np.asarray(cols[cfg.orig_col]), alt_zones, alt_size,
                                     cfg.sample_fns[seg], cfg.sampling, cfg.shift, max_rows,
@@ -634,7 +651,7 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
                                        index=pd.Index(person_ids[sel], name=PERSON_ID)))
         return pd.concat(frames) if frames else None
 
-    def tour_logsums(ctx, zones, sizes) -> pd.DataFrame | None:
+    def tour_logsums(ctx, zones, sizes, kernel=None) -> pd.DataFrame | None:
         """1.x's run_tour_destination with skip_choice, for the non-mandatory proto tours."""
         ids = ctx.ids("proto_tours")
         cat = np.asarray(plain(ctx.column("proto_tours", "tour_category")), dtype=object)
@@ -657,6 +674,11 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
             alt_zones, alt_size = zones[size > 0], size[size > 0]
             if not len(alt_zones):
                 raise ValueError(f"{step}: {TOUR_MODEL}: no zone has a size for segment '{seg}'")
+            if kernel is not None:
+                ls = every_zone_at_once(ctx, tcfg, kernel, tour_ids, cols, sel, seg, seg,
+                                        resolved["bound"][TOUR_MODEL, seg], {"size_term": size}, TOURS_CHANNEL)
+                frames.append(pd.DataFrame({"logsums": ls}, index=pd.Index(tour_ids[sel], name=TOUR_ID)))
+                continue
             if presample:
                 sample = _presample(ctx, sel, tour_ids, cols, np.asarray(cols[tcfg.orig_col]), alt_zones, alt_size,
                                     tcfg.sample_fns[seg], tcfg.sampling, tcfg.shift, max_rows,
@@ -686,15 +708,24 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
                 sample_with(cfg, 0 if unsampled else n)
         for name, cfg in [*((name, c) for name, (c, _, _) in locs.items()), (TOUR_MODEL, tcfg)]:
             cfg.sampling.warn(ctx, f"{name}: ")
+        kernel = None
+        if tcfg.sampling.kernel:
+            if presample or any(c.model is None for c in [tcfg, *(c for c, _, _ in locs.values())]):
+                raise ValueError(f"{step}: destination_kernel needs mode choice logsums, and no presampling")
+            from ..every_zone import steps as every_zone
+
+            kernel = every_zone.Step(ctx, _size_terms(ctx, tcfg.size_weights, tcfg.size_columns)[0], tcfg.sampling)
         persons_merged = ctx.table_frame(MERGED).sort_index()
         logsums: dict[str, pd.DataFrame] = {}
         for name, (_, weights, size_cols) in locs.items():
             zones, sizes = _size_terms(ctx, weights, size_cols)
-            ls = location_logsums(ctx, name, zones, sizes)
+            ls = location_logsums(ctx, name, zones, sizes, kernel)
             if ls is not None and len(ls.index) > 0:  # 1.x: onto the persons, by person
                 logsums[name] = persons_merged.merge(ls[["logsums"]], on=PERSON_ID)
         zones, sizes = _size_terms(ctx, tcfg.size_weights, tcfg.size_columns)
-        ls = tour_logsums(ctx, zones, sizes)
+        ls = tour_logsums(ctx, zones, sizes, kernel)
+        if kernel is not None:
+            kernel.log()
         if ls is not None and len(ls.index) > 0:  # 1.x: onto the tours, then the persons
             tours = ctx.table_frame("proto_tours")
             tours = tours[tours.tour_category == td.CATEGORY]

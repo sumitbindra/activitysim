@@ -47,16 +47,32 @@ class LandUse:
     """`t(table, column, zones)`: a number per traveller for a zone they have, a table for the zones on offer."""
 
     def __init__(self, ctx, zones):
-        self.lookup, self.zones = TableLookup(ctx), zones
+        self.tables, self.zones = TableLookup(ctx), zones
 
     def __call__(self, table, column, ids):
         if ids.who_only():
-            return Split.column(intern("t", table, column, ids.key()), self.lookup(table, column, ids.number()))
+            return Split.column(intern("t", table, column, ids.key()), self.tables(table, column, ids.number()))
         if len(ids.terms) != 1 or ids.terms[0].who or ids.terms[0].table.key != intern("zone"):
             raise CantSplit(f"{table}.{column} looked up for something other than a zone")
         return Split.table(
-            Table(intern("t", table, column), lambda env: np.asarray(self.lookup(table, column, self.zones)))
+            Table(intern("t", table, column), lambda env: np.asarray(self.tables(table, column, self.zones)))
         )
+
+    def __getattr__(self, name):
+        """TableLookup's other lookups (a mean by group, a count, ...), for what the travellers have."""
+
+        def look(*args, **kwargs):
+            given = [*args, *kwargs.values()]
+            if any(isinstance(x, Split) and not x.who_only() for x in given):
+                raise CantSplit(f"a lookup in another table ({name}) that depends on the zone being chosen")
+            plain = [x.number() if isinstance(x, Split) else x for x in given]
+            value = getattr(self.tables, name)(
+                *plain[: len(args)], **dict(zip(kwargs, plain[len(args) :], strict=True))
+            )
+            keys = tuple(x.key() if isinstance(x, Split) else repr(x) for x in given)
+            return Split.column(intern("t", name, tuple(kwargs), keys), value) if np.ndim(value) else value
+
+        return look
 
 
 def skim_table(name, by_period, row, to_row, period=None, how="get"):
@@ -238,10 +254,13 @@ def tour_segment(
     periods,
     alt_col,
     channel,
+    draw=True,
 ):
     """A zone for each chooser of one segment, out of all of them: what asim_core's _sample, _logsums and _choose do for
-    tours' destinations, workplaces and schools. `zone_columns`: numbers per zone (or one for all) the destination
-    utility reads (size_term, shadow prices). `periods`: the hours tours are taken to start and end at."""
+    tours' destinations, workplaces and schools (``draw=False``: only the logsums, and no random number used).
+
+    `zone_columns`: numbers per zone (or one for all) the destination utility reads (size_term, shadow prices).
+    `periods`: the hours tours are taken to start and end at."""
     t0 = time.perf_counter()
     n, rows = len(ids), {"o": ctx.skim_positions(np.asarray(orig_zones, dtype=np.int64))}
     out_p, in_p = periods
@@ -270,7 +289,7 @@ def tour_segment(
         "dest",
         {"out_period": labels[0], "in_period": labels[1]},
     )
-    rand = ctx.random.uniform(channel, ids)[:, 0]
+    rand = ctx.random.uniform(channel, ids)[:, 0] if draw else np.zeros(n)
 
     c = Columns(columns, alt_col, step.zones)
     c["mode_choice_logsum"] = Split.table(LOGSUMS[0])
