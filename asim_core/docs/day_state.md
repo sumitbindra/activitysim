@@ -162,10 +162,11 @@ for the tours and trips that find no household car where they need one:
   needs a household car (drive alone, drive to transit) and finds none chooses
   its mode again, with tour mode choice's own model and the car modes taken away
   (or penalised, as set).
-  - Shared rides of the household leaving in the same hour can share a car. With
-    `SHARED_CAR_DETOUR_MINUTES`, only if going by way of one's destination makes
-    the drive to the other's at most that much longer. Without it one car can be
-    driven to two places at once.
+  - Each tour has its car to itself. `SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: True`
+    (off by default) lets shared rides of the household leaving in the same hour
+    take one car, even to two places at once, and the checks count that as one use of
+    it. With `SHARED_CAR_DETOUR_MINUTES`, only if going by way of one's destination
+    makes the drive to the other's at most that much longer.
   - A shared ride no one on it is old enough to drive (`MINIMUM_DRIVING_AGE`, 16)
     is a passenger's, and holds no household car: a child's ride to school
     doesn't keep the car away all school day. A joint tour goes by everyone on
@@ -911,7 +912,13 @@ was leaving in, but only one in five of the pairs went to the same place. With
 `SHARED_CAR_DETOUR_MINUTES: 5` 151 do; the others mostly take the household's
 other car. Mode shares move by 0.05 points at most. In MTC, shared-ride tours in
 another tour's car go from 2,921 to 1,430; in SEMCOG, a small area, from 100 to 94.
-Only ARC's example file has the setting.
+
+That still leaves cars in two places, so sharing is now off by default and in the
+example files. In MTC with 50,000 households, two people drove one car at the same
+second 2,499 times with sharing, 1,259 with the 5 minutes, and never without it. Of
+the 2,954 tours that had shared a car, 2,412 have one of the household's to themselves
+and 542 ride in someone else's; 84 more tours choose their mode again. Mode shares move
+by 0.14 points at most. The other results on this page were made with sharing on.
 
 ## What a full redesign would add
 

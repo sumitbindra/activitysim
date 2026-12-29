@@ -29,11 +29,12 @@ The rules, applied household by household:
 - A tour gets a car of the type 1.x chose for it if one is free (``kept``);
   otherwise another household car that is free (``other_car``); otherwise none
   is free (``no_car``).
-- Shared-ride tours of the same household that leave in the same period may be
-  one car trip (one person drives the other): with
-  ``SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR``, a shared-ride tour can take the
-  car another such tour took in that period (``carpool``), which then stays away
-  until the later of the two comes back. With ``SHARED_CAR_DETOUR_MINUTES``, only
+- Every tour that uses a household car has it to itself. With
+  ``SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR`` (off unless set), shared-ride
+  tours of the same household that leave in the same period may be one car trip
+  (one person drives the other): a shared-ride tour can take the car another such
+  tour took in that period (``carpool``), which then stays away until the later
+  of the two comes back. With ``SHARED_CAR_DETOUR_MINUTES``, only
   if driving there by way of the other's destination (or the other way round)
   takes at most that much longer (day_state.shared_car_pairs); without it, a car
   can be driven to two places at once.
@@ -139,7 +140,7 @@ def ride_with_chauffeur(tour_ids, escorted: dict, applies, status, selected, non
 
 
 def track_vehicles(tours: pd.DataFrame, vehicles: pd.DataFrame, *, shared_ride_modes, non_household: str,
-                   carpool_together: bool = True, escorted: dict | None = None,
+                   carpool_together: bool = False, escorted: dict | None = None,
                    minutes: pd.DataFrame | None = None, passengers=None, pairs: set | None = None) -> pd.DataFrame:
     """
     The tracking rules, on whole tables: ``tours`` indexed by tour ID with TOUR_COLUMNS

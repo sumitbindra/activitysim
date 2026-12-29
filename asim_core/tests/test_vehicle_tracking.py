@@ -314,13 +314,11 @@ def test_mtc_extended_with_vehicle_tracking(tmp_path):
     with_car = tours[tours["vehicle_id"] >= 0]
     assert (with_car["selected_vehicle"].to_numpy() == vehicles.loc[with_car["vehicle_id"].astype(int), "vehicle_type"].to_numpy()).all()
     assert (tours.loc[status == "no_car", "selected_vehicle"] == NON_HH).all()
-    # no household car on two car trips at once (shared rides leaving together are one car trip)
+    # no household car on two tours at once
     car = tours[(tours["vehicle_id"] >= 0) & (tours["tour_category"] != "atwork")]
     for period in range(int(tours["start"].min()), int(tours["end"].max()) + 1):
         away = car[(car["start"] <= period) & (car["end"] > period)]
-        trip = np.where(away["tour_mode"].isin(SHARED), away["vehicle_id"].astype(str) + "|" + away["start"].astype(str),
-                        away.index.astype(str))
-        assert (pd.Series(trip, index=away.index).groupby(away["vehicle_id"]).nunique() <= 1).all(), period
+        assert not away["vehicle_id"].duplicated().any(), period
     # the rule is in the run's log
     assert "choose their tour mode again with tour mode choice's own model and spec, without DRIVEALONEFREE" in log
     # the traced household: its tracking, and its re-chosen tour's utilities with the car modes at -999

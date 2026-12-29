@@ -193,9 +193,13 @@ def test_a_subtours_mode_fits_the_work_day():
 
 # ------------------------------------------------------------------ one car, two places
 
+SHARED = {"SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR": True}
+
+
 def _pairs(most, *destinations):
     tours = _tours([(k + 1, k + 1, "non_mandatory", d, 16, 20, "RIDE") for k, d in enumerate(destinations)])
-    return day_state.shared_car_pairs(Ctx(), _day(SHARED_CAR_DETOUR_MINUTES=most), tours.assign(household_id=9))
+    day = _day(**SHARED, SHARED_CAR_DETOUR_MINUTES=most)
+    return day_state.shared_car_pairs(Ctx(), day, tours.assign(household_id=9))
 
 
 def test_tours_share_a_car_only_on_the_way():
@@ -219,14 +223,14 @@ def test_a_car_does_not_go_to_two_places_at_once(monkeypatch):
 
     def tracked(pairs):
         return track_vehicles(tours, cars, shared_ride_modes=["RIDE"], non_household="none",
-                              pairs=pairs).vehicle_tracking.tolist()
+                              carpool_together=True, pairs=pairs).vehicle_tracking.tolist()
 
     assert tracked(None) == ["kept", "carpool", "carpool"]
-    assert tracked(day_state.shared_car_pairs(Ctx(), _day(SHARED_CAR_DETOUR_MINUTES=5), tours)) == [
+    assert tracked(day_state.shared_car_pairs(Ctx(), _day(**SHARED, SHARED_CAR_DETOUR_MINUTES=5), tours)) == [
         "kept", "no_car", "carpool"]
 
 
 def test_the_detour_setting_needs_the_sharing_and_the_minutes():
-    for wrong in ({"SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR": False}, {"TIMES": "hours"}):
+    for wrong in ({}, {**SHARED, "TIMES": "hours"}):  # (sharing is off unless set)
         with pytest.raises(ValueError, match="SHARED_CAR_DETOUR_MINUTES needs"):
             _day(SHARED_CAR_DETOUR_MINUTES=5, **wrong)

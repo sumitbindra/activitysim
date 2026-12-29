@@ -45,17 +45,17 @@ VEHICLES:
   # selected_vehicle), which MTC extended has.
   USE_VEHICLE_MODELS: True
 
-  # Tour modes in which a household member may drive or ride: two such tours of the
-  # same household leaving in the same period may be one car trip.
+  # Tour modes in which a household member may drive or ride.
   SHARED_RIDE_MODES:
     - SHARED2FREE
     - SHARED2PAY
     - SHARED3FREE
     - SHARED3PAY
 
-  # True: shared-ride tours of a household that leave in the same period can share
-  # a car. False: every tour that uses a household car needs one to itself.
-  SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: True
+  # False: every tour that uses a household car needs one to itself. True: shared-ride
+  # tours of a household that leave in the same period can share a car, even to two
+  # different places at once.
+  SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: False
 
   # A shared ride of people under this age only (a child's ride to school) holds no
   # household car: someone else drives, and the car isn't gone all day. A mode choice

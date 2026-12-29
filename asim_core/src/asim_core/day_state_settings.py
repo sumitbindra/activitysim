@@ -64,7 +64,7 @@ class Vehicles(_Strict):
     TRIP_MODES_DRIVING_THE_CAR: list[str] = Field(
         min_length=1, description="the trip modes in which the person drives the household car: drive alone")
     TRIP_MODES_DRIVING_TO_TRANSIT: list[str] = Field(description="the drive-to-transit trip modes ([]: none)")
-    SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: bool = True
+    SHARED_RIDES_LEAVING_TOGETHER_SHARE_A_CAR: bool = False  # True: one car can be driven to two places at once
     SHARED_CAR_DETOUR_MINUTES: Minutes | None = None  # the most a shared car goes out of its way (None: any distance)
     MINIMUM_DRIVING_AGE: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 16  # years; 0: the rule is off
     CHOOSE_MODE_AGAIN: bool = True
