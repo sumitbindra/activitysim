@@ -307,8 +307,8 @@ def tour_destination_component(
                 persons = {**persons_view_gather(ctx, resolved["persons_view"], who), chooser_id: who}
                 chosen[sel], logsums[sel] = every_zone.tour_segment(
                     kernel, ctx, tour_ids[sel], {k: np.asarray(v)[sel] for k, v in cols.items()}, persons,
-                    np.asarray(cols[orig_col])[sel], {"size_term": size}, choice_fns[seg], model, resolved["bound"][seg],
-                    seg, periods_for(seg), alt_col, CHANNEL)
+                    np.asarray(cols[orig_col])[sel], {"size_term": size}, choice_fns[seg], model,
+                    resolved["bound"][seg], seg, periods_for(seg), alt_col, CHANNEL)
                 continue
             # 2. sample (two-zone models: by TAZ first, then MAZs within them)
             if presample:

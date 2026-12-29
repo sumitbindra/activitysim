@@ -6,14 +6,15 @@ Destination choice over every zone: the compiled loops, and the only compiled co
 where the base and every mode's utility are "forms": a number plus (traveller number) x (row of a zone table), added up.
 One leg is a tour's destination (home to d and back), two legs a stop on the way (origin to d, then d onwards).
 
-Nothing here depends on a model: its specs, coefficients, modes and nests arrive as arrays. So this file is compiled once
-per machine (a few seconds; Numba keeps the result on disk) and never again when a model changes. choose_some has its types
-written out, so that no call can start another compilation.
+Nothing here depends on a model: its specs, coefficients, modes and nests arrive as arrays. So this file is compiled
+once per machine (a few seconds; Numba keeps the result on disk) and never again when a model changes. choose_some has
+its types written out, so that no call can start another compilation.
 
 Forms are numbered: leg 0's modes, leg 1's modes, ..., the base, the minutes. Form f has the slots
-form_start[f]..form_start[f + 1]; slot s reads the row of `z` that starts at place[s, zone], for the traveller's zone number
-slot_row[s] (NOTHING: a row with no zone the form is possible for). `constant` and `x`: the travellers' numbers per form and
-slot. The nests are listed children first: kind 0 a mode (the next form), 1 the end of a nest; `level` is the parent's.
+form_start[f]..form_start[f + 1]; slot s reads the row of `z` that starts at place[s, zone], for the traveller's zone
+number slot_row[s] (NOTHING: a row with no zone the form is possible for). `constant` and `x`: the travellers' numbers
+per form and slot. The nests are listed children first: kind 0 a mode (the next form), 1 the end of a nest; `level` is
+the parent's.
 """
 
 import functools
@@ -109,11 +110,11 @@ def evaluate(z, place, form_start, slot_row, x, constant, rows, n, i, f, out):
             continue
         used += 1
         y, at = x[i, s], place[s, rows[i, slot_row[s]]]
-        b = z[at:at + U(n)]
+        b = z[at : at + U(n)]
         if used == 1:
             x1, at1 = y, at
         elif used == 2:
-            a = z[at1:at1 + U(n)]
+            a = z[at1 : at1 + U(n)]
             for d in range(n):
                 out[d] = c + x1 * np.float64(a[d]) + y * np.float64(b[d])
         else:
@@ -123,7 +124,7 @@ def evaluate(z, place, form_start, slot_row, x, constant, rows, n, i, f, out):
         for d in range(n):
             out[d] = c
     elif used == 1:
-        a = z[at1:at1 + U(n)]
+        a = z[at1 : at1 + U(n)]
         for d in range(n):
             out[d] = c + x1 * np.float64(a[d])
     return True
@@ -131,7 +132,7 @@ def evaluate(z, place, form_start, slot_row, x, constant, rows, n, i, f, out):
 
 @njit
 def join(v, total, state, level):
-    """Adds a child's log value to its nest: kept as a plain logarithm for one child, a sum of exps from the second on."""
+    """Adds a child's log value to its nest: a plain logarithm for one child, a sum of exps from the second on."""
     out = total[level]
     if state[level] == 0:
         for d in range(len(v)):
@@ -147,7 +148,9 @@ def join(v, total, state, level):
 
 
 @njit
-def leg_logsum(z, place, form_start, slot_row, kind, level, theta, x, constant, rows, n, n_modes, i, leg, v, total, state, ls):
+def leg_logsum(
+    z, place, form_start, slot_row, kind, level, theta, x, constant, rows, n, n_modes, i, leg, v, total, state, ls
+):
     mode = leg * n_modes
     state[:] = 0
     last = len(kind) - 1
@@ -176,13 +179,56 @@ def leg_logsum(z, place, form_start, slot_row, kind, level, theta, x, constant, 
 
 
 @njit
-def choose_one(z, place, form_start, slot_row, kind, level, theta, x, constant, rows, weight, room, rand, n, n_legs, n_modes,
-               least_logsum, i, v, total, state, utility, minutes, ls):
+def choose_one(
+    z,
+    place,
+    form_start,
+    slot_row,
+    kind,
+    level,
+    theta,
+    x,
+    constant,
+    rows,
+    weight,
+    room,
+    rand,
+    n,
+    n_legs,
+    n_modes,
+    least_logsum,
+    i,
+    v,
+    total,
+    state,
+    utility,
+    minutes,
+    ls,
+):
     base = n_legs * n_modes
     if not evaluate(z, place, form_start, slot_row, x, constant, rows, n, i, base, utility):
         return -1, 0.0
     for leg in range(n_legs):
-        leg_logsum(z, place, form_start, slot_row, kind, level, theta, x, constant, rows, n, n_modes, i, leg, v, total, state, ls)
+        leg_logsum(
+            z,
+            place,
+            form_start,
+            slot_row,
+            kind,
+            level,
+            theta,
+            x,
+            constant,
+            rows,
+            n,
+            n_modes,
+            i,
+            leg,
+            v,
+            total,
+            state,
+            ls,
+        )
         w, least = weight[i, leg], least_logsum[leg]
         for d in range(n):
             utility[d] = -1e6 if ls[d] < least else utility[d] + w * ls[d]
@@ -208,25 +254,112 @@ def choose_one(z, place, form_start, slot_row, kind, level, theta, x, constant, 
     return np.argmax(utility), np.log(s)  # rounding left it just above zero: the likeliest zone
 
 
-_ARRAYS = ("float32[::1],uint64[:,::1],int64[::1],int64[::1],int64[::1],int64[::1],float64[::1],float64[:,::1],float64[:,::1],"
-           "int64[:,::1],float64[:,::1],float64[::1],float64[::1],int64[::1],float64[::1],int64,int64,int64,float64[::1]")
+_ARRAYS = (
+    "float32[::1],uint64[:,::1],int64[::1],int64[::1],int64[::1],int64[::1],float64[::1],float64[:,::1],float64[:,::1],"
+    "int64[:,::1],float64[:,::1],float64[::1],float64[::1],int64[::1],float64[::1],int64,int64,int64,float64[::1]"
+)
 
 
 @njit(f"void({_ARRAYS},int64,int64)")
-def choose_some(z, place, form_start, slot_row, kind, level, theta, x, constant, rows, weight, room, rand, choice, logsum,
-                n, n_legs, n_modes, least_logsum, first, last):
+def choose_some(
+    z,
+    place,
+    form_start,
+    slot_row,
+    kind,
+    level,
+    theta,
+    x,
+    constant,
+    rows,
+    weight,
+    room,
+    rand,
+    choice,
+    logsum,
+    n,
+    n_legs,
+    n_modes,
+    least_logsum,
+    first,
+    last,
+):
     """Travellers first..last - 1. choice: a zone's position, or -1 if no zone is possible."""
     v, utility, minutes, ls = np.empty(n), np.empty(n), np.empty(n), np.empty(n)
     total, state = np.empty((8, n)), np.zeros(8, np.int64)
     for i in range(first, last):
-        choice[i], logsum[i] = choose_one(z, place, form_start, slot_row, kind, level, theta, x, constant, rows, weight, room,
-                                          rand, n, n_legs, n_modes, least_logsum, i, v, total, state, utility, minutes, ls)
+        choice[i], logsum[i] = choose_one(
+            z,
+            place,
+            form_start,
+            slot_row,
+            kind,
+            level,
+            theta,
+            x,
+            constant,
+            rows,
+            weight,
+            room,
+            rand,
+            n,
+            n_legs,
+            n_modes,
+            least_logsum,
+            i,
+            v,
+            total,
+            state,
+            utility,
+            minutes,
+            ls,
+        )
 
 
 @njit(parallel=True)  # compiled when first used: most runs have a thread per process
-def choose_threaded(z, place, form_start, slot_row, kind, level, theta, x, constant, rows, weight, room, rand, choice, logsum,
-                    n, n_legs, n_modes, least_logsum):
+def choose_threaded(
+    z,
+    place,
+    form_start,
+    slot_row,
+    kind,
+    level,
+    theta,
+    x,
+    constant,
+    rows,
+    weight,
+    room,
+    rand,
+    choice,
+    logsum,
+    n,
+    n_legs,
+    n_modes,
+    least_logsum,
+):
     count, block = len(rand), 64
     for b in prange((count + block - 1) // block):
-        choose_some(z, place, form_start, slot_row, kind, level, theta, x, constant, rows, weight, room, rand, choice, logsum,
-                    n, n_legs, n_modes, least_logsum, b * block, min(count, (b + 1) * block))
+        choose_some(
+            z,
+            place,
+            form_start,
+            slot_row,
+            kind,
+            level,
+            theta,
+            x,
+            constant,
+            rows,
+            weight,
+            room,
+            rand,
+            choice,
+            logsum,
+            n,
+            n_legs,
+            n_modes,
+            least_logsum,
+            b * block,
+            min(count, (b + 1) * block),
+        )

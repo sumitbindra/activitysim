@@ -1,4 +1,4 @@
-"""Hands Forms (split.py) to the compiled loops (kernel.py), working each zone table out the first time a traveller needs it."""
+"""Hands Forms (split.py) to the compiled loops (kernel.py), working zone tables out as travellers need them."""
 
 import logging
 import os
@@ -66,7 +66,9 @@ class Kernel:
     def prepare(self, period, groups):
         """Works out the rows of zone tables that these travellers need: [(their Forms, their zones by row name)]."""
         t0 = time.perf_counter()
-        pairs = any(split.recipe_row(recipe) == split.PAIR for forms, _ in groups for f in forms for _, recipe in f.slots)
+        pairs = any(
+            split.recipe_row(recipe) == split.PAIR for forms, _ in groups for f in forms for _, recipe in f.slots
+        )
         size = len(self.arena) - (min(PAIR_ROOM, len(self.arena) // 4) if pairs else 0)
         for keep in (True, False):
             if not keep:
@@ -80,7 +82,7 @@ class Kernel:
                     at = self.tables.setdefault(key, np.full(self.n, NOT_YET))
                     wanted = missing.setdefault(key, (recipe, np.zeros(self.n if row else 1, dtype=bool)))[1]
                     wanted[rows[row][values != 0] if row else 0] = True
-                    wanted &= at[:len(wanted)] == NOT_YET
+                    wanted &= at[: len(wanted)] == NOT_YET
             need = sum(int(wanted.sum()) for _, wanted in missing.values()) * self.n
             if self.used + need <= size:
                 break
@@ -89,7 +91,7 @@ class Kernel:
         for recipes in self._together(missing):
             rows = np.flatnonzero(np.any([wanted for _, _, wanted in recipes], axis=0))
             for lo in range(0, len(rows), BLOCK):
-                block = rows[lo:lo + BLOCK]
+                block = rows[lo : lo + BLOCK]
                 env = split.Env(self.matrix, period, block, self.n)  # the tables of a block share the skims they read
                 for key, recipe, wanted in recipes:
                     mine = wanted[block]
@@ -98,7 +100,7 @@ class Kernel:
                         continue
                     values, left = split.cook(recipe, env)
                     size = len(zones) * self.n
-                    self.arena[self.used:self.used + size].reshape(len(zones), self.n)[...] = values[mine]
+                    self.arena[self.used : self.used + size].reshape(len(zones), self.n)[...] = values[mine]
                     at = np.where(left[mine], (self.used + np.arange(len(zones)) * self.n).astype(np.uint64), NOTHING)
                     self.tables[key][zones if len(wanted) > 1 else slice(None)] = at
                     self.used += size
@@ -136,21 +138,39 @@ class Kernel:
                     row.append(len(names) if needs == split.PAIR else names.index(needs) if needs else 0)
                     x.append(values)
             start.append(len(x))
+
         def table(columns, kind):
             return np.ascontiguousarray(np.column_stack(columns) if columns else np.zeros((n, 0)), dtype=kind)
 
         # everyone at once, or as many as there is room for a row of their own (PAIR tables)
-        at_once = max(min((len(self.arena) - self.used) // (self.n * len(pairs)), PAIR_ROOM // self.n, n), 1) if pairs else max(n, 1)
+        at_once = (
+            max(min((len(self.arena) - self.used) // (self.n * len(pairs)), PAIR_ROOM // self.n, n), 1)
+            if pairs
+            else max(n, 1)
+        )
         where = np.full((len(place), max(self.n, at_once) if pairs else self.n), NOTHING, np.uint64)
         for s, at in enumerate(place):
             if at is not None:
-                where[s, :self.n] = at
-        shape = (where, np.array(start, np.int64), np.array(row, np.int64), np.array(nests.kind, np.int64), np.array(nests.level, np.int64),
-                 np.array(nests.theta, np.float64))
+                where[s, : self.n] = at
+        shape = (
+            where,
+            np.array(start, np.int64),
+            np.array(row, np.int64),
+            np.array(nests.kind, np.int64),
+            np.array(nests.level, np.int64),
+            np.array(nests.theta, np.float64),
+        )
         choice, logsum = np.empty(n, np.int64), np.empty(n)
-        mine = (table(x, np.float64), table([f.const for f in forms], np.float64),
-                table([rows[k] for k in names] + [np.arange(n) % at_once], np.int64), np.ascontiguousarray(weight, np.float64).reshape(n, -1),
-                np.ascontiguousarray(room, np.float64), np.ascontiguousarray(rand, np.float64), choice, logsum)
+        mine = (
+            table(x, np.float64),
+            table([f.const for f in forms], np.float64),
+            table([rows[k] for k in names] + [np.arange(n) % at_once], np.int64),
+            np.ascontiguousarray(weight, np.float64).reshape(n, -1),
+            np.ascontiguousarray(room, np.float64),
+            np.ascontiguousarray(rand, np.float64),
+            choice,
+            logsum,
+        )
         if np.isnan(mine[0]).any() or np.isnan(mine[1]).any():
             raise split.CantSplit("a utility formula gives no number (NaN) for some travellers")
         sizes = (self.n, len(legs), len(nests.modes), np.ascontiguousarray(least_logsum, np.float64))
@@ -169,8 +189,8 @@ class Kernel:
         return choice, logsum
 
     def _pair_rows(self, period, pairs, rows, x, where):
-        """Works out the tables that depend on both of a traveller's zones, a row for each traveller, in the free part of the
-        arena. The next travellers' rows take their place."""
+        """Works out the tables that depend on both of a traveller's zones, a row for each traveller, in the free part
+        of the arena. The next travellers' rows take their place."""
         n, used = len(x), self.used
         start = {s: used + j * n * self.n for j, s in enumerate(pairs)}
         for lo in range(0, n, BLOCK):
@@ -180,5 +200,5 @@ class Kernel:
                 if x[block, s].any():
                     values, left = split.cook(recipe, env)
                     at = start[s] + block * self.n
-                    self.arena[at[0]:at[-1] + self.n].reshape(len(block), self.n)[...] = values
+                    self.arena[at[0] : at[-1] + self.n].reshape(len(block), self.n)[...] = values
                     where[s, block] = np.where(left, at.astype(np.uint64), NOTHING)

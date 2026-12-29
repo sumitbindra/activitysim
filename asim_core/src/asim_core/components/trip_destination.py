@@ -452,10 +452,11 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
                 seg_logsums = np.full(len(rows), np.nan)
                 fit = None if stop_fit is None else (stop_fit, stop_fit.room(tnum, origin, destination)[rows], rows)
                 if kernel is not None:  # every zone at once, all purposes together
-                    chosen, seg_logsums = every_zone.trip_round(kernel, ctx, ids[rows], cols, order, objs, choice_defs,
-                                                                model, resolved["bound"], alt_col, orig_col, primary_dest,
-                                                                CHANNEL, fit)
-                for purpose in () if kernel is not None else order:  # 1.x: groupby on the category (observed values, category order)
+                    chosen, seg_logsums = every_zone.trip_round(
+                        kernel, ctx, ids[rows], cols, order, objs, choice_defs, model, resolved["bound"],
+                        alt_col, orig_col, primary_dest, CHANNEL, fit)
+                # 1.x: groupby on the category (observed values, category order)
+                for purpose in () if kernel is not None else order:
                     sel = np.flatnonzero(cols["primary_purpose"] == purpose)
                     if not len(sel):
                         continue

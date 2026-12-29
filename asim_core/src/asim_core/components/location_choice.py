@@ -490,8 +490,8 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
                                 for k, v in zone_values.items()}
                     chosen[sel], dc_logsums[sel] = every_zone.tour_segment(
                         kernel, ctx, who, {k: np.asarray(v)[sel] for k, v in cols.items()}, persons,
-                        np.asarray(cols[cfg.orig_col])[sel], {"size_term": size, **per_zone}, cfg.choice_fns[seg], cfg.model,
-                        resolved["bound"][seg], purpose, cfg.periods_for(purpose), cfg.alt_col, CHANNEL)
+                        np.asarray(cols[cfg.orig_col])[sel], {"size_term": size, **per_zone}, cfg.choice_fns[seg],
+                        cfg.model, resolved["bound"][seg], purpose, cfg.periods_for(purpose), cfg.alt_col, CHANNEL)
                     continue
                 if presample:  # two-zone models: by TAZ first, then MAZs within them
                     closing = pricer is not None and pricer.method == "simulation"

@@ -10,8 +10,8 @@ multiplying keep that form. Anything else (clip, a comparison, a lookup) is appl
 travellers and zones mix inside it, once for each distinct set of traveller values in it. More than MAX_PATTERNS of
 those means the formula doesn't split, and `CantSplit` says so.
 
-A formula that mixes both ends of a stop's way (the log of the distance there and onwards) has no table with a row per zone:
-its row is worked out for each traveller (PAIR).
+A formula that mixes both ends of a stop's way (the log of the distance there and onwards) has no table with a row per
+zone: its row is worked out for each traveller (PAIR).
 """
 
 import ast
@@ -45,8 +45,8 @@ def joint_row(rows):
 
 
 class Table:
-    """A zone table not worked out yet: `fn` (its `name`) of other tables, or a skim or land use column. `row` names the zone
-    that is fixed for a traveller ('o' or 'p', or PAIR), or is None if the table only depends on the zone being chosen."""
+    """A zone table not worked out yet: `fn` (its `name`) of other tables, or a skim or land use column. `row` names the
+    zone that is fixed for a traveller ('o' or 'p', or PAIR); None: the table only depends on the zone being chosen."""
 
     def __init__(self, key, fn, args=(), row=None, name=None):
         self.key, self.fn, self.args, self.name = key, fn, args, name
@@ -55,7 +55,9 @@ class Table:
     def values(self, env):
         if self.key not in env.done:
             with np.errstate(all="ignore"):
-                env.done[self.key] = self.fn(env, *[a.values(env) if isinstance(a, (Table, Mix)) else a for a in self.args])
+                env.done[self.key] = self.fn(
+                    env, *[a.values(env) if isinstance(a, (Table, Mix)) else a for a in self.args]
+                )
         return env.done[self.key]
 
 
@@ -79,8 +81,8 @@ class Mix:
 
 
 class Env:
-    """Where tables get their numbers: `matrix(name, period)` is a whole skim, `rows` the zones worked out, or for PAIR tables
-    {'o': the travellers' zones, 'p': ...}."""
+    """Where tables get their numbers: `matrix(name, period)` is a whole skim, `rows` the zones worked out, or for PAIR
+    tables {'o': the travellers' zones, 'p': ...}."""
 
     def __init__(self, matrix, period, rows, n):
         self.matrix, self.period, self.n, self.done, self.rows = matrix, period, n, {}, rows
@@ -91,7 +93,7 @@ class Env:
     def skim(self, name, period, row, to_row):
         """The skim from each of the rows' zones to every zone, or (`to_row`) the other way round."""
         m, rows = self.matrix(name, period), self.rows[row] if isinstance(self.rows, dict) else self.rows
-        return m[:self.n, rows].T if to_row else m[rows, :self.n]
+        return m[: self.n, rows].T if to_row else m[rows, : self.n]
 
     def between(self, name, period, a, b):
         """The skim between the travellers' own two zones: one number for all zones on offer."""
@@ -137,14 +139,17 @@ class Split(np.lib.mixins.NDArrayOperatorsMixin):
     def number(self):
         """The value as a plain column (only if no zone table is in it)."""
         if len(self.terms) == 1 and self.terms[0].w == 1.0 and len(self.terms[0].who) == 1:
-            return self.terms[0].who[0][1]
+            values = self.terms[0].who[0][1]
+            return values != 0 if self.flag and values.dtype != bool else values
         total = 0.0
         for t in self.terms:
             total = total + t.w * _product(t.who)
         return np.asarray(total) != 0 if self.flag else total
 
     def key(self):
-        return intern("split", tuple((t.w, tuple(k for k, _ in t.who), t.table.key if t.table else None) for t in self.terms))
+        return intern(
+            "split", tuple((t.w, tuple(k for k, _ in t.who), t.table.key if t.table else None) for t in self.terms)
+        )
 
     def astype(self, dtype):
         return lift(("astype", str(dtype)), lambda x: np.asarray(x).astype(dtype), self)
@@ -213,7 +218,9 @@ def _multiply(a, b):
             if x.table is None or y.table is None:
                 table = x.table or y.table
             else:
-                table = Table(intern("mul", *sorted((x.table.key, y.table.key))), lambda env, p, q: p * q, (x.table, y.table))
+                table = Table(
+                    intern("mul", *sorted((x.table.key, y.table.key))), lambda env, p, q: p * q, (x.table, y.table)
+                )
             out.append(Term(x.w * y.w, tuple(sorted(x.who + y.who, key=lambda p: p[0])), table))
     return out or [Term(0.0)]
 
@@ -233,7 +240,12 @@ def choose_values(cond, a, b):
                     kept = np.where(_product(here.who) != 0, _product(t.who), 0.0)
                     who = ((intern("kept", tuple(k for k, _ in who)), kept),)
                 if here.table is not None:
-                    table = Table(intern("if", here.table.key, t.table and t.table.key), _where_true, (here.table, t.table), name="if")
+                    table = Table(
+                        intern("if", here.table.key, t.table and t.table.key),
+                        _where_true,
+                        (here.table, t.table),
+                        name="if",
+                    )
                 out.append(Term(here.w * t.w, who, table))
     return Split(out, flag)
 
@@ -281,8 +293,15 @@ def lift(name, fn, *args):
         with_table = sum(np.abs(_product(t.who)) for a in splits for t in a.terms if t.table is not None) != 0
         if not with_table.all():
             among, plain = np.flatnonzero(with_table), np.flatnonzero(~with_table)
-            numbers = [sum((t.w * _product([(k, v[plain]) for k, v in t.who]) for t in a.terms if t.table is None), np.zeros(len(plain)))
-                       if isinstance(a, Split) else a for a in args]
+            numbers = [
+                sum(
+                    (t.w * _product([(k, v[plain]) for k, v in t.who]) for t in a.terms if t.table is None),
+                    np.zeros(len(plain)),
+                )
+                if isinstance(a, Split)
+                else a
+                for a in args
+            ]
             column = np.zeros(len(with_table))
             column[plain] = fn(*numbers)
             out.append(Term(1.0, ((intern("plain", name, keys), column),)))
@@ -303,7 +322,7 @@ def lift(name, fn, *args):
     else:
         values, code = np.empty((1, 0)), None
     for j, row in enumerate(values):
-        at = dict(zip(names, row))
+        at = dict(zip(names, row, strict=False))
         mixes = []
         for a in args:
             if not isinstance(a, Split):
@@ -331,9 +350,15 @@ def by_zone_kind(name, fn, args, keys):
     values, code = patterns([t.values(env) for t in tables.values()])
     out = []
     for j, row in enumerate(values):
-        at = dict(zip(tables, row))
-        column = fn(*[sum(t.w * _product(t.who) * (1.0 if t.table is None else at[t.table.key]) for t in a.terms)
-                      if isinstance(a, Split) else a for a in args])
+        at = dict(zip(tables, row, strict=False))
+        column = fn(
+            *[
+                sum(t.w * _product(t.who) * (1.0 if t.table is None else at[t.table.key]) for t in a.terms)
+                if isinstance(a, Split)
+                else a
+                for a in args
+            ]
+        )
         zones = Table(intern("zones where", tuple(tables), tuple(row)), lambda env, mine=(code == j): mine)
         if np.ndim(column) == 0 or np.all(column == column[0]):  # the travellers don't matter after all
             out.append(Term(float(np.ravel(column)[0]), (), zones))
@@ -353,7 +378,7 @@ def _flat(fn, args):
 
 
 class _Operators(ast.NodeTransformer):
-    """A plain-style formula, as pandas reads it, in operators that Splits have: `and` as &, `a < b < c` as two tests."""
+    """A plain-style formula, as pandas reads it, in operators Splits have: `and` as &, `a < b < c` as two tests."""
 
     def visit_BoolOp(self, node):
         node = self.generic_visit(node)
@@ -380,8 +405,11 @@ class _Operators(ast.NodeTransformer):
 def plain_formula(helper, text, names):
     """asim_core's _pandas_eval with Splits among the columns `names`. On travellers' columns alone, pandas does it."""
     if all(not isinstance(v, Split) or v.who_only() for v in names.values()):
-        return lift(("_pandas_eval", text, tuple(names)), lambda *x: helper(text, dict(zip(names, x, strict=True))),
-                    *names.values())
+        return lift(
+            ("_pandas_eval", text, tuple(names)),
+            lambda *x: helper(text, dict(zip(names, x, strict=True))),
+            *names.values(),
+        )
     tree = _Operators().visit(parse_pandas_query(text))
     called = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
     if any(not isinstance(getattr(np, name, None), np.ufunc) for name in called):
@@ -392,6 +420,7 @@ def plain_formula(helper, text, names):
 
 def splitting(fn):
     """The generated function with its helpers taking Splits too."""
+
     def wrap(name, helper):
         def call(*args, **kwargs):
             if name == "_full" and not isinstance(args[0], Split) and np.ndim(args[0]) == 0:
@@ -406,6 +435,7 @@ def splitting(fn):
                 a, b, op = args
                 return a + b if op == "+" else a & b if op == "&" else a | b
             return lift((name, repr(sorted(kwargs.items()))), lambda *x: helper(*x, **kwargs), *args)
+
         return call
 
     names = set(fn.__code__.co_names)
@@ -414,6 +444,7 @@ def splitting(fn):
 
 
 # --------------------------------------------------------------------------- one utility, ready for the kernel
+
 
 class Form:
     """const + sum of (traveller number) x (table row): one alternative's utility for some travellers. `slots` holds
@@ -438,7 +469,8 @@ def form(n, terms, scale=1.0) -> Form:
             elif w:
                 g = groups.setdefault((tuple(k for k, _ in t.who), t.table.row), (t.who, []))
                 g[1].append((w, t.table))
-    for names, row in [k for k in groups if k[1] is None]:  # land use columns join a zone pair table that goes with them
+    # land use columns join a zone pair table that goes with them
+    for names in [k[0] for k in groups if k[1] is None]:
         other = min((k for k in groups if k[0] == names and k[1]), key=lambda k: k[1] == PAIR, default=None)
         if other:
             groups[other][1].extend(groups.pop((names, None))[1])
@@ -447,7 +479,7 @@ def form(n, terms, scale=1.0) -> Form:
     values, code = patterns([_product(w) for w in who.values()]) if who else (np.empty((1, 0)), np.zeros(n, int))
     masks, same = np.empty(len(values), dtype=object), {}
     for j, row in enumerate(values):
-        at, const, tables = dict(zip(who, row)), 0.0, []
+        at, const, tables = dict(zip(who, row, strict=False)), 0.0, []
         for t in ruled_out:
             w = t.w * (at[tuple(k for k, _ in t.who)] if t.who else 1.0)
             if t.table is None:
@@ -464,8 +496,12 @@ def form(n, terms, scale=1.0) -> Form:
     for who_, tables in groups.values():
         first = tables[0][0]
         x = np.broadcast_to(first * _product(who_), (n,)).astype(np.float64) * alive
-        recipe = tuple((float(f"{w / first:.10g}"), t) for w, t in tables)  # (the same for purposes that only differ by rounding)
-        for m in list(left.values()):  # this group can carry the mask if it has a number of one sign for all who need it
+        recipe = tuple(
+            (float(f"{w / first:.10g}"), t) for w, t in tables
+        )  # (the same for purposes that only differ by rounding)
+        for m in list(
+            left.values()
+        ):  # this group can carry the mask if it has a number of one sign for all who need it
             mine = np.isin(code, [j for j in range(len(masks)) if masks[j] is m]) & alive
             if not mine.any():
                 del left[id(m)]

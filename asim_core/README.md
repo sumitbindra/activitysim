@@ -167,6 +167,23 @@ The settings that go with it work as in 1.x, with or without error terms:
 error terms on (trip purposes, probabilistic trip scheduling, the last members
 of large households in CDAP and a few more) asim_core does too.
 
+**Every zone instead of a sample.** 1.x looks closely at a sample of about 30
+zones for each destination, because looking at all of them takes too long.
+With both of these in `settings.yaml`, asim_core looks at every zone, in about
+the time the sample takes:
+
+```yaml
+disable_destination_sampling: True
+destination_kernel: True
+```
+
+The zones chosen are the ones `disable_destination_sampling` gives on its own.
+It needs Numba (`pip install "asim_core[every-zone]"`). A model with something
+it can't do stops with a message: two zone systems, explicit error terms, or
+park-and-ride lots in the mode choice logsum. `destination_kernel_threads` (1)
+and `destination_kernel_gigabytes` (4: the most memory its zone tables may
+take, in each process) can be set too.
+
 **Start partway.** As in 1.x, a run keeps the tables after every step
 (`checkpoints` in `settings.yaml`: `True`, the default; `False`; or the steps
 to keep), and a later run with the same output folder can start after one of

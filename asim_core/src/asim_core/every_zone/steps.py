@@ -1,5 +1,5 @@
-"""asim_core's destination steps on the one kernel (kernel.py). `Step` runs a mode choice model's own formulas with Splits for
-one leg of a trip; `trip_round` stands in for asim_core's choose_destinations, with every zone."""
+"""asim_core's destination steps on the one kernel (kernel.py). `Step` runs a mode choice model's own formulas with
+Splits for one leg of a trip; `trip_round` stands in for asim_core's choose_destinations, with every zone."""
 
 import logging
 import time
@@ -14,6 +14,7 @@ from .split import CantSplit, Split, Table, form, intern, splitting
 from .tables import Kernel, Nests
 
 logger = logging.getLogger(__name__)
+
 
 def _no_values(env):
     raise CantSplit("a formula does more with a mode choice logsum than add it up or rule zones out by it")
@@ -53,18 +54,24 @@ class LandUse:
             return Split.column(intern("t", table, column, ids.key()), self.lookup(table, column, ids.number()))
         if len(ids.terms) != 1 or ids.terms[0].who or ids.terms[0].table.key != intern("zone"):
             raise CantSplit(f"{table}.{column} looked up for something other than a zone")
-        return Split.table(Table(intern("t", table, column), lambda env: np.asarray(self.lookup(table, column, self.zones))))
+        return Split.table(
+            Table(intern("t", table, column), lambda env: np.asarray(self.lookup(table, column, self.zones)))
+        )
 
 
 def skim_table(name, by_period, row, to_row, period=None, how="get"):
     """A skim from the traveller's zone `row` to each zone, or (`to_row`) from each zone to `row`. `period`: a fixed one
     instead of the travellers'. `how`: asim_core's 'reverse' (the other way) and 'max' (the larger of the two)."""
     if how == "max":
-        return np.maximum(skim_table(name, by_period, row, not to_row, period), skim_table(name, by_period, row, to_row, period))
+        return np.maximum(
+            skim_table(name, by_period, row, not to_row, period), skim_table(name, by_period, row, to_row, period)
+        )
     if how == "reverse":
         to_row = not to_row
+
     def values(env):
         return env.skim(name, (period or env.period) if by_period else None, row, to_row)
+
     return Split.table(Table(intern("skim", name, by_period, row, to_row, period), values, row=row))
 
 
@@ -77,19 +84,31 @@ class Step:
             raise CantSplit("explicit error terms: a random number per zone, not one per traveller")
         if not np.array_equal(ctx.skim_positions(self.zones), np.arange(len(self.zones))):
             raise CantSplit("zones in another order than the skims")
-        self.kernel = Kernel(lambda name, period: ctx._skims[name if period is None else f"{name}__{period}"], len(self.zones),
-                             plan.kernel_threads, plan.kernel_gigabytes)
+        self.kernel = Kernel(
+            lambda name, period: ctx._skims[name if period is None else f"{name}__{period}"],
+            len(self.zones),
+            plan.kernel_threads,
+            plan.kernel_gigabytes,
+        )
         self.seconds, self.choices = {"formulas": 0.0}, 0
 
     def log(self):
         k = self.kernel
-        logger.info("every zone: %s choices; formulas %.1f s, %s zone tables %.1f s (%.0f MB), loops %.1f s", f"{self.choices:,}",
-                    self.seconds["formulas"], len(k.tables), k.seconds["tables"], k.most * 4 / 2**20, k.seconds["kernel"])
+        logger.info(
+            "every zone: %s choices; formulas %.1f s, %s zone tables %.1f s (%.0f MB), loops %.1f s",
+            f"{self.choices:,}",
+            self.seconds["formulas"],
+            len(k.tables),
+            k.seconds["tables"],
+            k.most * 4 / 2**20,
+            k.seconds["kernel"],
+        )
 
     def mode_utilities(self, ctx, model, bound, segment, columns, n, leg, row, draws, varying, one_way, periods=None):
-        """The modes' Forms for one leg, by running the model's preprocessor and utility formulas. `one_way`: which end
-        of the trip is the zone being chosen ('dest' or 'orig'). `periods`: {period column: its fixed label}, or None for
-        the travellers' own."""
+        """The modes' Forms for one leg, by running the model's preprocessor and utility formulas.
+
+        `one_way`: which end of the trip is the zone being chosen ('dest' or 'orig'). `periods`: {period column: its
+        fixed label}, or None for the travellers' own."""
         if bound.lots is not None or (bound.preprocessor is not None and bound.preprocessor.wrappers):
             raise CantSplit("mode choice with park-and-ride lots, or skims between other zones than the trip's ends")
         seg = model.segments[segment]
@@ -98,7 +117,9 @@ class Step:
 
         def s(accessor, name, how="get"):
             a, b, period = model.skim_wrappers[accessor]
-            return skim_table(name, period is not None, row, a == one_way, periods[period] if periods and period else None, how)
+            return skim_table(
+                name, period is not None, row, a == one_way, periods[period] if periods and period else None, how
+            )
 
         k = seg["values"]
         if bound.preprocessor is not None:
@@ -107,23 +128,33 @@ class Step:
                 c[name] = v[name] if isinstance(v[name], Split) else Split.single(v[name])
         values = list(splitting(seg["terms"])(c, s, k))
         coef = seg["coef"]
-        return nests, [form(n, [(coef[t, m], values[t]) for t in np.flatnonzero(coef[:, m])], scale)
-                       for m, scale in zip(nests.modes, nests.scale)]
+        return nests, [
+            form(n, [(coef[t, m], values[t]) for t in np.flatnonzero(coef[:, m])], scale)
+            for m, scale in zip(nests.modes, nests.scale, strict=False)
+        ]
 
 
 def take_logsums(terms, n, n_legs):
-    """Takes the logsums out of the destination utility's terms: their weights, the logsum below which a leg rules a zone
-    out (the specs' "stop not accessible" rule, od_logsum < -100; -inf without one), and the rest of the terms."""
+    """Takes the logsums out of the destination utility's terms: their weights, the logsum below which a leg rules a
+    zone out (the specs' "stop not accessible" rule, od_logsum < -100; -inf without one), and the rest of the terms."""
     weight, least, rest = np.zeros((n, n_legs)), np.full(n_legs, -np.inf), []
 
     def rule(t):
         """(leg, number) if the term is `that leg's logsum < number`."""
         if t.table is not None and t.table.name == "less" and not t.who:
             low, number = t.table.args
-            leg = next((j for j in range(n_legs) if isinstance(low, split.Mix) and low.key == split.Mix(0.0, [(1.0, LOGSUMS[j])]).key), None)
+            leg = next(
+                (
+                    j
+                    for j in range(n_legs)
+                    if isinstance(low, split.Mix) and low.key == split.Mix(0.0, [(1.0, LOGSUMS[j])]).key
+                ),
+                None,
+            )
             if leg is not None and isinstance(number, (int, float)):
                 return leg, float(number)
         return None
+
     for coef, value in terms:
         keep = []
         for t in split._terms(value):
@@ -147,8 +178,16 @@ class Sizes:
 
     def get(self, zone, purpose):
         column = self.columns(purpose.number())
-        return Split([split.Term(1.0, ((intern("purpose", purpose.key(), int(j)), column == j),),
-                                 Table(intern("size", int(j)), lambda env, j=j: self.values[:, j])) for j in np.unique(column)])
+        return Split(
+            [
+                split.Term(
+                    1.0,
+                    ((intern("purpose", purpose.key(), int(j)), column == j),),
+                    Table(intern("size", int(j)), lambda env, j=j: self.values[:, j]),
+                )
+                for j in np.unique(column)
+            ]
+        )
 
 
 def minutes_form(fit, n):
@@ -157,7 +196,10 @@ def minutes_form(fit, n):
         return split.Form(n), np.full(n, np.inf)
     stop_fit, room, rows = fit
     travel, mode = stop_fit.day.travel, np.asarray(stop_fit.mode[rows], dtype=object)
-    case = np.array([f"{m}|{j}|{out}" for m, j, out in zip(mode, stop_fit.label[rows], stop_fit.outbound[rows])], dtype=object)
+    case = np.array(
+        [f"{m}|{j}|{out}" for m, j, out in zip(mode, stop_fit.label[rows], stop_fit.outbound[rows], strict=False)],
+        dtype=object,
+    )
     terms = []
     for name in np.unique(case):
         mine = case == name
@@ -165,20 +207,38 @@ def minutes_form(fit, n):
         j, out = stop_fit.label[rows][first], stop_fit.outbound[rows][first]
         cfg = travel.spec.get(mode[first]) or travel.spec[travel.default]
         for row, to_row in [("o", False)] + ([("p", True)] if out else []):
-            skims = sum(skim_table(s, s not in travel.no_period, row, to_row, travel.labels[j])
-                        for s in (cfg.skims or (cfg.outbound if out else cfg.inbound)))
-            terms.append((1.0, Split.column(intern("case", name), mine) * (skims * cfg.scale + cfg.plus + stop_fit.day.dwell)))
+            skims = sum(
+                skim_table(s, s not in travel.no_period, row, to_row, travel.labels[j])
+                for s in (cfg.skims or (cfg.outbound if out else cfg.inbound))
+            )
+            terms.append(
+                (1.0, Split.column(intern("case", name), mine) * (skims * cfg.scale + cfg.plus + stop_fit.day.dwell))
+            )
     return form(n, terms), room
 
 
 def by_zone(name, values):
-    """A column with one value per zone on offer. (Its key has the values in it: shadow prices change between rounds.)"""
+    """A column with one value per zone on offer. (Its key has the values in it: shadow prices change by round.)"""
     values = np.asarray(values, dtype=np.float64)
     return Split.table(Table(intern("zone column", name, values.tobytes()), lambda env: values))
 
 
-def tour_segment(step, ctx, ids, columns, logsum_columns, orig_zones, zone_columns, choice_terms, model, bound, purpose, periods,
-                 alt_col, channel):
+def tour_segment(
+    step,
+    ctx,
+    ids,
+    columns,
+    logsum_columns,
+    orig_zones,
+    zone_columns,
+    choice_terms,
+    model,
+    bound,
+    purpose,
+    periods,
+    alt_col,
+    channel,
+):
     """A zone for each chooser of one segment, out of all of them: what asim_core's _sample, _logsums and _choose do for
     tours' destinations, workplaces and schools. `zone_columns`: numbers per zone (or one for all) the destination
     utility reads (size_term, shadow prices). `periods`: the hours tours are taken to start and end at."""
@@ -186,12 +246,30 @@ def tour_segment(step, ctx, ids, columns, logsum_columns, orig_zones, zone_colum
     n, rows = len(ids), {"o": ctx.skim_positions(np.asarray(orig_zones, dtype=np.int64))}
     out_p, in_p = periods
     labels = model.periods.labels_for(np.array([out_p, in_p]))
-    given = {**logsum_columns, "out_period": np.full(n, labels[0], dtype=object), "in_period": np.full(n, labels[1], dtype=object),
-             "duration": np.full(n, in_p - out_p, dtype=np.int64), "prob": np.ones(n), "pick_count": np.ones(n)}
+    given = {
+        **logsum_columns,
+        "out_period": np.full(n, labels[0], dtype=object),
+        "in_period": np.full(n, labels[1], dtype=object),
+        "duration": np.full(n, in_p - out_p, dtype=np.int64),
+        "prob": np.ones(n),
+        "pick_count": np.ones(n),
+    }
     pre = bound.preprocessor
     draws = ctx.random.normal(channel, ids, pre.n_random) if pre is not None and pre.n_random else None
-    nests, forms = step.mode_utilities(ctx, model, bound, purpose, given, n, 0, "o", draws, alt_col, "dest",
-                                       {"out_period": labels[0], "in_period": labels[1]})
+    nests, forms = step.mode_utilities(
+        ctx,
+        model,
+        bound,
+        purpose,
+        given,
+        n,
+        0,
+        "o",
+        draws,
+        alt_col,
+        "dest",
+        {"out_period": labels[0], "in_period": labels[1]},
+    )
     rand = ctx.random.uniform(channel, ids)[:, 0]
 
     c = Columns(columns, alt_col, step.zones)
@@ -208,15 +286,31 @@ def tour_segment(step, ctx, ids, columns, logsum_columns, orig_zones, zone_colum
     i = np.argsort(rows["o"], kind="stable")
     forms, base, minutes, rows = [some(f, i) for f in forms], some(base, i), some(minutes, i), {"o": rows["o"][i]}
     step.kernel.prepare(None, [(forms + [base, minutes], rows)])
-    at, ls = step.kernel.choose(None, nests, [forms], base, minutes, rows, weight[i], np.full(n, np.inf), rand[i], least)
+    at, ls = step.kernel.choose(
+        None, nests, [forms], base, minutes, rows, weight[i], np.full(n, np.inf), rand[i], least
+    )
     chosen, logsum = np.empty(n), np.empty(n)
     chosen[i], logsum[i] = np.where(at < 0, np.nan, step.zones[at]), np.where(at < 0, np.nan, ls)
     step.choices += n
     return chosen, logsum
 
 
-def trip_round(step, ctx, trip_ids, cols, order, objs, choice_defs, model, bound, alt_col, orig_col, primary_dest, channel,
-               fit=None):
+def trip_round(
+    step,
+    ctx,
+    trip_ids,
+    cols,
+    order,
+    objs,
+    choice_defs,
+    model,
+    bound,
+    alt_col,
+    orig_col,
+    primary_dest,
+    channel,
+    fit=None,
+):
     """A zone for each stop of one round (the stops with the same number on their way), out of all of them: asim_core's
     choose_destinations for every purpose, without the sampling."""
     t0 = time.perf_counter()
@@ -227,8 +321,27 @@ def trip_round(step, ctx, trip_ids, cols, order, objs, choice_defs, model, bound
         sel = np.flatnonzero(purpose_of == purpose)
         if len(sel):
             mine = {k: np.asarray(v)[sel] for k, v in cols.items()}
-            calls.append((sel, trip_utilities(step, ctx, purpose, trip_ids[sel], mine, objs, choice_defs[purpose][1], model, bound, alt_col,
-                                              orig_col, primary_dest, channel, None if fit is None else (fit[0], fit[1][sel], fit[2][sel]))))
+            calls.append(
+                (
+                    sel,
+                    trip_utilities(
+                        step,
+                        ctx,
+                        purpose,
+                        trip_ids[sel],
+                        mine,
+                        objs,
+                        choice_defs[purpose][1],
+                        model,
+                        bound,
+                        alt_col,
+                        orig_col,
+                        primary_dest,
+                        channel,
+                        None if fit is None else (fit[0], fit[1][sel], fit[2][sel]),
+                    ),
+                )
+            )
     step.seconds["formulas"] += time.perf_counter() - t0
     for period in np.unique(period_of):  # one period's zone tables at a time
         groups = []
@@ -236,9 +349,25 @@ def trip_round(step, ctx, trip_ids, cols, order, objs, choice_defs, model, bound
             i = np.flatnonzero(period_of[sel] == period)
             if len(i):
                 i = i[np.argsort(rows["o"][i], kind="stable")]  # stops from the same zone read the same rows
-                groups.append((sel[i], nests, [[some(f, i) for f in leg] for leg in legs], some(base, i), some(minutes, i),
-                               {k: v[i] for k, v in rows.items()}, *(v[i] for v in numbers), least))
-        step.kernel.prepare(period, [([f for leg in legs for f in leg] + [base, minutes], rows) for _, _, legs, base, minutes, rows, *_ in groups])
+                groups.append(
+                    (
+                        sel[i],
+                        nests,
+                        [[some(f, i) for f in leg] for leg in legs],
+                        some(base, i),
+                        some(minutes, i),
+                        {k: v[i] for k, v in rows.items()},
+                        *(v[i] for v in numbers),
+                        least,
+                    )
+                )
+        step.kernel.prepare(
+            period,
+            [
+                ([f for leg in legs for f in leg] + [base, minutes], rows)
+                for _, _, legs, base, minutes, rows, *_ in groups
+            ],
+        )
         for sel, *group in groups:
             at, ls = step.kernel.choose(period, *group)
             ok = at >= 0
@@ -247,17 +376,24 @@ def trip_round(step, ctx, trip_ids, cols, order, objs, choice_defs, model, bound
     return chosen, logsum
 
 
-def trip_utilities(step, ctx, purpose, ids, columns, objs, choice_terms, model, bound, alt_col, orig_col, primary_dest, channel, fit):
+def trip_utilities(
+    step, ctx, purpose, ids, columns, objs, choice_terms, model, bound, alt_col, orig_col, primary_dest, channel, fit
+):
     """What the kernel needs for one purpose's stops: the modes' utilities for both legs, the rest of the destination
     utility, and the minutes, each as a Form."""
     n = len(ids)
     columns = {**columns, "prob": np.ones(n), "pick_count": np.ones(n)}
-    rows = {"o": ctx.skim_positions(columns[orig_col].astype(np.int64)), "p": ctx.skim_positions(columns[primary_dest].astype(np.int64))}
+    rows = {
+        "o": ctx.skim_positions(columns[orig_col].astype(np.int64)),
+        "p": ctx.skim_positions(columns[primary_dest].astype(np.int64)),
+    }
     legs = []
     for leg, (name, row, varies) in enumerate((("od", "o", "dest"), ("dp", "p", "orig"))):
         pre = bound[name].preprocessor
         draws = ctx.random.normal(channel, ids, pre.n_random) if pre is not None and pre.n_random else None
-        nests, forms = step.mode_utilities(ctx, model, bound[name], purpose, columns, n, leg, row, draws, alt_col, varies)
+        nests, forms = step.mode_utilities(
+            ctx, model, bound[name], purpose, columns, n, leg, row, draws, alt_col, varies
+        )
         legs.append(forms)
     rand = ctx.random.uniform(channel, ids)[:, 0]
 
@@ -270,8 +406,13 @@ def trip_utilities(step, ctx, purpose, ids, columns, objs, choice_terms, model, 
         if "n" in (a, b):
             raise CantSplit(f"{accessor} in the destination utility")
         if "d" not in (a, b):  # between the stop's two fixed zones
-            return Split.table(Table(intern("skim between", name, period is not None, a, b), row=split.PAIR,
-                                     fn=lambda env: env.between(name, env.period if period else None, a, b)))
+            return Split.table(
+                Table(
+                    intern("skim between", name, period is not None, a, b),
+                    row=split.PAIR,
+                    fn=lambda env: env.between(name, env.period if period else None, a, b),
+                )
+            )
         return skim_table(name, period is not None, b if a == "d" else a, to_row=(a == "d"))
 
     fn, coefs, _ = choice_terms
