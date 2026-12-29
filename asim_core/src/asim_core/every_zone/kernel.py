@@ -1,0 +1,232 @@
+"""
+Destination choice over every zone: the compiled loops, and the only compiled code. A traveller's utility for zone d is
+
+    base(d) + sum over legs of weight[leg] * logsum over modes of mode utility(leg, d)
+
+where the base and every mode's utility are "forms": a number plus (traveller number) x (row of a zone table), added up.
+One leg is a tour's destination (home to d and back), two legs a stop on the way (origin to d, then d onwards).
+
+Nothing here depends on a model: its specs, coefficients, modes and nests arrive as arrays. So this file is compiled once
+per machine (a few seconds; Numba keeps the result on disk) and never again when a model changes. choose_some has its types
+written out, so that no call can start another compilation.
+
+Forms are numbered: leg 0's modes, leg 1's modes, ..., the base, the minutes. Form f has the slots
+form_start[f]..form_start[f + 1]; slot s reads the row of `z` that starts at place[s, zone], for the traveller's zone number
+slot_row[s] (NOTHING: a row with no zone the form is possible for). `constant` and `x`: the travellers' numbers per form and
+slot. The nests are listed children first: kind 0 a mode (the next form), 1 the end of a nest; `level` is the parent's.
+"""
+
+import functools
+
+import numba
+import numpy as np
+from numba import prange
+
+# Numba's default checks every division for zero, and that branch stops the loops from vectorizing.
+njit = functools.partial(numba.njit, error_model="numpy", cache=True)
+
+LN2_HI, LN2_LO, INV_LN2 = 6.93147180369123816490e-01, 1.90821492927058770002e-10, 1.44269504088896340736
+U = np.uint64
+SHIFT = 6755399441055744.0  # 1.5 * 2^52: adding it rounds to an integer held in the low bits
+
+
+@njit(inline="always")
+def bits(x):
+    return np.float64(x).view(np.uint64)
+
+
+@njit(inline="always")
+def from_bits(i):
+    return np.uint64(i).view(np.float64)
+
+
+@njit(inline="always")
+def fast_exp(x):
+    """exp without branches; 0 below -700. Relative error under 1e-15 on [-700, 700]."""
+    y = x if x > -700.0 else -700.0
+    z = y * INV_LN2 + SHIFT
+    k = z - SHIFT
+    r = (y - k * LN2_HI) - k * LN2_LO
+    p = 1.6059043836821613e-10
+    p = p * r + 2.08767569878681e-09
+    p = p * r + 2.505210838544172e-08
+    p = p * r + 2.755731922398589e-07
+    p = p * r + 2.7557319223985893e-06
+    p = p * r + 2.48015873015873e-05
+    p = p * r + 0.0001984126984126984
+    p = p * r + 0.001388888888888889
+    p = p * r + 0.008333333333333333
+    p = p * r + 0.041666666666666664
+    p = p * r + 0.16666666666666666
+    p = p * r + 0.5
+    p = p * r + 1.0
+    p = p * r + 1.0
+    v = from_bits(bits(p) + (bits(z) << U(52)))
+    return v if x > -700.0 else 0.0
+
+
+@njit(inline="always")
+def fast_ln(x):
+    """ln without branches for positive normal x. Error under 1e-15, relative or (near ln 1 = 0) absolute."""
+    b = bits(x)
+    e = (b - U(0x3FE6A09E667F3BCD) + U(0x3FF0000000000000)) >> U(52)  # exponent + 1023, for m in [0.71, 1.41]
+    m = from_bits(b - (e << U(52)) + U(0x3FF0000000000000))
+    f = m - 1.0
+    s = f / (2.0 + f)
+    q = s * s
+    p = 0.043478260869565216
+    p = p * q + 0.047619047619047616
+    p = p * q + 0.05263157894736842
+    p = p * q + 0.058823529411764705
+    p = p * q + 0.06666666666666667
+    p = p * q + 0.07692307692307693
+    p = p * q + 0.09090909090909091
+    p = p * q + 0.1111111111111111
+    p = p * q + 0.14285714285714285
+    p = p * q + 0.2
+    p = p * q + 0.3333333333333333
+    k = from_bits(e | U(0x4330000000000000)) - 4503599627371519.0  # e to float, without a conversion instruction
+    return k * LN2_HI + (2.0 * s + (2.0 * s * q * p + k * LN2_LO))
+
+
+NOTHING = U(0xFFFFFFFFFFFFFFFF)
+
+
+@njit
+def evaluate(z, place, form_start, slot_row, x, constant, rows, n, i, f, out):
+    """Form f of traveller i for every zone; False (and nothing written) if no zone is possible."""
+    c = constant[i, f]
+    if c < -1e300:
+        return False
+    lo, hi = form_start[f], form_start[f + 1]
+    for s in range(lo, hi):
+        if x[i, s] != 0.0 and place[s, rows[i, slot_row[s]]] == NOTHING:
+            return False
+    used = 0
+    x1, at1 = 0.0, U(0)
+    for s in range(lo, hi):
+        if x[i, s] == 0.0:
+            continue
+        used += 1
+        y, at = x[i, s], place[s, rows[i, slot_row[s]]]
+        b = z[at:at + U(n)]
+        if used == 1:
+            x1, at1 = y, at
+        elif used == 2:
+            a = z[at1:at1 + U(n)]
+            for d in range(n):
+                out[d] = c + x1 * np.float64(a[d]) + y * np.float64(b[d])
+        else:
+            for d in range(n):
+                out[d] += y * np.float64(b[d])
+    if used == 0:
+        for d in range(n):
+            out[d] = c
+    elif used == 1:
+        a = z[at1:at1 + U(n)]
+        for d in range(n):
+            out[d] = c + x1 * np.float64(a[d])
+    return True
+
+
+@njit
+def join(v, total, state, level):
+    """Adds a child's log value to its nest: kept as a plain logarithm for one child, a sum of exps from the second on."""
+    out = total[level]
+    if state[level] == 0:
+        for d in range(len(v)):
+            out[d] = v[d]
+        state[level] = 1
+    elif state[level] == 1:
+        for d in range(len(v)):
+            out[d] = fast_exp(out[d]) + fast_exp(v[d])
+        state[level] = 2
+    else:
+        for d in range(len(v)):
+            out[d] += fast_exp(v[d])
+
+
+@njit
+def leg_logsum(z, place, form_start, slot_row, kind, level, theta, x, constant, rows, n, n_modes, i, leg, v, total, state, ls):
+    mode = leg * n_modes
+    state[:] = 0
+    last = len(kind) - 1
+    for e in range(len(kind)):
+        if kind[e] == 0:
+            if evaluate(z, place, form_start, slot_row, x, constant, rows, n, i, mode, v):
+                join(v, total, state, level[e])
+            mode += 1
+            continue
+        mine = 0 if e == last else level[e] + 1
+        inside, mine_state, th = total[mine], state[mine], theta[e]
+        state[mine] = 0
+        if mine_state == 1:
+            for d in range(n):
+                v[d] = th * inside[d]
+        elif mine_state == 2:
+            for d in range(n):
+                t = inside[d]
+                w = th * fast_ln(t if t > 1e-300 else 1e-300)
+                v[d] = w if t > 1e-300 else -1e6
+        if e == last:
+            for d in range(n):
+                ls[d] = -1e6 if mine_state == 0 else v[d]
+        elif mine_state != 0:
+            join(v, total, state, level[e])
+
+
+@njit
+def choose_one(z, place, form_start, slot_row, kind, level, theta, x, constant, rows, weight, room, rand, n, n_legs, n_modes,
+               least_logsum, i, v, total, state, utility, minutes, ls):
+    base = n_legs * n_modes
+    if not evaluate(z, place, form_start, slot_row, x, constant, rows, n, i, base, utility):
+        return -1, 0.0
+    for leg in range(n_legs):
+        leg_logsum(z, place, form_start, slot_row, kind, level, theta, x, constant, rows, n, n_modes, i, leg, v, total, state, ls)
+        w = weight[i, leg]
+        for d in range(n):
+            utility[d] = -1e6 if ls[d] < least_logsum else utility[d] + w * ls[d]
+    if room[i] < 1e300 and evaluate(z, place, form_start, slot_row, x, constant, rows, n, i, base + 1, minutes):
+        most, fits = room[i], 0
+        for d in range(n):
+            fits += (minutes[d] <= most) & (utility[d] > -500.0)
+        if fits:  # someone who can't reach any possible zone in time may go anywhere, as asim_core's day_state has it
+            for d in range(n):
+                utility[d] = utility[d] if minutes[d] <= most else -1e6
+    for d in range(n):
+        utility[d] = fast_exp(utility[d])
+    s = 0.0
+    for d in range(n):
+        s += utility[d]
+    if not s > 0.0:
+        return -1, 0.0
+    left = rand[i]
+    for d in range(n):
+        left -= utility[d] / s
+        if left <= 0.0:
+            return d, np.log(s)
+    return np.argmax(utility), np.log(s)  # rounding left it just above zero: the likeliest zone
+
+
+_ARRAYS = ("float32[::1],uint64[:,::1],int64[::1],int64[::1],int64[::1],int64[::1],float64[::1],float64[:,::1],float64[:,::1],"
+           "int64[:,::1],float64[:,::1],float64[::1],float64[::1],int64[::1],float64[::1],int64,int64,int64,float64")
+
+
+@njit(f"void({_ARRAYS},int64,int64)")
+def choose_some(z, place, form_start, slot_row, kind, level, theta, x, constant, rows, weight, room, rand, choice, logsum,
+                n, n_legs, n_modes, least_logsum, first, last):
+    """Travellers first..last - 1. choice: a zone's position, or -1 if no zone is possible."""
+    v, utility, minutes, ls = np.empty(n), np.empty(n), np.empty(n), np.empty(n)
+    total, state = np.empty((8, n)), np.zeros(8, np.int64)
+    for i in range(first, last):
+        choice[i], logsum[i] = choose_one(z, place, form_start, slot_row, kind, level, theta, x, constant, rows, weight, room,
+                                          rand, n, n_legs, n_modes, least_logsum, i, v, total, state, utility, minutes, ls)
+
+
+@njit(parallel=True)  # compiled when first used: most runs have a thread per process
+def choose_threaded(z, place, form_start, slot_row, kind, level, theta, x, constant, rows, weight, room, rand, choice, logsum,
+                    n, n_legs, n_modes, least_logsum):
+    count, block = len(rand), 64
+    for b in prange((count + block - 1) // block):
+        choose_some(z, place, form_start, slot_row, kind, level, theta, x, constant, rows, weight, room, rand, choice, logsum,
+                    n, n_legs, n_modes, least_logsum, b * block, min(count, (b + 1) * block))

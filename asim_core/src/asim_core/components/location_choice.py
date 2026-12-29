@@ -65,6 +65,7 @@ from .tour_destination import (
     _presample,
     _sample,
     _size_terms,
+    persons_view_gather,
 )
 from .tour_mode_choice import TourModeChoiceModel
 
@@ -442,6 +443,14 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
         dc_logsums = np.full(len(person_ids), np.nan)
         mc_logsums = np.full(len(person_ids), np.nan)
         active = np.ones(len(person_ids), dtype=bool)  # who chooses in this run
+        kernel = None
+        if cfg.sampling.kernel:
+            if presample or cfg.model is None or cfg.mode_logsum_column:
+                raise ValueError(f"{step}: destination_kernel needs mode choice logsums, and no presampling nor "
+                                 "MODE_CHOICE_LOGSUM_COLUMN_NAME")
+            from ..every_zone import steps as every_zone
+
+            kernel = every_zone.Step(ctx, zones, cfg.sampling)
         for iteration in range(1, (pricer.max_iterations if pricer else 1) + 1):
             if pricer is not None and iteration > 1:
                 pricer.update(segment_of, choose)
@@ -474,6 +483,16 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
                                                   len(alt_zones))
                     zone_values = dict(zone_values)
                     zone_values.update({k: pd.Series(v, index=alt_zones) for k, v in made_cols.items()})
+                if kernel is not None:  # every zone at once, in place of the sample, its logsums and the choice
+                    purpose, who = cfg.logsum_purpose(seg), person_ids[sel]
+                    persons = {**persons_view_gather(ctx, resolved["view"], who), "person_id": who}
+                    per_zone = {k: v.reindex(zones).to_numpy() if isinstance(v, pd.Series) else v
+                                for k, v in zone_values.items()}
+                    chosen[sel], dc_logsums[sel] = every_zone.tour_segment(
+                        kernel, ctx, who, {k: np.asarray(v)[sel] for k, v in cols.items()}, persons,
+                        np.asarray(cols[cfg.orig_col])[sel], {"size_term": size, **per_zone}, cfg.choice_fns[seg], cfg.model,
+                        resolved["bound"][seg], purpose, cfg.periods_for(purpose), cfg.alt_col, CHANNEL)
+                    continue
                 if presample:  # two-zone models: by TAZ first, then MAZs within them
                     closing = pricer is not None and pricer.method == "simulation"
                     if pricer is not None:  # one value per MAZ, to average over each TAZ's
@@ -525,6 +544,8 @@ def location_choice_component(configs_dirs: Sequence[str | Path], step: str, set
             if converged:
                 break
 
+        if kernel is not None:
+            kernel.log()
         persons: dict[str, np.ndarray] = {}
         dest = np.full(len(ids), NO_ZONE, dtype=np.int64)
         dest[chooser_rows] = np.where(np.isnan(chosen), NO_ZONE, chosen).astype(np.int64)

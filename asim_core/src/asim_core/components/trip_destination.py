@@ -422,6 +422,13 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
 
         intermediate = trip_num < trip_count
         stop_fit = StopFit(ctx, day, trips) if fit_day else None
+        kernel = None
+        if plan.kernel:
+            if presample or model is None:
+                raise ValueError(f"{STEP}: destination_kernel needs mode choice logsums, and no presampling")
+            from ..every_zone import steps as every_zone
+
+            kernel = every_zone.Step(ctx, zones, plan)
         if intermediate.any():
             for tnum in range(int(trip_num[intermediate].min()), int(trip_num[intermediate].max()) + 1):
                 rows = np.flatnonzero(intermediate & (trip_num == tnum))
@@ -444,7 +451,11 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
                 chosen = np.full(len(rows), NO_DESTINATION, dtype=np.int64)
                 seg_logsums = np.full(len(rows), np.nan)
                 fit = None if stop_fit is None else (stop_fit, stop_fit.room(tnum, origin, destination)[rows], rows)
-                for purpose in order:  # 1.x: groupby on the category (observed values, category order)
+                if kernel is not None:  # every zone at once, all purposes together
+                    chosen, seg_logsums = every_zone.trip_round(kernel, ctx, ids[rows], cols, order, objs, choice_defs,
+                                                                model, resolved["bound"], alt_col, orig_col, primary_dest,
+                                                                CHANNEL, fit)
+                for purpose in () if kernel is not None else order:  # 1.x: groupby on the category (observed values, category order)
                     sel = np.flatnonzero(cols["primary_purpose"] == purpose)
                     if not len(sel):
                         continue
@@ -472,6 +483,8 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
                     failed[rows[bad]] = True
                     destination[rows[bad]] = NO_DESTINATION
                     origin[nxt[bad]] = origin[rows[bad]]
+        if kernel is not None:
+            kernel.log()
         if stop_fit is not None:
             day.log(ctx.step)
         return destination, origin, failed, logsums

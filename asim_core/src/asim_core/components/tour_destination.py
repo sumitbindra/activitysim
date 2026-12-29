@@ -286,6 +286,13 @@ def tour_destination_component(
         chosen = np.full(len(rows_all), np.nan)
         logsums = np.full(len(rows_all), np.nan)
         orig_pos = ctx.skim_positions(np.asarray(cols[orig_col]))
+        kernel = None
+        if plan.kernel:
+            if presample or model is None:
+                raise ValueError(f"{STEP}: destination_kernel needs mode choice logsums, and no presampling")
+            from ..every_zone import steps as every_zone
+
+            kernel = every_zone.Step(ctx, zones, plan)
         for seg in segments:
             sel = np.flatnonzero(seg_values == seg) if segment_col else np.arange(len(rows_all))
             if not len(sel):
@@ -295,6 +302,14 @@ def tour_destination_component(
             alt_size = size[size > 0]
             if not len(alt_zones):
                 raise ValueError(f"{STEP}: no zone has a size for segment '{seg}'")
+            if kernel is not None:  # every zone at once, in place of 2 to 4
+                who = np.asarray(cols[chooser_id])[sel]
+                persons = {**persons_view_gather(ctx, resolved["persons_view"], who), chooser_id: who}
+                chosen[sel], logsums[sel] = every_zone.tour_segment(
+                    kernel, ctx, tour_ids[sel], {k: np.asarray(v)[sel] for k, v in cols.items()}, persons,
+                    np.asarray(cols[orig_col])[sel], {"size_term": size}, choice_fns[seg], model, resolved["bound"][seg],
+                    seg, periods_for(seg), alt_col, CHANNEL)
+                continue
             # 2. sample (two-zone models: by TAZ first, then MAZs within them)
             if presample:
                 sample = _presample(ctx, sel, tour_ids, cols, np.asarray(cols[orig_col]), alt_zones, alt_size,
@@ -321,6 +336,8 @@ def tour_destination_component(
             chosen[sel] = seg_chosen
             logsums[sel] = plan.logsums(seg_logsums)
 
+        if kernel is not None:
+            kernel.log()
         out = {}
         for name, values in (("destination", chosen), (logsum_column, logsums)):
             if not name:

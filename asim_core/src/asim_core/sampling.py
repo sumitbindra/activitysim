@@ -15,7 +15,8 @@ ways, 1.x's ``sample_method`` (settings.yaml, or a model's own
 With explicit error terms each zone's random numbers stay its own whichever
 other zones can be chosen (``all_zones``), so samples change as little as
 possible between two scenarios. A sample size of 0
-(``disable_destination_sampling``) takes every zone.
+(``disable_destination_sampling``) takes every zone; with ``destination_kernel``
+too, by the quicker way in ``every_zone``.
 """
 
 from __future__ import annotations
@@ -41,6 +42,9 @@ class SamplePlan:
     method: str = "inverse_cdf"
     by_zone: bool = False  # explicit error terms: a zone's random numbers are its own
     raise_logsums: bool = False  # 1.x's bias_location_choice_logsums_for_poisson_sampling
+    kernel: bool = False  # every zone by the compiled loops of ``every_zone`` (destination_kernel)
+    kernel_threads: int = 1
+    kernel_gigabytes: float = 4.0  # room for zone tables, per process; worked out again when it runs out
 
     @property
     def zone_draws(self) -> bool:
@@ -76,7 +80,13 @@ def sample_plan(top: Mapping, settings: Mapping, file: str) -> SamplePlan:
     if method not in METHODS:
         raise ValueError(f"{file}: sample_method '{method}'; it can be {', '.join(METHODS)}")
     size = 0 if top.get("disable_destination_sampling") else int(settings["SAMPLE_SIZE"])
-    return SamplePlan(size, method, explicit, bool(top.get("bias_location_choice_logsums_for_poisson_sampling")))
+    kernel = bool(top.get("destination_kernel"))
+    if kernel and size:
+        raise ValueError("destination_kernel needs disable_destination_sampling: True")
+    if kernel and explicit:
+        raise ValueError("destination_kernel doesn't work with use_explicit_error_terms")
+    return SamplePlan(size, method, explicit, bool(top.get("bias_location_choice_logsums_for_poisson_sampling")), kernel,
+                      int(top.get("destination_kernel_threads", 1)), float(top.get("destination_kernel_gigabytes", 4)))
 
 
 class Sampler:
