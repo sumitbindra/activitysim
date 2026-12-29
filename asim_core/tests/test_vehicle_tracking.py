@@ -552,6 +552,32 @@ def test_1x_escortee_matching_gives_the_chauffeur_the_childs_mode():
     assert modes.tolist() == ["WALK_LOC", "WALK_LOC"]
 
 
+def _who_drives(trips, rides_on, members=(), ages=None, least_age=16):
+    """trips: (trip_id, person_id, tour_id, vehicle_id); members: (tour_id, person_id)"""
+    trips = pd.DataFrame(trips, columns=["trip_id", "person_id", "tour_id", "vehicle_id"]).set_index("trip_id")
+    members = pd.DataFrame(list(members), columns=["tour_id", "person_id"])
+    r = TRIPS.who_drives(trips, rides_on, members, pd.Series(ages, dtype=float), least_age)
+    return [tuple(x) for x in r[["driver_trip_id", "driver_person_id"]].to_numpy().tolist()]
+
+
+def test_an_escorted_child_rides_with_the_parent_who_drives_a_household_car():
+    trips = [(16, 7, 1, 100), (26, 8, 2, -1)]  # the parent's trip, and the child's that goes with it
+    assert _who_drives(trips, [16, 16]) == [(16, 7), (16, 7)]
+    # the parent takes the child in no household car (on foot, by taxi, in someone else's): no driver is known
+    assert _who_drives([(16, 7, 1, -1), (26, 8, 2, -1)], [16, 16]) == [(-1, -1)] * 2
+    # the child's trip the other way, with no parent on it
+    assert _who_drives(trips, [16, 26]) == [(16, 7), (-1, -1)]
+
+
+def test_on_a_joint_tour_someone_old_enough_drives():
+    trips = [(16, 7, 1, 100), (17, 7, 1, -1)]  # a trip in the car, and one on foot
+    members = [(1, 7), (1, 8), (1, 9), (1, 10)]
+    ages = {7: 12, 8: 41, 9: 41, 10: 17}
+    assert _who_drives(trips, [16, 17], members, {**ages, 7: 17}) == [(16, 7), (-1, -1)]  # the row's own person
+    assert _who_drives(trips, [16, 17], members, ages) == [(16, 8), (-1, -1)]  # a child: the oldest
+    assert _who_drives(trips, [16, 17], members, ages, least_age=0) == [(16, 7), (-1, -1)]  # the age rule is off
+
+
 def _car_path_problems(trips: pd.DataFrame, tours: pd.DataFrame) -> dict:
     """An independent check of the final trips: each followed tour's car, trip by trip (subtours inside their
     tour), driven only from where it is, and home at the end. Counts the tours that break each rule."""
@@ -573,6 +599,31 @@ def _car_path_problems(trips: pd.DataFrame, tours: pd.DataFrame) -> dict:
         problems["driven where it isn't"] += bad
         problems["not home at the end"] += (not bad) and car != g["home"].iloc[0]
     return problems
+
+
+def _check_who_drives(out: Path, trips: pd.DataFrame) -> int:
+    """Who drives, against the final trips: a trip that has a household car, its own person (on a joint tour, someone on
+    it old enough); a child on a leg with a parent who does, the parent; nobody else has a driver. The number of
+    children's trips with a parent who drives."""
+    age = pd.read_csv(out / "final_persons.csv").set_index("person_id")["age"]
+    people = pd.read_csv(out / "final_joint_tour_participants.csv").groupby("tour_id")["person_id"].agg(set)
+    drives = trips[trips["vehicle_id"] >= 0]
+    joint = drives["tour_id"].isin(people.index)
+    assert len(drives) and (drives["driver_trip_id"] == drives.index).all()
+    assert (drives["driver_person_id"] == drives["person_id"])[~joint].all()
+    assert all(d in people[t] and age[d] >= 16
+               for t, d in drives.loc[joint, ["tour_id", "driver_person_id"]].itertuples(index=False))
+    legs = ["household_id", "origin", "destination", "depart", "escort_participants"]
+    escort = trips[trips["escort_participants"].notna()].reset_index()
+    child = escort.apply(lambda r: str(r["person_id"]) in str(r["escort_participants"]).split("_"), axis=1)
+    parents = escort[~child & (escort["vehicle_id"] >= 0)]
+    riders = escort[child].merge(parents[[*legs, "trip_id", "person_id"]], on=legs, suffixes=("", "_parent"))
+    riders = riders.set_index("trip_id")
+    assert riders.index.is_unique and (riders["driver_trip_id"] == riders["trip_id_parent"]).all()
+    assert (riders["driver_person_id"] == riders["person_id_parent"]).all()
+    nobody = trips.index.difference(drives.index).difference(riders.index)
+    assert (trips.loc[nobody, ["driver_trip_id", "driver_person_id"]] == -1).all().all()
+    return len(riders)
 
 
 TRACED_TRIPS_HH = 824558  # in the 500-household sample, its drive-alone trips leave from stops the car never reached
@@ -609,6 +660,7 @@ def test_mtc_extended_trips_follow_the_car(tmp_path):
                                        suffixes=("", "_chauffeur"))
     pairs = pairs[tours.loc[pairs["tour_id_chauffeur"], "vehicle_id"].to_numpy() >= 0]
     assert len(pairs) and (pairs["trip_mode"] == pairs["trip_mode_chauffeur"]).all()
+    _check_who_drives(out, trips)
     # the rule is in the log; the traced household's re-chosen trips have the car modes at -999 in the trace
     assert "a trip whose mode needs the car where it isn't" in log and "chooses its mode again" in log
     trace = out / "asim_core" / "trace"
@@ -728,6 +780,7 @@ def test_mtc_extended_school_drop_offs_by_car(tmp_path):
     both = child.merge(trips[aboard][legs + ["trip_mode", "depart_seconds"]], on=legs, suffixes=("", "_adult"))
     assert len(both) and (both["trip_mode"] == both["trip_mode_adult"]).all()
     assert (both["depart_seconds"] == both["depart_seconds_adult"]).all()  # they leave together (TRIP_TIMES)
+    assert _check_who_drives(out, trips) >= len(both)  # and the adult is the child's driver
     # the adult goes on by park and ride, and every car's day works
     rest = trips[trips["tour_id"].isin(trips.loc[aboard, "tour_id"]) & ~aboard]
     assert rest["trip_mode"].isin(transit).any()

@@ -192,6 +192,27 @@ They write `tours.vehicle_id` and `tours.vehicle_tracking` (`kept`,
 tracking.
 They also write `trips.vehicle_id` and `trips.vehicle_tracking` (`drove`,
 `rode`, `chose_again`, `other_car`, `left_behind`, `with_chauffeur`).
+
+Two more columns of `trips` say who drives, where the model knows:
+**`driver_trip_id`**, the trip of the person at the wheel, and
+**`driver_person_id`**, that person.
+
+- A trip that drives a household car (`vehicle_id`) has its own ID and person.
+- A child a parent takes to or from school has the parent's trip and the parent.
+  Both leave at the same time, except the few whose days can't both fit it: go by
+  the driver's. The child's own `vehicle_id` stays -1, so that the car is on the
+  road once.
+- A joint tour's trip is one row for the whole party. The model doesn't say which
+  of them drives, so it's the row's person, or the oldest of the party if that
+  person is under `MINIMUM_DRIVING_AGE`. The others, in
+  `final_joint_tour_participants.csv`, are the passengers.
+- Everyone else has -1: people on foot, by bike or by transit, and passengers whose
+  driver the model doesn't know (most other shared rides, and rides in a car from
+  outside the household).
+
+For a simulation: one car for each trip with a `vehicle_id`, and its passengers are
+the trips with its `driver_trip_id` and, on a joint tour, the rest of the party.
+
 Traced households' re-choices go in the trace files, and the rules go in the
 run's log. `harness/vehicle_days.py` shows a household's cars hour by hour
 from a run's outputs.

@@ -56,6 +56,8 @@ Columns written:
   ``trips.trip_mode_before_tracking``: trip mode choice's choice;
 - ``trips.vehicle_id``: the household car the trip drives (-1: none);
 - ``trips.vehicle_tracking``: what happened, as above;
+- ``trips.driver_trip_id``, ``trips.driver_person_id``: whose trip a trip in a
+  household car goes with, and who drives it (``who_drives``; -1: not known);
 - ``tours.vehicle_back_home``: 1 if the tour's car is home at the end of the
   tour, 0 if not, -1 for tours this step doesn't follow.
 
@@ -82,6 +84,7 @@ STEP = "household_vehicle_tracking_trips"
 
 TRIP_COLUMNS = ["household_id", "tour_id", "trip_num", "outbound", "origin", "destination", "depart", "trip_mode"]
 TOUR_COLUMNS = ["household_id", "tour_category", "origin", "start", "vehicle_id"]
+DRIVER_COLUMNS = ["driver_trip_id", "driver_person_id"]
 LOT = -2  # the car is at a park-and-ride lot
 
 DROVE, RODE, CHOSE_AGAIN, OTHER_CAR, LEFT_BEHIND, WITH_CHAUFFEUR = (
@@ -174,6 +177,29 @@ def chauffeur_trip_modes(trips: pd.DataFrame, chauf_tour_id: pd.Series, modes, c
     pos = trips.index.get_indexer(matched[riders.columns[0]].to_numpy())
     modes[pos] = matched["chauf_mode"].to_numpy(dtype=object)
     return modes
+
+
+def who_drives(trips: pd.DataFrame, rides_on, members: pd.DataFrame | None, ages: pd.Series | None,
+               least_age: float) -> pd.DataFrame:
+    """
+    By trip ID, ``driver_trip_id``, the trip of the person who drives, and ``driver_person_id``, that person: both -1
+    for a trip in no household car. ``trips``: by trip ID, person_id, tour_id and vehicle_id (the household car the
+    trip drives); ``rides_on``: the trip each goes with, an escorted child's the chauffeur's and any other itself.
+    A joint tour's trip is one row for everyone on it (``members``: tour_id, person_id), and the model doesn't say
+    which of them drives: the row's person, or the oldest if that person is under ``least_age`` (``ages``: by person).
+    """
+    person = trips["person_id"].to_numpy(dtype=np.int64)
+    if members is not None and least_age:
+        age = ages.reindex(members["person_id"].to_numpy()).to_numpy(dtype=np.float64)
+        by_age = members.assign(age=-age).sort_values(["tour_id", "age", "person_id"]).drop_duplicates("tour_id")
+        oldest = by_age.set_index("tour_id")["person_id"].reindex(trips["tour_id"].to_numpy())
+        young = ages.reindex(person).to_numpy(dtype=np.float64) < least_age
+        person = np.where(young & oldest.notna().to_numpy(), oldest.fillna(-1).to_numpy(), person).astype(np.int64)
+    rides_on = np.asarray(rides_on, dtype=np.int64)
+    row = trips.index.get_indexer(rides_on)
+    in_car = trips["vehicle_id"].to_numpy()[row] >= 0
+    return pd.DataFrame({"driver_trip_id": np.where(in_car, rides_on, -1),
+                         "driver_person_id": np.where(in_car, person[row], -1)}, index=trips.index)
 
 
 def follow_cars(seq: pd.DataFrame, rechoose, *, drive_modes, shared_modes, transit_drive_modes, all_modes,
@@ -299,6 +325,7 @@ def follow_cars(seq: pd.DataFrame, rechoose, *, drive_modes, shared_modes, trans
 def household_vehicle_tracking_trips(configs_dirs) -> Component:
     _, s = vehicle_settings(configs_dirs)
     shared = s.SHARED_RIDE_MODES
+    least_age = s.MINIMUM_DRIVING_AGE
     drive = s.TRIP_MODES_DRIVING_THE_CAR
     transit_drive = s.TRIP_MODES_DRIVING_TO_TRANSIT
     # the modes that need the car elsewhere, or leave it: taken away (None), or a utility penalty
@@ -325,8 +352,10 @@ def household_vehicle_tracking_trips(configs_dirs) -> Component:
             from asim_core.component import MissingInputError
 
             raise MissingInputError("tours.vehicle_id: household_vehicle_tracking must run before this step")
-        needs = {"trips": set(TRIP_COLUMNS) | ({logsum_column} & trips_have),
+        needs = {"trips": set(TRIP_COLUMNS) | {"person_id"} | ({logsum_column} & trips_have),
                  "tours": set(TOUR_COLUMNS) | ({"parent_tour_id"} & tours_have)}
+        if least_age and "joint_tour_participants" in available:
+            needs |= {"persons": {"age"}, "joint_tour_participants": {"tour_id", "person_id"}}
         as_first_time = dict(available)
         as_first_time["trips"] = trips_have - made_by_mode_choice
         for t, cols in mode_choice.resolve_needs(as_first_time).items():
@@ -335,7 +364,9 @@ def household_vehicle_tracking_trips(configs_dirs) -> Component:
 
     def run(ctx):
         logger.info("%s: %s", STEP, rule)
-        trip_cols = TRIP_COLUMNS + ([logsum_column] if logsum_column in ctx.column_names("trips") else [])
+        trip_cols = [*TRIP_COLUMNS, "person_id"]
+        if logsum_column in ctx.column_names("trips"):
+            trip_cols.append(logsum_column)
         trips = ctx.table_frame("trips", trip_cols)
         tours = ctx.table_frame("tours", TOUR_COLUMNS + ["parent_tour_id"])
         escort = bool(mode_choice.info["resolved"].get("escort"))
@@ -373,6 +404,7 @@ def household_vehicle_tracking_trips(configs_dirs) -> Component:
             status[p] = result["status"].to_numpy(dtype=object)
             car = tours["vehicle_id"].reindex(seq.set_index("trip_id").loc[result.index, "chain"].to_numpy()).to_numpy()
             vehicle[p] = np.where(result["drives"].to_numpy(), car, -1)
+        rides_on = ids
         if escort:  # escorted children's trips take the mode of the chauffeur's trip they ride on
             keys = pd.DataFrame({c: plain(ctx.column("trips", c)) for c in ESCORT_KEYS + ["tour_id"]},
                                 index=pd.Index(ids, name="trip_id"))
@@ -381,12 +413,20 @@ def household_vehicle_tracking_trips(configs_dirs) -> Component:
             status[follow] = WITH_CHAUFFEUR
             vehicle[follow] = -1
             modes = matched
+            rides_on = chauffeur_trip_modes(keys, chauf, ids, seq["trip_id"].to_numpy())
+        members = ages = None
+        if least_age and ctx.has("joint_tour_participants"):
+            members = pd.DataFrame({c: ctx.column("joint_tour_participants", c) for c in ("tour_id", "person_id")})
+            ages = ctx.table_frame("persons", ["age"]).age
+        drivers = who_drives(trips[["person_id", "tour_id"]].assign(vehicle_id=vehicle), rides_on, members, ages,
+                             least_age)
         out = {"trip_mode": pd.Categorical(modes, categories=trips["trip_mode"].cat.categories)
                if isinstance(trips["trip_mode"].dtype, pd.CategoricalDtype) else modes,
                "trip_mode_before_tracking": pd.Categorical(before, categories=trips["trip_mode"].cat.categories)
                if isinstance(trips["trip_mode"].dtype, pd.CategoricalDtype) else before,
                "vehicle_id": vehicle,
-               "vehicle_tracking": pd.Categorical(status, categories=STATUSES)}
+               "vehicle_tracking": pd.Categorical(status, categories=STATUSES),
+               **{c: drivers[c].to_numpy() for c in DRIVER_COLUMNS}}
         if logsum_column in trips.columns:  # declared: written in every process; new for the trips that chose again
             ls = trips[logsum_column].to_numpy(dtype=np.float64).copy()
             again = np.isin(status, [CHOSE_AGAIN, OTHER_CAR, LEFT_BEHIND])
@@ -412,7 +452,7 @@ def household_vehicle_tracking_trips(configs_dirs) -> Component:
                                before[i], modes[i], vehicle[i], status[i]] for i in here])
         return {"trips": out, "tours": {"vehicle_back_home": back}}
 
-    trip_out = ["trip_mode", "trip_mode_before_tracking", "vehicle_id", "vehicle_tracking"]
+    trip_out = ["trip_mode", "trip_mode_before_tracking", "vehicle_id", "vehicle_tracking", *DRIVER_COLUMNS]
 
     def resolve_provides(available):
         return {"trips": trip_out + ([logsum_column] if logsum_column in available.get("trips", ()) else []),

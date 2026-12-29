@@ -26,7 +26,8 @@ settings file from you, `day_state.yaml`, and two more steps in `models`; a run
 without them stops and says what to add. [docs/day_state.md](docs/day_state.md)
 explains both, with example files to start from, and how to run without them on
 purpose (the results are then 1.x's). The trips table also has the second each trip
-leaves and arrives, `depart_seconds` and `arrive_seconds`.
+leaves and arrives, `depart_seconds` and `arrive_seconds`, and, for people who share
+a household car, who drives: `driver_trip_id` and `driver_person_id`.
 
 ### Which branch is which
 
