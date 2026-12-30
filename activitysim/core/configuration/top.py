@@ -627,6 +627,38 @@ class Settings(PydanticBase, extra="allow", validate_assignment=True):
     """
 
     disable_destination_sampling: bool = False
+    """
+    Choose destinations among every zone, instead of among a sample of them.
+
+    This makes destination choice models slower and take more memory, unless
+    :py:attr:`destination_kernel` is also set.
+    """
+
+    destination_kernel: bool = False
+    """
+    Choose among every zone with compiled loops, in much less time and memory.
+
+    .. versionadded:: 1.7
+
+    The choices are the ones that :py:attr:`disable_destination_sampling` makes, which
+    this setting requires. Skims and other values that depend only on zones are worked
+    out once and shared by all choosers, so there is no table with a row for each
+    chooser and zone. The loops are compiled the first time that a machine uses them,
+    not for each model.
+
+    It is for models with one or two zone systems. A model that it can't run stops with a
+    message that says why. Estimation and disaggregate accessibilities use the regular
+    code, and no trace files are written for the choices that the loops make.
+    """
+
+    destination_kernel_gigabytes: float = 4
+    """
+    Memory for the zone tables of :py:attr:`destination_kernel`, for each process.
+
+    .. versionadded:: 1.7
+
+    It is taken only as needed. With less than all tables need, choosers go in groups.
+    """
 
     want_dest_choice_presampling: bool = True
 

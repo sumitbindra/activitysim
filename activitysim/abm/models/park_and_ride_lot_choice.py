@@ -164,6 +164,27 @@ def filter_chooser_to_transit_accessible_destinations(
     return filtered_choosers
 
 
+def remove_missing_tables(
+    state: workflow.State, model_settings: ParkAndRideLotChoiceSettings
+):
+    """Take tables that don't exist off the list of the preprocessor's tables."""
+    if model_settings.preprocessor and model_settings.preprocessor.TABLES:
+        # Need to check whether the table exists in the state.
+        # This can happen if you have preprocessor settings that reference tours
+        # but the tours table doesn't exist yet because you are calculating logsums.
+        # Expressions using these tables need to be written with short-circuiting conditionals
+        # to avoid errors when the table is not present.
+        tables = model_settings.preprocessor.TABLES.copy()
+        for table_name in model_settings.preprocessor.TABLES:
+            if table_name not in state.existing_table_names:
+                logger.debug(
+                    f"Table '{table_name}' not found in state. "
+                    "Removing table from preprocessor list."
+                )
+                tables.remove(table_name)
+        model_settings.preprocessor.TABLES = tables
+
+
 def return_no_choices(state, choosers: pd.DataFrame, original_index=None) -> pd.Series:
     logger.debug(
         "No choosers with transit accessible destinations found. Returning -1 as park-and-ride lot choice."
@@ -283,21 +304,7 @@ def run_park_and_ride_lot_choice(
     )
     locals_dict.update(skims)
 
-    if model_settings.preprocessor and model_settings.preprocessor.TABLES:
-        # Need to check whether the table exists in the state.
-        # This can happen if you have preprocessor settings that reference tours
-        # but the tours table doesn't exist yet because you are calculating logsums.
-        # Expressions using these tables need to be written with short-circuiting conditionals
-        # to avoid errors when the table is not present.
-        tables = model_settings.preprocessor.TABLES.copy()
-        for table_name in model_settings.preprocessor.TABLES:
-            if table_name not in state.existing_table_names:
-                logger.debug(
-                    f"Table '{table_name}' not found in state. "
-                    "Removing table from preprocessor list."
-                )
-                tables.remove(table_name)
-        model_settings.preprocessor.TABLES = tables
+    remove_missing_tables(state, model_settings)
 
     # preprocess choosers
     expressions.annotate_preprocessors(

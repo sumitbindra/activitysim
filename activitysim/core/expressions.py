@@ -17,36 +17,17 @@ from activitysim.core.util import (
 logger = logging.getLogger(__name__)
 
 
-def compute_columns(
+def column_expressions(
     state: workflow.State,
     df: pd.DataFrame,
     model_settings: str | dict | PydanticBase,
     locals_dict: dict | None = None,
     trace_label: str = None,
-) -> pd.DataFrame:
+) -> tuple[pd.DataFrame, dict, str]:
     """
-    Evaluate expressions_spec in context of df, with optional additional pipeline tables in locals
+    The expressions that compute_columns evaluates, what they can name, and a trace label.
 
-    Parameters
-    ----------
-    df : pandas DataFrame
-        or if None, expect name of pipeline table to be specified by DF in model_settings
-    model_settings : dict or str
-        dict with keys:
-            DF - df_alias and (additionally, if df is None) name of pipeline table to load as df
-            SPEC - name of expressions file (csv suffix optional) if different from model_settings
-            TABLES - list of pipeline tables to load and make available as (read only) locals
-        str:
-            name of yaml file in configs_dir to load dict from
-    locals_dict : dict, optional
-        dict of locals (e.g. utility functions) to add to the execution environment
-    trace_label
-
-    Returns
-    -------
-    results: pandas.DataFrame
-        one column for each expression (except temps with ALL_CAP target names)
-        same index as df
+    Parameters are the same as for compute_columns
     """
     if locals_dict is None:
         locals_dict = {}
@@ -134,6 +115,44 @@ def compute_columns(
         _locals_dict["network_los"] = state.get_injectable("network_los")
     except FileNotFoundError:
         pass  # maybe we don't even need the skims
+
+    return expressions_spec, _locals_dict, trace_label
+
+
+def compute_columns(
+    state: workflow.State,
+    df: pd.DataFrame,
+    model_settings: str | dict | PydanticBase,
+    locals_dict: dict | None = None,
+    trace_label: str = None,
+) -> pd.DataFrame:
+    """
+    Evaluate expressions_spec in context of df, with optional additional pipeline tables in locals
+
+    Parameters
+    ----------
+    df : pandas DataFrame
+        or if None, expect name of pipeline table to be specified by DF in model_settings
+    model_settings : dict or str
+        dict with keys:
+            DF - df_alias and (additionally, if df is None) name of pipeline table to load as df
+            SPEC - name of expressions file (csv suffix optional) if different from model_settings
+            TABLES - list of pipeline tables to load and make available as (read only) locals
+        str:
+            name of yaml file in configs_dir to load dict from
+    locals_dict : dict, optional
+        dict of locals (e.g. utility functions) to add to the execution environment
+    trace_label
+
+    Returns
+    -------
+    results: pandas.DataFrame
+        one column for each expression (except temps with ALL_CAP target names)
+        same index as df
+    """
+    expressions_spec, _locals_dict, trace_label = column_expressions(
+        state, df, model_settings, locals_dict, trace_label
+    )
 
     results, trace_results, trace_assigned_locals = assign.assign_variables(
         state,

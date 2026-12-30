@@ -250,6 +250,30 @@ class SimpleChannel(object):
         self.row_states.loc[df.index, "offset"] += n
         return rands
 
+    def reserve_for_df(self, df, step_name, n):
+        """
+        Set aside the next n random numbers for each row in df, to draw them later.
+
+        Subsequent calls for these rows return numbers that come after them.
+
+        Returns
+        -------
+        draw : Callable
+            A function from positions of rows in df to an array like random_for_df's.
+        """
+        offsets = self.row_states.loc[df.index, "offset"].to_numpy(copy=True)
+        self.row_states.loc[df.index, "offset"] += n
+
+        def draw(rows):
+            some = df.iloc[rows]
+            now = self.row_states.loc[some.index, "offset"].to_numpy(copy=True)
+            self.row_states.loc[some.index, "offset"] = offsets[rows]
+            rands = self.random_for_df(some, step_name, n)
+            self.row_states.loc[some.index, "offset"] = now
+            return rands
+
+        return draw
+
     def random_for_df_stable_alt_positions(
         self,
         df,
@@ -941,6 +965,28 @@ class Random(object):
         channel = self.get_channel_for_df(df)
         rands = channel.random_for_df(df, self.step_name, n)
         return rands
+
+    def reserve_for_df(self, df, n):
+        """
+        Set aside the next n random numbers for each row in df, to draw them later.
+
+        This is for numbers that are too many to keep, when others are drawn before they
+        are needed: each row still gets the ones that random_for_df would return now.
+
+        Parameters
+        ----------
+        df : pandas.DataFrame
+            df with index name and values corresponding to a registered channel
+        n : int
+            number of rands per df row
+
+        Returns
+        -------
+        draw : Callable
+            A function from positions of rows in df to an array like random_for_df's.
+        """
+        channel = self.get_channel_for_df(df)
+        return channel.reserve_for_df(df, self.step_name, n)
 
     def random_for_df_stable_alt_positions(
         self,
