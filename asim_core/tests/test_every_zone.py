@@ -217,6 +217,8 @@ RUNS = {  # the examples whose configs it takes, settings, day_state.yaml, house
     "PSRC": (["placeholder_psrc"], {}, AS_1X, 2000),
     "PSRC, explicit error terms": (["placeholder_psrc"], EET, AS_1X, 2000),
     "PSRC, every small zone": (["placeholder_psrc"], {"want_dest_choice_presampling": False}, AS_1X, 1000),
+    # the later rounds close small zones that are full, in some big zones all of them
+    "PSRC, shadow prices by simulation": (["placeholder_psrc"], {"use_shadow_pricing": True}, AS_1X, 2000),
 }
 
 
@@ -242,6 +244,21 @@ def runs(tmp_path_factory):
         given = yaml.safe_load(day.read_text(encoding="utf-8"))
         given.pop("VEHICLES", None)  # (the car steps come after these)
         (w / "day_state.yaml").write_text(yaml.safe_dump(given, sort_keys=False), encoding="utf-8")
+        if "by simulation" in name:
+            prices = yaml.safe_load((configs[0] / "shadow_pricing.yaml").read_text(encoding="utf-8"))
+            jobs = ["work_low", "work_med", "work_high", "work_veryhigh"]
+            prices.update(
+                SHADOW_PRICE_METHOD="simulation",
+                MAX_ITERATIONS=4,
+                LOAD_SAVED_SHADOW_PRICES=False,
+                workplace_segmentation_targets=dict.fromkeys(jobs, "TOTEMP"),
+                school_segmentation_targets={
+                    "university": "COLLFTE",
+                    "highschool": "HSENROLL",
+                    "gradeschool": "AGE0519",
+                },
+            )
+            (w / "shadow_pricing.yaml").write_text(yaml.safe_dump(prices, sort_keys=False), encoding="utf-8")
         folders = [x for c in (w, *configs) for x in ("-c", str(c))] + ["-d", str(EXAMPLES / examples[-1] / "data")]
         done = subprocess.run(
             [sys.executable, "-m", "asim_core", "run", "-w", str(w), *folders, "-o", str(w / "out")],

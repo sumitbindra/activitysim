@@ -730,6 +730,9 @@ def _presample(ctx, sel, tour_ids, cols, orig_zones, alt_zones, alt_size, terms,
                 "prob": np.zeros(0, dtype=np.float64), "pick_count": np.zeros(0, dtype=np.int64)}
 
     row_tour, row_taz, row_prob, rands = taz_draws(ctx, taz_sample, plan, channel, tour_ids, all_tazs)
+    if closing and not plan.size:  # every TAZ: those with all their MAZs closed have none to draw
+        is_open = (maz.groupby(DEST_TAZ)["size_term"].sum() > 0).reindex(row_taz).to_numpy()
+        row_tour, row_taz, row_prob, rands = (x[is_open] for x in (row_tour, row_taz, row_prob, rands))
     return maz_for_taz(row_tour, row_taz, row_prob, rands, maz, max_rows, step)
 
 
