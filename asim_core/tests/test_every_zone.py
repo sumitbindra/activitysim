@@ -7,8 +7,10 @@ every-zone choice.
 import re
 import subprocess
 import sys
+import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -287,6 +289,21 @@ def test_a_run_chooses_the_same_zones_as_asim_cores_own_code(runs, name):
         for c in logsums:
             np.testing.assert_allclose(compiled[table][c], own[table][c], rtol=1e-5, atol=1e-5)
     assert own["trips"].destination_logsum.notna().sum() > 500
+
+
+def test_high_zone_numbers_take_no_more_memory():
+    """Explicit error terms draw a number for every zone number there could be, however few zones there are."""
+    from asim_core.random import StepRandom
+
+    step, ids = Step.__new__(Step), np.arange(1, 1001)
+    step.zones = np.array([3, 500, 29_999])
+    rand = step.random(SimpleNamespace(explicit_error_terms=True, random=StepRandom("test")), "persons", ids)
+    tracemalloc.start()
+    drawn = rand(np.arange(1000))
+    most = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert most < 80e6  # (all at once: 240 MB)
+    np.testing.assert_array_equal(drawn, StepRandom("test").uniform("persons", ids, 30_000)[:, step.zones])
 
 
 def test_it_needs_every_zone_to_be_on_offer():

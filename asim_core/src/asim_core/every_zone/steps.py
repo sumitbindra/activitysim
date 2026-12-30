@@ -12,7 +12,7 @@ from ..components.runtime import TableLookup
 from ..components.trip_destination import PERIOD, SAMPLE_SKIMS
 from . import split
 from .split import CantSplit, Split, Table, form, intern, splitting
-from .tables import Kernel, Nests, Picks, Skims, SmallSkims
+from .tables import DRAWS, Kernel, Nests, Picks, Skims, SmallSkims
 
 logger = logging.getLogger(__name__)
 
@@ -166,8 +166,16 @@ class Step:
         from travellers to their own number for every zone (1.x: by zone ID, whichever zones are on offer)."""
         if not ctx.explicit_error_terms:
             return ctx.random.uniform(channel, ids)[:, 0]
-        draw = ctx.random.uniform_later(channel, ids, int(self.zones.max()) + 1)
-        return lambda travellers: draw(travellers)[:, self.zones]
+        numbers = int(self.zones.max()) + 1  # zone numbers can go far beyond how many zones there are
+        draw, at_once = ctx.random.uniform_later(channel, ids, numbers), max(DRAWS // numbers, 1)
+
+        def rand(travellers):
+            out = np.empty((len(travellers), len(self.zones)))
+            for lo in range(0, len(travellers), at_once):
+                out[lo : lo + at_once] = draw(travellers[lo : lo + at_once])[:, self.zones]
+            return out
+
+        return rand
 
     def log(self):
         k = self.kernel
