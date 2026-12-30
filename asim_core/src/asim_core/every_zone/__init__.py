@@ -4,9 +4,10 @@ Destination choice over every zone, without a sample (settings.yaml: ``destinati
 
 - ``split.py`` finds, in a model's own formulas, the sums of (traveller number) x (zone table) they are made of;
 - ``tables.py`` works out those zone tables, once for all travellers, only for the zones travellers are at;
-- ``kernel.py`` adds them up for every zone, takes the nested logsums and draws a zone: compiled, the same for every
-  model;
+- ``kernel.py`` adds them up for every zone, takes the nested logsums and draws a zone (or, with explicit error terms,
+  takes the one with the largest utility): compiled, the same for every model;
 - ``steps.py`` connects this to the destination steps.
 
+In two-zone models the zones on offer are the big ones, with a small zone drawn in each, or all of the small ones.
 A model it can't do stops the run with a message (``CantSplit``); nothing is approximated. Needs Numba.
 """

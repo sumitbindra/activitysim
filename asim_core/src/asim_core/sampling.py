@@ -83,8 +83,6 @@ def sample_plan(top: Mapping, settings: Mapping, file: str) -> SamplePlan:
     kernel = bool(top.get("destination_kernel"))
     if kernel and size:
         raise ValueError("destination_kernel needs disable_destination_sampling: True")
-    if kernel and explicit:
-        raise ValueError("destination_kernel doesn't work with use_explicit_error_terms")
     return SamplePlan(size, method, explicit, bool(top.get("bias_location_choice_logsums_for_poisson_sampling")),
                       kernel, int(top.get("destination_kernel_threads", 1)),
                       float(top.get("destination_kernel_gigabytes", 4)))

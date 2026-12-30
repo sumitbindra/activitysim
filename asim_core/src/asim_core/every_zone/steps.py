@@ -6,12 +6,13 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 
 from ..components.runtime import TableLookup
 from ..components.trip_destination import PERIOD, SAMPLE_SKIMS
 from . import split
 from .split import CantSplit, Split, Table, form, intern, splitting
-from .tables import Kernel, Nests
+from .tables import Kernel, Nests, Picks, Skims, SmallSkims
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +27,8 @@ LOGSUMS = [Table(intern("logsum", leg), _no_values) for leg in range(2)]
 class Columns(dict):
     """The travellers' columns as Splits, made when a formula first reads them."""
 
-    def __init__(self, columns, varying, zones):
-        super().__init__({varying: Split.table(Table(intern("zone"), lambda env: zones))})
+    def __init__(self, columns, varying, zones, small=False):
+        super().__init__({varying: Split.table(Table(intern("zone"), lambda env: zones, small=small))})
         self.columns = columns
 
     def __missing__(self, name):
@@ -55,7 +56,11 @@ class LandUse:
         if len(ids.terms) != 1 or ids.terms[0].who or ids.terms[0].table.key != intern("zone"):
             raise CantSplit(f"{table}.{column} looked up for something other than a zone")
         return Split.table(
-            Table(intern("t", table, column), lambda env: np.asarray(self.tables(table, column, self.zones)))
+            Table(
+                intern("t", table, column),
+                lambda env: np.asarray(self.tables(table, column, self.zones)),
+                small=ids.terms[0].table.small,
+            )
         )
 
     def __getattr__(self, name):
@@ -75,38 +80,94 @@ class LandUse:
         return look
 
 
-def skim_table(name, by_period, row, to_row, period=None, how="get"):
-    """A skim from the traveller's zone `row` to each zone, or (`to_row`) from each zone to `row`. `period`: a fixed one
-    instead of the travellers'. `how`: asim_core's 'reverse' (the other way) and 'max' (the larger of the two)."""
-    if how == "max":
-        return np.maximum(
-            skim_table(name, by_period, row, not to_row, period), skim_table(name, by_period, row, to_row, period)
-        )
-    if how == "reverse":
-        to_row = not to_row
-
-    def values(env):
-        return env.skim(name, (period or env.period) if by_period else None, row, to_row)
-
-    return Split.table(Table(intern("skim", name, by_period, row, to_row, period), values, row=row))
-
-
 class Step:
-    """A destination step's shared parts: the kernel and the zones."""
+    """A destination step's shared parts: the kernel and the zones. In two-zone models these are the small ones; with
+    `presample` (1.x's want_dest_choice_presampling) a traveller chooses among one of them in each big zone.
+    `big_zones`: all of these, in the order explicit error terms number them (1.x's full_taz_index)."""
 
-    def __init__(self, ctx, zones, plan):
-        self.zones = np.asarray(zones)
-        if ctx.explicit_error_terms:
-            raise CantSplit("explicit error terms: a random number per zone, not one per traveller")
+    def __init__(self, ctx, zones, plan, presample=False, big_zones=None):
+        self.zones, self.plan, self.presample = np.asarray(zones), plan, presample
+        self.two_zone = two = ctx._skims if ctx.two_zone else None
         if not np.array_equal(ctx.skim_positions(self.zones), np.arange(len(self.zones))):
             raise CantSplit("zones in another order than the skims")
+        if two is not None and (np.diff(self.zones) < 0).any():
+            raise CantSplit("small zones (MAZ) that are not in the order of their numbers")
+        big = two.taz if two is not None else ctx._skims
+        skims = Skims(
+            lambda name, period: big[name if period is None else f"{name}__{period}"],
+            len(self.zones) if two is None else big.shape[1],
+        )
         self.kernel = Kernel(
-            lambda name, period: ctx._skims[name if period is None else f"{name}__{period}"],
-            len(self.zones),
+            skims if two is None else {False: skims, True: SmallSkims(two)},
             plan.kernel_threads,
             plan.kernel_gigabytes,
+            None if two is None else np.asarray(two.taz_positions, dtype=np.int64),
+            presample,
         )
         self.seconds, self.choices = {"formulas": 0.0}, 0
+        if presample:
+            self.big_draws = two.taz.positions(pd.unique(ctx.taz_of(self.zones)) if big_zones is None else big_zones)
+
+    def skim_table(self, name, by_period, row, to_row, period=None, how="get"):
+        """A skim from the traveller's zone `row` to each zone, or (`to_row`) from each zone to `row`. `period`: a fixed
+        one instead of the travellers'. `how`: asim_core's 'reverse' (the other way) and 'max' (the larger of both)."""
+        if how == "max":
+            return np.maximum(
+                self.skim_table(name, by_period, row, not to_row, period),
+                self.skim_table(name, by_period, row, to_row, period),
+            )
+        if how == "reverse":
+            to_row = not to_row
+
+        def values(env):
+            return env.skim(name, (period or env.period) if by_period else None, row, to_row)
+
+        key = intern("skim", name, by_period, row, to_row, period)
+        return Split.table(Table(key, values, row=row, small=self.by_small_zone(name)))
+
+    def by_small_zone(self, name):
+        """Whether a skim has distances of its own between small zones (network_los.yaml's maz_to_maz)."""
+        return self.two_zone is not None and name in self.two_zone.sparse
+
+    def by_zone(self, name, values):
+        """A column with a value per zone on offer. (Its key has the values in it: shadow prices change by round.)"""
+        values = np.asarray(values, dtype=np.float64)
+        key = intern("zone column", name, values.tobytes())
+        return Split.table(Table(key, lambda env: values, small=self.two_zone is not None))
+
+    def picks(self, ctx, channel, ids, sizes, kind, offered=None):
+        """The small zones to choose among, one in each big zone, with the random numbers 1.x draws them with (its
+        choose_MAZ_for_TAZ, every big zone being in the sample). `sizes`: a column per kind of size; `offered`: the
+        small zones whose big zones get a random number (those with a size)."""
+        if not self.presample:
+            return None
+        big_of, n_big = self.kernel.big_of, self.kernel.n
+        out = Picks(big_of, n_big, sizes, kind)
+        in_order = np.argsort(self.two_zone.taz.zone_ids[:n_big], kind="stable")  # 1.x: by the big zones' numbers
+        if self.plan.zone_draws:  # explicit error terms: each big zone has a number of its own
+            draw = ctx.random.uniform_later(channel, ids, len(self.big_draws))
+            place = np.zeros(n_big, np.int64)
+            place[self.big_draws] = np.arange(len(self.big_draws))
+            out.which = lambda who: draw(who)[:, place]
+            return out
+        has = out.has if offered is None else np.zeros((n_big, 1), bool)
+        if offered is not None:
+            has[big_of[offered], 0] = True
+        place, count = np.zeros((sizes.shape[1], n_big), np.int64), has.sum(axis=0)
+        for k in range(sizes.shape[1]):
+            mine = in_order[has[in_order, k]]
+            place[k, mine] = np.arange(len(mine))
+        draw = ctx.random.uniform_later(channel, ids, int(count[np.unique(kind)].max()))
+        out.which = lambda who: np.take_along_axis(draw(who), place[kind[who]], axis=1)
+        return out
+
+    def random(self, ctx, channel, ids):
+        """What the choice is made with: each traveller's next random number, or with explicit error terms a function
+        from travellers to their own number for every zone (1.x: by zone ID, whichever zones are on offer)."""
+        if not ctx.explicit_error_terms:
+            return ctx.random.uniform(channel, ids)[:, 0]
+        draw = ctx.random.uniform_later(channel, ids, int(self.zones.max()) + 1)
+        return lambda travellers: draw(travellers)[:, self.zones]
 
     def log(self):
         k = self.kernel
@@ -129,11 +190,11 @@ class Step:
             raise CantSplit("mode choice with park-and-ride lots, or skims between other zones than the trip's ends")
         seg = model.segments[segment]
         nests = Nests(model.alternatives, seg["nests"])
-        c = Columns(columns, varying, self.zones)
+        c = Columns(columns, varying, self.zones, self.two_zone is not None)
 
         def s(accessor, name, how="get"):
             a, b, period = model.skim_wrappers[accessor]
-            return skim_table(
+            return self.skim_table(
                 name, period is not None, row, a == one_way, periods[period] if periods and period else None, how
             )
 
@@ -188,25 +249,29 @@ def take_logsums(terms, n, n_legs):
 class Sizes:
     """1.x's size_terms.get(zone, purpose) with every zone on offer."""
 
-    def __init__(self, sizes, zones):
+    def __init__(self, sizes, zones, small=False):
         self.values = sizes.values[np.searchsorted(sizes.zones, zones)]
-        self.columns = sizes.column_positions
+        self.columns, self.small = sizes.column_positions, small
 
     def get(self, zone, purpose):
-        column = self.columns(purpose.number())
-        return Split(
-            [
-                split.Term(
-                    1.0,
-                    ((intern("purpose", purpose.key(), int(j)), column == j),),
-                    Table(intern("size", int(j)), lambda env, j=j: self.values[:, j]),
-                )
-                for j in np.unique(column)
-            ]
-        )
+        return by_kind("size", self.columns(purpose.number()), self.values, self.small)
 
 
-def minutes_form(fit, n):
+def by_kind(name, kind, values, small):
+    """A column of `values` for each traveller, by their kind."""
+    return Split(
+        [
+            split.Term(
+                1.0,
+                ((intern("kind", kind.tobytes(), int(j)), kind == j),),
+                Table(intern(name, int(j), values[:, j].tobytes()), lambda env, j=j: values[:, j], small=small),
+            )
+            for j in np.unique(kind)
+        ]
+    )
+
+
+def minutes_form(step, fit, n):
     """asim_core's day_state.StopFit: the minutes to the stop, and outbound from there on, by the tour's mode."""
     if fit is None:
         return split.Form(n), np.full(n, np.inf)
@@ -224,19 +289,13 @@ def minutes_form(fit, n):
         cfg = travel.spec.get(mode[first]) or travel.spec[travel.default]
         for row, to_row in [("o", False)] + ([("p", True)] if out else []):
             skims = sum(
-                skim_table(s, s not in travel.no_period, row, to_row, travel.labels[j])
+                step.skim_table(s, s not in travel.no_period, row, to_row, travel.labels[j])
                 for s in (cfg.skims or (cfg.outbound if out else cfg.inbound))
             )
             terms.append(
                 (1.0, Split.column(intern("case", name), mine) * (skims * cfg.scale + cfg.plus + stop_fit.day.dwell))
             )
     return form(n, terms), room
-
-
-def by_zone(name, values):
-    """A column with one value per zone on offer. (Its key has the values in it: shadow prices change by round.)"""
-    values = np.asarray(values, dtype=np.float64)
-    return Split.table(Table(intern("zone column", name, values.tobytes()), lambda env: values))
 
 
 def tour_segment(
@@ -255,12 +314,13 @@ def tour_segment(
     alt_col,
     channel,
     draw=True,
+    closed=None,
 ):
     """A zone for each chooser of one segment, out of all of them: what asim_core's _sample, _logsums and _choose do for
     tours' destinations, workplaces and schools (``draw=False``: only the logsums, and no random number used).
 
     `zone_columns`: numbers per zone (or one for all) the destination utility reads (size_term, shadow prices).
-    `periods`: the hours tours are taken to start and end at."""
+    `periods`: the hours tours are taken to start and end at. `closed`: the small zones shadow pricing has closed."""
     t0 = time.perf_counter()
     n, rows = len(ids), {"o": ctx.skim_positions(np.asarray(orig_zones, dtype=np.int64))}
     out_p, in_p = periods
@@ -273,6 +333,11 @@ def tour_segment(
         "prob": np.ones(n),
         "pick_count": np.ones(n),
     }
+    size = np.asarray(zone_columns["size_term"], dtype=np.float64)
+    offered = size > 0
+    if step.presample and closed is not None:
+        size = np.where(closed, 0.0, size)
+    picks = step.picks(ctx, channel, ids, size[:, None], np.zeros(n, np.int64), offered)
     pre = bound.preprocessor
     draws = ctx.random.normal(channel, ids, pre.n_random) if pre is not None and pre.n_random else None
     nests, forms = step.mode_utilities(
@@ -289,16 +354,23 @@ def tour_segment(
         "dest",
         {"out_period": labels[0], "in_period": labels[1]},
     )
-    rand = ctx.random.uniform(channel, ids)[:, 0] if draw else np.zeros(n)
+    rand = step.random(ctx, channel, ids) if draw else np.zeros(n)
 
-    c = Columns(columns, alt_col, step.zones)
+    c = Columns(columns, alt_col, step.zones, step.two_zone is not None)
     c["mode_choice_logsum"] = Split.table(LOGSUMS[0])
     c["prob"] = c["pick_count"] = 1.0  # every zone is there once: no sampling to correct for
+    if picks is not None:  # but for the small zones' shares of their big ones
+        c["prob"] = step.by_zone("prob", np.where(offered, picks.shares[:, 0], 1.0))
     for name, values in zone_columns.items():
-        c[name] = by_zone(name, values) if np.ndim(values) else float(values)
+        c[name] = step.by_zone(name, values) if np.ndim(values) else float(values)
     fn, coefs, _ = choice_terms
-    values = splitting(fn)(c, n, None, lambda accessor, name, how="get": skim_table(name, False, "o", False, how=how))
-    weight, least, rest = take_logsums(list(zip(coefs, values, strict=True)), n, 1)
+    values = splitting(fn)(
+        c, n, None, lambda accessor, name, how="get": step.skim_table(name, False, "o", False, how=how)
+    )
+    terms = list(zip(coefs, values, strict=True))
+    if not offered.all():  # 1.x offers only the zones with a size, whether or not the formulas rule the others out
+        terms.append((-999.0, step.by_zone("no size", ~offered)))
+    weight, least, rest = take_logsums(terms, n, 1)
     base, minutes = form(n, rest), split.Form(n)
     step.seconds["formulas"] += time.perf_counter() - t0
 
@@ -306,7 +378,7 @@ def tour_segment(
     forms, base, minutes, rows = [some(f, i) for f in forms], some(base, i), some(minutes, i), {"o": rows["o"][i]}
     step.kernel.prepare(None, [(forms + [base, minutes], rows)])
     at, ls = step.kernel.choose(
-        None, nests, [forms], base, minutes, rows, weight[i], np.full(n, np.inf), rand[i], least
+        None, nests, [forms], base, minutes, rows, weight[i], np.full(n, np.inf), drawn(rand, i), least, some(picks, i)
     )
     chosen, logsum = np.empty(n), np.empty(n)
     chosen[i], logsum[i] = np.where(at < 0, np.nan, step.zones[at]), np.where(at < 0, np.nan, ls)
@@ -364,7 +436,7 @@ def trip_round(
     step.seconds["formulas"] += time.perf_counter() - t0
     for period in np.unique(period_of):  # one period's zone tables at a time
         groups = []
-        for sel, (nests, legs, base, minutes, rows, *numbers, least) in calls:
+        for sel, (nests, legs, base, minutes, rows, weight, room, rand, least, picks) in calls:
             i = np.flatnonzero(period_of[sel] == period)
             if len(i):
                 i = i[np.argsort(rows["o"][i], kind="stable")]  # stops from the same zone read the same rows
@@ -376,8 +448,11 @@ def trip_round(
                         some(base, i),
                         some(minutes, i),
                         {k: v[i] for k, v in rows.items()},
-                        *(v[i] for v in numbers),
+                        weight[i],
+                        room[i],
+                        drawn(rand, i),
                         least,
+                        some(picks, i),
                     )
                 )
         step.kernel.prepare(
@@ -400,7 +475,11 @@ def trip_utilities(
 ):
     """What the kernel needs for one purpose's stops: the modes' utilities for both legs, the rest of the destination
     utility, and the minutes, each as a Form."""
-    n = len(ids)
+    n, small, picks = len(ids), step.two_zone is not None, None
+    sizes = Sizes(objs.size_terms, step.zones, small)
+    if step.presample:
+        kind = sizes.columns(np.asarray(columns["purpose"], dtype=object))
+        picks = step.picks(ctx, channel, ids, sizes.values.astype(np.float64), kind)
     columns = {**columns, "prob": np.ones(n), "pick_count": np.ones(n)}
     rows = {
         "o": ctx.skim_positions(columns[orig_col].astype(np.int64)),
@@ -414,11 +493,13 @@ def trip_utilities(
             ctx, model, bound[name], purpose, columns, n, leg, row, draws, alt_col, varies
         )
         legs.append(forms)
-    rand = ctx.random.uniform(channel, ids)[:, 0]
+    rand = step.random(ctx, channel, ids)
 
-    c = Columns(columns, alt_col, step.zones)
+    c = Columns(columns, alt_col, step.zones, small)
     c.update(od_logsum=Split.table(LOGSUMS[0]), dp_logsum=Split.table(LOGSUMS[1]))
     c["prob"] = c["pick_count"] = 1.0  # every zone is there once: no sampling to correct for
+    if picks is not None:  # but for the small zones' shares of their big ones
+        c["prob"] = by_kind("prob", kind, np.where(picks.shares > 0, picks.shares, 1.0), small)
 
     def s(accessor, name):
         a, b, period = SAMPLE_SKIMS[accessor]
@@ -429,19 +510,29 @@ def trip_utilities(
                 Table(
                     intern("skim between", name, period is not None, a, b),
                     row=split.PAIR,
+                    small=step.by_small_zone(name),
                     fn=lambda env: env.between(name, env.period if period else None, a, b),
                 )
             )
-        return skim_table(name, period is not None, b if a == "d" else a, to_row=(a == "d"))
+        return step.skim_table(name, period is not None, b if a == "d" else a, to_row=(a == "d"))
 
     fn, coefs, _ = choice_terms
-    values = splitting(fn)(c, n, SimpleNamespace(size_terms=Sizes(objs.size_terms, step.zones)), s)
+    values = splitting(fn)(c, n, SimpleNamespace(size_terms=sizes), s)
     weight, least, rest = take_logsums(list(zip(coefs, values, strict=True)), n, 2)
-    minutes, room = minutes_form(fit, n)
-    return nests, legs, form(n, rest), minutes, rows, weight, room, rand, least
+    minutes, room = minutes_form(step, fit, n)
+    return nests, legs, form(n, rest), minutes, rows, weight, room, rand, least, picks
+
+
+def drawn(rand, i):
+    """The random numbers of travellers `i`, as `Step.random` gives everyone's."""
+    return (lambda travellers: rand(i[travellers])) if callable(rand) else rand[i]
 
 
 def some(f, i):
+    if f is None:
+        return None
+    if isinstance(f, Picks):
+        return f.of(i)
     out = split.Form(len(i))
     out.const, out.slots = f.const[i], [(x[i], recipe) for x, recipe in f.slots]
     return out

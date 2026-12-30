@@ -161,6 +161,17 @@ class StepRandom:
 
     DRAWS_AT_ONCE = 1 << 22  # 32 MB
 
+    def uniform_later(self, channel: str, ids, n: int):
+        """
+        What ``uniform(channel, ids, n)`` would give, drawn some IDs at a
+        time: a function from the IDs' positions in ``ids`` to their rows.
+        Each stream moves on by ``n`` at once.
+        """
+        ids = _unique(ids)
+        current = self.positions.take(channel, ids, n)
+        seeds = row_seeds(self.base_seed, channel, self.step, ids)
+        return lambda rows: self._draw(seeds[rows], current[rows], n)
+
     def skip(self, channel: str, ids, n: int) -> None:
         """Move each ID's stream on by ``n`` draws without drawing them, as if they had been drawn."""
         self.positions.take(channel, _unique(ids), n)

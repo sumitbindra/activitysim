@@ -288,11 +288,11 @@ def tour_destination_component(
         orig_pos = ctx.skim_positions(np.asarray(cols[orig_col]))
         kernel = None
         if plan.kernel:
-            if presample or model is None:
-                raise ValueError(f"{STEP}: destination_kernel needs mode choice logsums, and no presampling")
+            if model is None:
+                raise ValueError(f"{STEP}: destination_kernel needs mode choice logsums")
             from ..every_zone import steps as every_zone
 
-            kernel = every_zone.Step(ctx, zones, plan)
+            kernel = every_zone.Step(ctx, zones, plan, presample)
         for seg in segments:
             sel = np.flatnonzero(seg_values == seg) if segment_col else np.arange(len(rows_all))
             if not len(sel):

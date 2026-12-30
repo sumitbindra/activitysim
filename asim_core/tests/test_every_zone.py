@@ -16,13 +16,16 @@ import pytest
 import yaml
 from asim_core.every_zone import split
 from asim_core.every_zone.split import PAIR, CantSplit, Split, Table, intern
-from asim_core.every_zone.steps import LOGSUMS, skim_table, take_logsums
+from asim_core.every_zone.steps import LOGSUMS, Step, take_logsums
+from asim_core.every_zone.tables import Skims
 
 HERE = Path(__file__).resolve().parent
 DOCS = HERE.parent / "docs"
 EXAMPLES = HERE.parents[1] / "activitysim" / "examples"
+AS_1X = HERE / "as_1x" / "day_state.yaml"
 OVER_EVERY_ZONE = {"disable_destination_sampling": True}
 COMPILED = {**OVER_EVERY_ZONE, "destination_kernel": True}
+EET = {"use_explicit_error_terms": True}
 
 RNG = np.random.default_rng(3)
 N, ZONES = 300, 40
@@ -44,11 +47,16 @@ IN_FULL = {
 }
 
 
+SKIMS = Skims(lambda name, period: DIST, ZONES)
+
+
 def _splits():
+    step = Step.__new__(Step)
+    step.two_zone = None
     return {
         **{k: Split.column(intern("test", k), v) for k, v in WHO.items()},
-        "od": skim_table("DIST", False, "o", False),
-        "dp": skim_table("DIST", False, "p", True),
+        "od": step.skim_table("DIST", False, "o", False),
+        "dp": step.skim_table("DIST", False, "p", True),
         "op": Split.table(Table(intern("test", "op"), lambda env: env.between("DIST", None, "o", "p"), row=PAIR)),
         "area": Split.table(Table(intern("test", "area"), lambda env: AREA)),
     }
@@ -56,7 +64,7 @@ def _splits():
 
 def _values(value):
     """A Split's numbers for every traveller and zone, as the compiled loops add them up."""
-    env, total = split.Env(lambda name, period: DIST, None, {"o": FROM, "p": TO}, ZONES), np.zeros((N, ZONES))
+    env, total = split.Env(SKIMS, None, {"o": FROM, "p": TO}, ZONES), np.zeros((N, ZONES))
     for t in value.terms:
         who = np.broadcast_to(split._product(t.who) if t.who else 1.0, (N,))[:, None]
         table = t.table.values(env) if t.table is not None else 1.0
@@ -79,6 +87,10 @@ def _values(value):
         "np.where(outbound & (od < dp), op, np.log(op))",
         "np.where((age > 40) | (od > 20), od * age, -1)",
         "np.clip(od, 2, 9) * age",
+        "np.isin(trip_num, [1, 2]) & np.isin(area, [1, 4])",
+        "np.where((od > 25) | (od < 2) | (area == 3) | (area == 5) | ((od > 9) & (od < 11)), age, 1)",
+        # agencies' discounts, each on the fare after the one before (SEMCOG's): twice the pieces with every one
+        " * ".join(["od", *(f"np.where((area == {i}) & (trip_num != {i}), age * 0.0{i + 1}, 1)" for i in range(6))]),
     ],
 )
 def test_a_formula_split_gives_the_same_numbers(formula):
@@ -143,7 +155,47 @@ def test_a_utility_that_is_no_number_stops_the_run():
     """The compiled loops would take the zone as impossible, without a word."""
     recipe = split.form(N, [(1.0, np.log(_splits()["od"] - 10))]).slots[0][1]
     with pytest.raises(CantSplit, match="NaN"):
-        split.cook(recipe, split.Env(lambda name, period: DIST, None, np.arange(4), ZONES))
+        split.cook(recipe, split.Env(SKIMS, None, np.arange(4), ZONES))
+
+
+def test_rules_with_many_kinds_of_travellers_together_are_taken_one_by_one():
+    """65 kinds of travellers or more, by the rules they share; each rule on its own has two."""
+    s, od = _splits(), IN_FULL["od"]
+    ages = [Split.column(intern("test", "age", k), WHO["age"] // 2**k % 2 == 1) for k in range(7)]
+    rules = [(-999.0, a & (s["od"] > 20 + k)) for k, a in enumerate(ages)] + [(-999.0, s["trip_num"] == 2)]
+    out = split.form(N, [(1.0, s["od"]), *rules])
+    env, got = split.Env(SKIMS, None, {"o": FROM, "p": TO}, ZONES), np.repeat(out.const[:, None], ZONES, axis=1)
+    for x, recipe in out.slots:
+        table = np.broadcast_to(split.cook(recipe, env)[0], (N, ZONES))
+        got += np.where(x[:, None] == 0, 0.0, x[:, None] * table)
+    away = (WHO["trip_num"] == 2)[:, None] | np.any(
+        [(WHO["age"] // 2**k % 2 == 1)[:, None] & (od > 20 + k) for k in range(7)], axis=0
+    )
+    np.testing.assert_array_equal(got < -1e6, away)
+    np.testing.assert_allclose(got[~away], od[~away], rtol=1e-5)
+
+
+def test_a_small_zone_is_drawn_in_each_big_one_by_size():
+    pytest.importorskip("numba")
+    from asim_core.every_zone import kernel
+    from asim_core.every_zone.tables import Picks
+
+    big_of = np.array([2, 0, 0, 2, 2, 1, 3])  # big zone 1's only small one has no size, nor has any in 4
+    sizes = np.array([[1.0, 0], [3, 0], [1, 5], [0, 5], [3, 5], [0, 5], [2, 0]])
+    picks = Picks(big_of, 5, sizes, np.repeat([0, 1], 4000))
+    draws = np.random.default_rng(1).random((8000, 5))
+    picks.which = lambda who: draws[who]
+    picked = picks.draw(kernel, np.arange(8000))
+    for kind, mine in enumerate((picked[:4000], picked[4000:])):
+        for d in range(5):
+            total = sizes[big_of == d, kind].sum()
+            if total == 0:
+                assert (mine[:, d] == -1).all()
+                continue
+            share = np.bincount(mine[:, d], minlength=7) / 4000
+            np.testing.assert_allclose(share, np.where(big_of == d, sizes[:, kind] / total, 0), atol=0.03)
+            np.testing.assert_allclose(picks.shares[big_of == d, kind], sizes[big_of == d, kind] / total)
+    assert picks.has.tolist() == [[True, True], [False, True], [True, True], [True, False], [False, False]]
 
 
 def test_zones_are_ruled_out_by_logsum_only_where_the_spec_says_so():
@@ -154,52 +206,45 @@ def test_zones_are_ruled_out_by_logsum_only_where_the_spec_says_so():
     assert all(t.table is None and t.w == 0 for _, value in rest for t in value.terms)
 
 
+RUNS = {  # the examples whose configs it takes, settings, day_state.yaml, households
+    "MTC, shadow prices": (["prototype_mtc"], {"use_shadow_pricing": True}, AS_1X, 0),  # (these need everyone)
+    # both ends of the way in the stops' formulas
+    "ARC, day settings": (["prototype_arc"], {}, DOCS / "day_state_arc.yaml", 2000),
+    "ARC, explicit error terms": (["prototype_arc"], EET, DOCS / "day_state_arc.yaml", 2000),
+    # disaggregate accessibility, and formulas that pandas evaluates
+    "MTC extended": (["prototype_mtc_extended", "prototype_mtc"], {}, AS_1X, 500),
+    # two zones: a small one drawn in each big one, or every small one
+    "PSRC": (["placeholder_psrc"], {}, AS_1X, 2000),
+    "PSRC, explicit error terms": (["placeholder_psrc"], EET, AS_1X, 2000),
+    "PSRC, every small zone": (["placeholder_psrc"], {"want_dest_choice_presampling": False}, AS_1X, 1000),
+}
+
+
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory):
-    """Examples over every zone, by asim_core's own code and by the compiled loops: MTC's with shadow prices, ARC's with
-    its day_state.yaml, whose stop formulas need both ends of the way, and MTC extended, with disaggregate accessibility
-    and formulas that pandas evaluates."""
+    """Each of RUNS over every zone, by asim_core's own code and by the compiled loops."""
     folder = tmp_path_factory.mktemp("every_zone")
 
     def run(name, examples, settings, day, sample):
-        w = folder / name
+        w = folder / name.replace(", ", "_").replace(" ", "_")
         w.mkdir()
-        models = yaml.safe_load((EXAMPLES / examples[0] / "configs" / "settings.yaml").read_text(encoding="utf-8"))[
-            "models"
-        ]
+        configs = [EXAMPLES / e / "configs" for e in examples]
+        models = yaml.safe_load((configs[0] / "settings.yaml").read_text(encoding="utf-8"))["models"]
         models = models[: models.index("trip_destination") + 1] + ["write_tables"]
-        (w / "settings.yaml").write_text(
-            yaml.safe_dump(
-                {
-                    "inherit_settings": True,
-                    "households_sample_size": sample,
-                    "multiprocess": False,
-                    "models": models,
-                    **settings,
-                },
-                sort_keys=False,
-            ),
-            encoding="utf-8",
-        )
+        settings = {
+            "inherit_settings": True,
+            "households_sample_size": sample,
+            "multiprocess": False,
+            "models": models,
+            **settings,
+        }
+        (w / "settings.yaml").write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
         given = yaml.safe_load(day.read_text(encoding="utf-8"))
         given.pop("VEHICLES", None)  # (the car steps come after these)
         (w / "day_state.yaml").write_text(yaml.safe_dump(given, sort_keys=False), encoding="utf-8")
-        folders = [x for e in examples for x in ("-c", str(EXAMPLES / e / "configs"))]
-        folders += ["-d", str(EXAMPLES / examples[-1] / "data")]
+        folders = [x for c in (w, *configs) for x in ("-c", str(c))] + ["-d", str(EXAMPLES / examples[-1] / "data")]
         done = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "asim_core",
-                "run",
-                "-w",
-                str(w),
-                "-c",
-                str(w),
-                *folders,
-                "-o",
-                str(w / "out"),
-            ],
+            [sys.executable, "-m", "asim_core", "run", "-w", str(w), *folders, "-o", str(w / "out")],
             capture_output=True,
             text=True,
         )
@@ -207,23 +252,18 @@ def runs(tmp_path_factory):
         return {t: pd.read_csv(w / "out" / f"final_{t}.csv", low_memory=False) for t in ("persons", "tours", "trips")}
 
     pytest.importorskip("numba")
-    prices, as_1x = {"use_shadow_pricing": True}, HERE / "as_1x" / "day_state.yaml"
     with ThreadPoolExecutor(2) as pool:
         jobs = {
-            (examples[0], how): pool.submit(run, f"{examples[0]}_{how}", examples, {**settings, **extra}, day, sample)
-            for examples, extra, day, sample in (
-                (["prototype_mtc"], prices, as_1x, 0),  # (shadow prices need everyone)
-                (["prototype_arc"], {}, DOCS / "day_state_arc.yaml", 2000),
-                (["prototype_mtc_extended", "prototype_mtc"], {}, as_1x, 500),
-            )
+            (name, how): pool.submit(run, f"{name}_{how}", examples, {**settings, **extra}, day, sample)
+            for name, (examples, extra, day, sample) in RUNS.items()
             for how, settings in (("own", OVER_EVERY_ZONE), ("compiled", COMPILED))
         }
         return {name: job.result() for name, job in jobs.items()}
 
 
-@pytest.mark.parametrize("example", ["prototype_mtc", "prototype_arc", "prototype_mtc_extended"])
-def test_a_run_chooses_the_same_zones_as_asim_cores_own_code(runs, example):
-    own, compiled = runs[example, "own"], runs[example, "compiled"]
+@pytest.mark.parametrize("name", RUNS)
+def test_a_run_chooses_the_same_zones_as_asim_cores_own_code(runs, name):
+    own, compiled = runs[name, "own"], runs[name, "compiled"]
     for table in own:
         logsums = [c for c in own[table] if c.endswith("logsum")]
         pd.testing.assert_frame_equal(compiled[table].drop(columns=logsums), own[table].drop(columns=logsums))
@@ -232,10 +272,9 @@ def test_a_run_chooses_the_same_zones_as_asim_cores_own_code(runs, example):
     assert own["trips"].destination_logsum.notna().sum() > 500
 
 
-def test_what_it_cant_do_stops_with_a_message():
+def test_it_needs_every_zone_to_be_on_offer():
     from asim_core.sampling import sample_plan
 
     with pytest.raises(ValueError, match="disable_destination_sampling"):
         sample_plan({"destination_kernel": True}, {"SAMPLE_SIZE": 30}, "trip_destination.yaml")
-    with pytest.raises(ValueError, match="use_explicit_error_terms"):
-        sample_plan({**COMPILED, "use_explicit_error_terms": True}, {"SAMPLE_SIZE": 30}, "trip_destination.yaml")
+    assert sample_plan({**COMPILED, **EET}, {"SAMPLE_SIZE": 30}, "trip_destination.yaml").kernel

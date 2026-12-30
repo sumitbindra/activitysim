@@ -424,11 +424,11 @@ def trip_destination_model(configs_dirs: Sequence[str | Path], settings_file: st
         stop_fit = StopFit(ctx, day, trips) if fit_day else None
         kernel = None
         if plan.kernel:
-            if presample or model is None:
-                raise ValueError(f"{STEP}: destination_kernel needs mode choice logsums, and no presampling")
+            if model is None:
+                raise ValueError(f"{STEP}: destination_kernel needs mode choice logsums")
             from ..every_zone import steps as every_zone
 
-            kernel = every_zone.Step(ctx, zones, plan)
+            kernel = every_zone.Step(ctx, zones, plan, presample, space.zones if presample else None)
         if intermediate.any():
             for tnum in range(int(trip_num[intermediate].min()), int(trip_num[intermediate].max()) + 1):
                 rows = np.flatnonzero(intermediate & (trip_num == tnum))

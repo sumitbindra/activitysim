@@ -180,8 +180,17 @@ destination_kernel: True
 The zones chosen are the ones `disable_destination_sampling` gives on its own.
 This covers schools, workplaces, tours, stops and disaggregate accessibility.
 It needs Numba (`pip install "asim_core[every-zone]"`). A model with something
-it can't do stops with a message: two zone systems, explicit error terms, or
-park-and-ride lots in the mode choice logsum. `destination_kernel_threads` (1)
+it can't do stops with a message, such as park-and-ride lots in the mode choice
+logsum. To compare scenarios, turn explicit error terms on as well
+(`use_explicit_error_terms: True`): each zone then has its own random number,
+and a better trip to one place moves people there and nowhere else. The
+ordinary draw goes through the zones in order with one number for all, so any
+change moves many more people, some between places where nothing changed.
+
+In models with two zone systems every big zone (TAZ) is on offer, with one of
+its small ones (MAZ) drawn by size, as 1.x does. With
+`want_dest_choice_presampling: False` every small zone is: for small regions
+only, as the work grows with their number. `destination_kernel_threads` (1)
 and `destination_kernel_gigabytes` (4: the most memory its zone tables may
 take, in each process) can be set too.
 

@@ -93,8 +93,21 @@ def fast_ln(x):
 NOTHING = U(0xFFFFFFFFFFFFFFFF)
 
 
+@njit(inline="always")
+def across(z, at, n, s, other, k):
+    """The table row at `at` for the n zones on offer. In two-zone models a table by the other kind of zone
+    is read through `to`: each zone's big one, or the small one drawn in it."""
+    via, to, first, second = other
+    if via[s] == 0:
+        return z[at : at + U(n)]
+    out = first if k == 1 else second
+    for d in range(n):
+        out[d] = z[at + U(to[d])]
+    return out
+
+
 @njit
-def evaluate(z, place, form_start, slot_row, x, constant, rows, n, i, f, out):
+def evaluate(z, place, form_start, slot_row, other, x, constant, rows, n, i, f, out):
     """Form f of traveller i for every zone; False (and nothing written) if no zone is possible."""
     c = constant[i, f]
     if c < -1e300:
@@ -104,17 +117,16 @@ def evaluate(z, place, form_start, slot_row, x, constant, rows, n, i, f, out):
         if x[i, s] != 0.0 and place[s, rows[i, slot_row[s]]] == NOTHING:
             return False
     used = 0
-    x1, at1 = 0.0, U(0)
+    x1, a = 0.0, z[:0]
     for s in range(lo, hi):
         if x[i, s] == 0.0:
             continue
         used += 1
         y, at = x[i, s], place[s, rows[i, slot_row[s]]]
-        b = z[at : at + U(n)]
+        b = across(z, at, n, s, other, used)
         if used == 1:
-            x1, at1 = y, at
+            x1, a = y, b
         elif used == 2:
-            a = z[at1 : at1 + U(n)]
             for d in range(n):
                 out[d] = c + x1 * np.float64(a[d]) + y * np.float64(b[d])
         else:
@@ -124,7 +136,6 @@ def evaluate(z, place, form_start, slot_row, x, constant, rows, n, i, f, out):
         for d in range(n):
             out[d] = c
     elif used == 1:
-        a = z[at1 : at1 + U(n)]
         for d in range(n):
             out[d] = c + x1 * np.float64(a[d])
     return True
@@ -149,14 +160,32 @@ def join(v, total, state, level):
 
 @njit
 def leg_logsum(
-    z, place, form_start, slot_row, kind, level, theta, x, constant, rows, n, n_modes, i, leg, v, total, state, ls
+    z,
+    place,
+    form_start,
+    slot_row,
+    other,
+    kind,
+    level,
+    theta,
+    x,
+    constant,
+    rows,
+    n,
+    n_modes,
+    i,
+    leg,
+    v,
+    total,
+    state,
+    ls,
 ):
     mode = leg * n_modes
     state[:] = 0
     last = len(kind) - 1
     for e in range(len(kind)):
         if kind[e] == 0:
-            if evaluate(z, place, form_start, slot_row, x, constant, rows, n, i, mode, v):
+            if evaluate(z, place, form_start, slot_row, other, x, constant, rows, n, i, mode, v):
                 join(v, total, state, level[e])
             mode += 1
             continue
@@ -184,6 +213,10 @@ def choose_one(
     place,
     form_start,
     slot_row,
+    other,
+    none,
+    big_of,
+    picking,
     kind,
     level,
     theta,
@@ -205,15 +238,19 @@ def choose_one(
     minutes,
     ls,
 ):
-    base = n_legs * n_modes
-    if not evaluate(z, place, form_start, slot_row, x, constant, rows, n, i, base, utility):
+    base, to = n_legs * n_modes, other[1]
+    if not evaluate(z, place, form_start, slot_row, other, x, constant, rows, n, i, base, utility):
         return -1, 0.0
+    if picking:
+        for d in range(n):
+            utility[d] = -1e6 if none[d] else utility[d]
     for leg in range(n_legs):
         leg_logsum(
             z,
             place,
             form_start,
             slot_row,
+            other,
             kind,
             level,
             theta,
@@ -232,13 +269,18 @@ def choose_one(
         w, least = weight[i, leg], least_logsum[leg]
         for d in range(n):
             utility[d] = -1e6 if ls[d] < least else utility[d] + w * ls[d]
-    if room[i] < 1e300 and evaluate(z, place, form_start, slot_row, x, constant, rows, n, i, base + 1, minutes):
+    if room[i] < 1e300 and evaluate(z, place, form_start, slot_row, other, x, constant, rows, n, i, base + 1, minutes):
         most, fits = room[i], 0
         for d in range(n):
             fits += (minutes[d] <= most) & (utility[d] > -500.0)
         if fits:  # someone who can't reach any possible zone in time may go anywhere, as asim_core's day_state has it
             for d in range(n):
                 utility[d] = utility[d] if minutes[d] <= most else -1e6
+    by_zone = rand.shape[1] > 1  # explicit error terms: the largest utility once each zone has its own
+    if by_zone:
+        for d in range(n):
+            u = rand[i, to[d] if picking else d]
+            v[d] = utility[d] - fast_ln(-fast_ln(u if u > 1e-300 else 1e-300))
     for d in range(n):
         utility[d] = fast_exp(utility[d])
     s = 0.0
@@ -246,7 +288,18 @@ def choose_one(
         s += utility[d]
     if not s > 0.0:
         return -1, 0.0
-    left = rand[i]
+    if by_zone:
+        d = np.argmax(v)
+        return to[d] if picking else d, np.log(s)
+    left = rand[i, 0]
+    if picking:  # in the small zones' order, as if they were the ones on offer
+        for m in range(len(big_of)):
+            d = big_of[m]
+            if to[d] == m and not none[d]:
+                left -= utility[d] / s
+                if left <= 0.0:
+                    return m, np.log(s)
+        return to[np.argmax(utility)], np.log(s)
     for d in range(n):
         left -= utility[d] / s
         if left <= 0.0:
@@ -255,8 +308,10 @@ def choose_one(
 
 
 _ARRAYS = (
-    "float32[::1],uint64[:,::1],int64[::1],int64[::1],int64[::1],int64[::1],float64[::1],float64[:,::1],float64[:,::1],"
-    "int64[:,::1],float64[:,::1],float64[::1],float64[::1],int64[::1],float64[::1],int64,int64,int64,float64[::1]"
+    "float32[::1],uint64[:,::1],int64[::1],int64[::1],int64[::1],int64[::1],float64[::1],"
+    "int64[::1],int64[::1],float64[:,::1],float64[:,::1],int64[:,::1],float64[:,::1],float64[::1],float64[:,::1],"
+    "int64[:,::1],"
+    "int64[::1],float64[::1],int64,int64,int64,float64[::1]"
 )
 
 
@@ -269,12 +324,15 @@ def choose_some(
     kind,
     level,
     theta,
+    via,
+    big_of,
     x,
     constant,
     rows,
     weight,
     room,
     rand,
+    picked,
     choice,
     logsum,
     n,
@@ -287,12 +345,24 @@ def choose_some(
     """Travellers first..last - 1. choice: a zone's position, or -1 if no zone is possible."""
     v, utility, minutes, ls = np.empty(n), np.empty(n), np.empty(n), np.empty(n)
     total, state = np.empty((8, n)), np.zeros(8, np.int64)
+    none = np.zeros(n, np.bool_)
+    picking = len(picked) > 0
+    to = np.empty(n, np.int64) if picking else big_of  # drawn for each traveller, or always the same
+    other = (via, to, np.empty(n, np.float32), np.empty(n, np.float32))
     for i in range(first, last):
+        if picking:
+            for d in range(n):
+                none[d] = picked[i, d] < 0
+                to[d] = max(picked[i, d], 0)
         choice[i], logsum[i] = choose_one(
             z,
             place,
             form_start,
             slot_row,
+            other,
+            none,
+            big_of,
+            picking,
             kind,
             level,
             theta,
@@ -316,6 +386,22 @@ def choose_some(
         )
 
 
+@njit("void(int64[::1],int64[::1],float64[:,::1],int64[::1],float64[:,::1],int64[:,::1])")
+def pick(start, small, share, kind, which, picked):
+    """Two-zone models: each traveller's small zone in each big one, by size; -1 where none is of use to them."""
+    for i in range(len(which)):
+        for d in range(which.shape[1]):
+            so_far, found = 0.0, -1
+            for k in range(start[d], start[d + 1]):
+                so_far += share[kind[i], k]
+                if so_far > which[i, d]:
+                    found = k
+                    break
+            if found < 0 and so_far > 0.0:  # rounding left it just below the number drawn
+                found = start[d]
+            picked[i, d] = small[found] if found >= 0 else -1
+
+
 @njit(parallel=True)  # compiled when first used: most runs have a thread per process
 def choose_threaded(
     z,
@@ -325,12 +411,15 @@ def choose_threaded(
     kind,
     level,
     theta,
+    via,
+    big_of,
     x,
     constant,
     rows,
     weight,
     room,
     rand,
+    picked,
     choice,
     logsum,
     n,
@@ -348,12 +437,15 @@ def choose_threaded(
             kind,
             level,
             theta,
+            via,
+            big_of,
             x,
             constant,
             rows,
             weight,
             room,
             rand,
+            picked,
             choice,
             logsum,
             n,

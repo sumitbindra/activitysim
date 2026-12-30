@@ -710,11 +710,12 @@ def compute_disaggregate_accessibility(configs_dirs: Sequence[str | Path], max_r
             cfg.sampling.warn(ctx, f"{name}: ")
         kernel = None
         if tcfg.sampling.kernel:
-            if presample or any(c.model is None for c in [tcfg, *(c for c, _, _ in locs.values())]):
-                raise ValueError(f"{step}: destination_kernel needs mode choice logsums, and no presampling")
+            if any(c.model is None for c in [tcfg, *(c for c, _, _ in locs.values())]):
+                raise ValueError(f"{step}: destination_kernel needs mode choice logsums")
             from ..every_zone import steps as every_zone
 
-            kernel = every_zone.Step(ctx, _size_terms(ctx, tcfg.size_weights, tcfg.size_columns)[0], tcfg.sampling)
+            zones = _size_terms(ctx, tcfg.size_weights, tcfg.size_columns)[0]
+            kernel = every_zone.Step(ctx, zones, tcfg.sampling, presample)
         persons_merged = ctx.table_frame(MERGED).sort_index()
         logsums: dict[str, pd.DataFrame] = {}
         for name, (_, weights, size_cols) in locs.items():
