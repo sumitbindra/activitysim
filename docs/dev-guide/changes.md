@@ -13,6 +13,19 @@ This section describes changes that are implemented in current development
 branch (i.e., the main branch on GitHub), but not yet released in a stable version
 of ActivitySim.
 
+### Destination Choice Among Every Zone
+
+The new setting `destination_kernel` makes `disable_destination_sampling` practical,
+in models with one or two zone systems. Work and school location, tour destination and
+trip destination then choose among every zone with compiled loops, in much less time
+and memory than before. The choices are the ones that `disable_destination_sampling`
+makes by itself, and no other configuration file has to change. It is off by default.
+See the users guide on sampling methods for what it needs and does not support.
+
+This release also fixes trip destination choice with `disable_destination_sampling`
+in models with two zone systems, which stopped where a TAZ has nothing for the purpose
+of a trip.
+
 ### Skip Failed Choices Fixes
 
 This release fixes several failures in model runs with `skip_failed_choices`

@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 from pydantic import root_validator
 
+from activitysim.abm.models.util import every_zone
 from activitysim.abm.models.util.bias_logsums import maybe_bias_logsums
 from activitysim.abm.models.util.maz_sampling import draw_maz_rands
 from activitysim.abm.models.util.school_escort_tours_trips import (
@@ -553,6 +554,10 @@ def choose_MAZ_for_TAZ(
             transpose=False,
         )
 
+    # a TAZ with nothing for a trip's purpose has no MAZ to choose (it is only there when
+    # destinations are not sampled)
+    taz_choices = taz_choices[row_sums > 0]
+
     if estimation.manager.enabled and (
         model_settings.ESTIMATION_SAMPLE_SIZE > 0
         or (
@@ -946,26 +951,7 @@ def compute_logsums(
     # coefficients can appear in expressions
     locals_dict.update(coefficients)
 
-    skims = skim_hotel.logsum_skims()
-
-    # - od_logsums
-    od_skims = {
-        "ORIGIN": model_settings.TRIP_ORIGIN,
-        "DESTINATION": model_settings.ALT_DEST_COL_NAME,
-        "odt_skims": skims["odt_skims"],
-        "dot_skims": skims["dot_skims"],
-        "od_skims": skims["od_skims"],
-        "timeframe": "trip",
-    }
-
-    # - dp_logsums
-    dp_skims = {
-        "ORIGIN": model_settings.ALT_DEST_COL_NAME,
-        "DESTINATION": model_settings.PRIMARY_DEST,
-        "odt_skims": skims["dpt_skims"],
-        "dot_skims": skims["pdt_skims"],
-        "od_skims": skims["dp_skims"],
-    }
+    od_skims, dp_skims = skim_hotel.logsum_legs()
 
     # Merge sampled alternatives with chooser attributes inside the chunk loop.
     # Previously this merge and both preprocessors ran on the full sample table
@@ -1514,6 +1500,35 @@ class SkimHotel:
 
         return skims
 
+    def logsum_legs(self):
+        """
+        What mode choice specs can name for each of the two legs of a stop.
+
+        These are trip_origin -> alt_dest and alt_dest -> primary_dest
+        """
+        skims = self.logsum_skims()
+
+        # - od_logsums
+        od_skims = {
+            "ORIGIN": self.model_settings.TRIP_ORIGIN,
+            "DESTINATION": self.model_settings.ALT_DEST_COL_NAME,
+            "odt_skims": skims["odt_skims"],
+            "dot_skims": skims["dot_skims"],
+            "od_skims": skims["od_skims"],
+            "timeframe": "trip",
+        }
+
+        # - dp_logsums
+        dp_skims = {
+            "ORIGIN": self.model_settings.ALT_DEST_COL_NAME,
+            "DESTINATION": self.model_settings.PRIMARY_DEST,
+            "odt_skims": skims["dpt_skims"],
+            "dot_skims": skims["pdt_skims"],
+            "od_skims": skims["dp_skims"],
+        }
+
+        return od_skims, dp_skims
+
 
 @workflow.func
 def run_trip_destination(
@@ -1656,6 +1671,10 @@ def run_trip_destination(
 
     alternatives.index.name = model_settings.ALT_DEST_COL_NAME
 
+    kernel = every_zone.start(
+        state, network_los, trace_label, estimator, want_sample_table
+    )
+
     sample_list = []
 
     # - process intermediate trips in ascending trip_num order
@@ -1714,6 +1733,23 @@ def run_trip_destination(
             for primary_purpose, trips_segment in nth_trips.groupby(
                 "primary_purpose", observed=True
             ):
+                if kernel is not None:
+                    choices_list.append(
+                        kernel.trip_choices(
+                            primary_purpose,
+                            trips_segment,
+                            tours_merged,
+                            size_term_matrix,
+                            model_settings,
+                            skim_hotel,
+                            want_logsums,
+                            trace_label=tracing.extend_trace_label(
+                                nth_trace_label, primary_purpose
+                            ),
+                        )
+                    )
+                    continue
+
                 try:
                     choices, destination_sample = choose_trip_destination(
                         state,
@@ -1819,6 +1855,9 @@ def run_trip_destination(
                     state.settings.downcast_int,
                     state.settings.downcast_float,
                 )
+
+    if kernel is not None:
+        kernel.finish(trace_label)
 
     del trips["next_trip_id"]
 

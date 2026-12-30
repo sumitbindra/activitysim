@@ -7,6 +7,7 @@ import logging
 import numpy as np
 import pandas as pd
 
+from activitysim.abm.models.util import every_zone
 from activitysim.abm.models.util import logsums as logsum
 from activitysim.abm.models.util import tour_destination
 from activitysim.abm.models.util.bias_logsums import maybe_bias_logsums
@@ -835,6 +836,7 @@ def run_location_choice(
     chunk_tag,
     trace_label,
     skip_choice=False,
+    kernel: every_zone.EveryZone | None = None,
 ):
     """
     Run the three-part location choice algorithm to generate a location choice for each chooser
@@ -855,6 +857,8 @@ def run_location_choice(
     chunk_size : int
     trace_label : str
     skip_choice : bool
+    kernel : EveryZone, optional
+        makes the choices instead, among every zone (the destination_kernel setting)
 
     Returns
     -------
@@ -886,6 +890,19 @@ def run_location_choice(
 
         if choosers.shape[0] == 0:
             logger.info(f"{trace_label} skipping segment {segment_name}: no choosers")
+            continue
+
+        if kernel is not None:
+            choices_list.append(
+                kernel.location_choices(
+                    segment_name,
+                    choosers,
+                    dest_size_terms,
+                    model_settings,
+                    want_logsums,
+                    trace_label,
+                )
+            )
             continue
 
         if state.settings.use_explicit_error_terms:
@@ -1103,6 +1120,10 @@ def iterate_location_choice(
 
     logger.debug(f"{trace_label} max_iterations: {max_iterations}")
 
+    kernel = every_zone.start(
+        state, network_los, trace_label, estimator, want_sample_table
+    )
+
     save_sample_df = (
         choices_df
     ) = None  # initialize to None, will be populated in first iteration
@@ -1144,6 +1165,7 @@ def iterate_location_choice(
             chunk_size=chunk_size,
             chunk_tag=chunk_tag,
             trace_label=tracing.extend_trace_label(trace_label, "i%s" % iteration),
+            kernel=kernel,
         )
 
         # choices_df is a pandas DataFrame with columns "choice" and (optionally) "logsum"
@@ -1219,6 +1241,9 @@ def iterate_location_choice(
                 )
             )
             break
+    if kernel is not None:
+        kernel.finish(trace_label)
+
     # Drop the dedicated shadow_pricing RNG channel (registered lazily under EET by spc.update_shadow_prices) so it
     # doesn't survive into the next location_choice model (e.g., school after work) — both models share the same
     # channel name and would otherwise collide on the no-overlap assert in SimpleChannel.extend_domain. No-op for MC.

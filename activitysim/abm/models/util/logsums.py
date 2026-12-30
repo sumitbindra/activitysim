@@ -197,52 +197,20 @@ def get_pnr_index_multiplier(choosers, logsum_settings):
     return ((max_count + 9) // 10) * 10
 
 
-def compute_location_choice_logsums(
-    state: workflow.State,
+def set_tour_periods(
     choosers: pd.DataFrame,
     tour_purpose,
-    logsum_settings: TourModeComponentSettings,
     model_settings: TourLocationComponentSettings,
     network_los: los.Network_LOS,
-    chunk_size: int,
-    chunk_tag: str,
-    trace_label: str,
     in_period_col: str | None = None,
     out_period_col: str | None = None,
     duration_col: str | None = None,
-    explicit_chunk_size: float | None = None,
-    pnr_index_multiplier: int | None = None,
 ):
     """
+    Add columns with the time periods of a tour, and its duration, to choosers.
 
-    Parameters
-    ----------
-    choosers
-    tour_purpose
-    logsum_settings : TourModeComponentSettings
-    model_settings : TourLocationComponentSettings
-    network_los
-    chunk_size
-    trace_hh_id
-    trace_label
-
-    Returns
-    -------
-    logsums: pandas series
-        computed logsums with same index as choosers
+    Without columns to take them from, they are the ones in model_settings.
     """
-    if isinstance(model_settings, dict):
-        model_settings = TourLocationComponentSettings.model_validate(model_settings)
-    if isinstance(logsum_settings, dict):
-        logsum_settings = TourModeComponentSettings.model_validate(logsum_settings)
-
-    trace_label = tracing.extend_trace_label(trace_label, "compute_logsums")
-    logger.debug(f"Running compute_logsums with {choosers.shape[0]:d} choosers")
-
-    # compute_logsums needs to know name of dest column in interaction_sample
-    orig_col_name = model_settings.CHOOSER_ORIG_COL_NAME
-    dest_col_name = model_settings.ALT_DEST_COL_NAME
-
     assert (in_period_col is not None) or (model_settings.IN_PERIOD is not None)
     assert (out_period_col is not None) or (model_settings.OUT_PERIOD is not None)
 
@@ -304,6 +272,63 @@ def compute_location_choice_logsums(
             choosers["duration"] = model_settings.IN_PERIOD - model_settings.OUT_PERIOD
     else:
         logger.error("Choosers table already has column 'duration'.")
+
+
+def compute_location_choice_logsums(
+    state: workflow.State,
+    choosers: pd.DataFrame,
+    tour_purpose,
+    logsum_settings: TourModeComponentSettings,
+    model_settings: TourLocationComponentSettings,
+    network_los: los.Network_LOS,
+    chunk_size: int,
+    chunk_tag: str,
+    trace_label: str,
+    in_period_col: str | None = None,
+    out_period_col: str | None = None,
+    duration_col: str | None = None,
+    explicit_chunk_size: float | None = None,
+    pnr_index_multiplier: int | None = None,
+):
+    """
+
+    Parameters
+    ----------
+    choosers
+    tour_purpose
+    logsum_settings : TourModeComponentSettings
+    model_settings : TourLocationComponentSettings
+    network_los
+    chunk_size
+    trace_hh_id
+    trace_label
+
+    Returns
+    -------
+    logsums: pandas series
+        computed logsums with same index as choosers
+    """
+    if isinstance(model_settings, dict):
+        model_settings = TourLocationComponentSettings.model_validate(model_settings)
+    if isinstance(logsum_settings, dict):
+        logsum_settings = TourModeComponentSettings.model_validate(logsum_settings)
+
+    trace_label = tracing.extend_trace_label(trace_label, "compute_logsums")
+    logger.debug(f"Running compute_logsums with {choosers.shape[0]:d} choosers")
+
+    # compute_logsums needs to know name of dest column in interaction_sample
+    orig_col_name = model_settings.CHOOSER_ORIG_COL_NAME
+    dest_col_name = model_settings.ALT_DEST_COL_NAME
+
+    set_tour_periods(
+        choosers,
+        tour_purpose,
+        model_settings,
+        network_los,
+        in_period_col,
+        out_period_col,
+        duration_col,
+    )
 
     if logsum_settings.include_pnr_for_logsums:
         # if the logsum settings include explicit PNR, then we need to add the

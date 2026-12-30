@@ -414,3 +414,22 @@ def test_gumbel_choice_positions_for_df_fully_masked_row_falls_back_to_first_col
     npt.assert_array_equal(masked_positions[[0, 2]], baseline_positions[[0, 2]])
     # the masked row still consumes its n_rands draws, so offsets stay aligned
     npt.assert_allclose(masked_following, baseline_following)
+
+
+def test_reserve_for_df():
+    """Numbers set aside are the ones that would have been drawn right away."""
+    persons = pd.DataFrame(index=pd.Index([3, 8, 21, 40], name="person_id"))
+    rngs = [random.Random(), random.Random()]
+    for rng in rngs:
+        rng.add_channel("persons", persons)
+        rng.begin_step("test")
+    now, later = rngs
+    first, expected = now.random_for_df(persons), now.random_for_df(persons, n=5)
+    second = now.random_for_df(persons)
+
+    npt.assert_array_equal(later.random_for_df(persons), first)
+    draw = later.reserve_for_df(persons, n=5)
+    npt.assert_array_equal(later.random_for_df(persons), second)
+    for rows in ([2, 0], [1, 3], [2, 0]):
+        npt.assert_array_equal(draw(np.array(rows)), expected[rows])
+    npt.assert_array_equal(later.random_for_df(persons), now.random_for_df(persons))

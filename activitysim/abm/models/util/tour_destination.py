@@ -7,6 +7,7 @@ import logging
 import numpy as np
 import pandas as pd
 
+from activitysim.abm.models.util import every_zone
 from activitysim.abm.models.util import logsums as logsum
 from activitysim.abm.models.util.bias_logsums import maybe_bias_logsums
 from activitysim.abm.models.util.maz_sampling import draw_maz_rands
@@ -1026,6 +1027,10 @@ def run_tour_destination(
             len(segments) == 1
         ), f"CHOOSER_SEGMENT_COLUMN_NAME not specified in model_settings to slice SEGMENTS: {segments}"
 
+    kernel = every_zone.start(
+        state, network_los, trace_label, estimator, want_sample_table, skip_choice
+    )
+
     choices_list = []
     sample_list = []
     for segment_name in segments:
@@ -1048,6 +1053,20 @@ def run_tour_destination(
         if choosers.shape[0] == 0:
             logger.info(
                 "%s skipping segment %s: no choosers", trace_label, segment_name
+            )
+            continue
+
+        if kernel is not None:
+            choices_list.append(
+                kernel.tour_choices(
+                    segment_name,
+                    choosers,
+                    persons_merged,
+                    full_segment_destination_size_terms,
+                    model_settings,
+                    want_logsums,
+                    segment_trace_label,
+                )
             )
             continue
 
@@ -1130,6 +1149,9 @@ def run_tour_destination(
         else:
             # del this so we dont hold active reference to it while run_location_sample is creating its replacement
             del location_sample_df
+
+    if kernel is not None:
+        kernel.finish(trace_label)
 
     if len(choices_list) > 0:
         choices_df = pd.concat(choices_list)
