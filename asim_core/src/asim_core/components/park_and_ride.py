@@ -358,6 +358,19 @@ class LotChoice:
             return self.transit_reachable(ctx, dest, lots)
         return np.ones(len(dest), dtype=bool)
 
+    def columns_of_lots(self, ctx: StepContext, b: BoundLots, lots, lot_rows, full=None) -> dict[str, np.ndarray]:
+        """The lots' columns, their preprocessor's too. ``full``: 1 for the lots found full (None: no lot is)."""
+        full = np.zeros(len(lots), dtype=np.int64) if full is None else full
+        alts = {col: np.asarray(plain(ctx.column("land_use", col)))[lot_rows] for col in b.land_use}
+        alts.update({LOT: lots, LOT_FULL: full, INDEX: lots})
+        for pre in b.alts_preprocessors:
+            with np.errstate(all="ignore"):
+                v = pre.function(alts, None, len(lots), TableLookup(ctx), None, {})
+            for name in pre.targets:
+                alts[name] = np.broadcast_to(np.asarray(v[name]), (len(lots),)) if np.ndim(v[name]) == 0 \
+                    else np.asarray(v[name])
+        return alts
+
     def choose(self, ctx: StepContext, b: BoundLots, c: Mapping[str, object], ids, channel: str,
                full_zones=None, most: int | None = None, trace_label: str | None = None) -> np.ndarray:
         """
@@ -411,15 +424,7 @@ class LotChoice:
             if not len(rows):
                 return out
 
-        # the lots' columns and their preprocessor
-        alts = {col: np.asarray(plain(ctx.column("land_use", col)))[lot_rows] for col in b.land_use}
-        alts.update({LOT: lots, LOT_FULL: full, INDEX: lots})
-        for pre in b.alts_preprocessors:
-            with np.errstate(all="ignore"):
-                v = pre.function(alts, None, len(lots), TableLookup(ctx), None, {})
-            for name in pre.targets:
-                alts[name] = np.broadcast_to(np.asarray(v[name]), (len(lots),)) if np.ndim(v[name]) == 0 \
-                    else np.asarray(v[name])
+        alts = self.columns_of_lots(ctx, b, lots, lot_rows, full)
 
         # every chooser with every lot (chooser by chooser), as 1.x's interaction_simulate, a block of
         # choosers at a time

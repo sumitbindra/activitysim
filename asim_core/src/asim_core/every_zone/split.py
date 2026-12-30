@@ -11,7 +11,8 @@ travellers and zones mix inside it, once for each distinct set of traveller valu
 those means the formula doesn't split, and `CantSplit` says so.
 
 A formula that mixes both ends of a stop's way (the log of the distance there and onwards) has no table with a row per
-zone: its row is worked out for each traveller (PAIR).
+zone: its row is worked out for each traveller (PAIR). So is one that depends on the park-and-ride lot a traveller would
+use for each zone (`lot`, lots.py).
 """
 
 import ast
@@ -51,19 +52,22 @@ def joint_row(rows):
 class Table:
     """A zone table not worked out yet: `fn` (its `name`) of other tables, or a skim or land use column. `row` names the
     zone that is fixed for a traveller ('o' or 'p', or PAIR); None: the table only depends on the zone being chosen.
-    `small`, in two-zone models: it is by small zone (land use, distances between small zones), not by big one."""
+    `small`, in two-zone models: it is by small zone (land use, distances between small zones), not by big one. `lot`:
+    it
+    depends on the park-and-ride lot (lots.py)."""
 
-    def __init__(self, key, fn, args=(), row=None, name=None, small=False):
+    def __init__(self, key, fn, args=(), row=None, name=None, small=False, lot=False):
         self.key, self.fn, self.args, self.name = key, fn, args, name
         tables = [a for a in args if isinstance(a, (Table, Mix))]
         self.row = joint_row([row, *(a.row for a in tables)])
         self.small = small or any(a.small for a in tables)
+        self.lot = lot or any(a.lot for a in tables)
 
     def values(self, env):
         if self.key not in env.done:
             with np.errstate(all="ignore"):
                 values = self.fn(env, *[a.values(env) if isinstance(a, (Table, Mix)) else a for a in self.args])
-            if env.at is not None and self.row is None and not self.args:
+            if env.at is not None and self.row is None and not self.args and not self.lot:
                 values = np.asarray(values)[env.at]
             env.done[self.key] = values
         return env.done[self.key]
@@ -76,7 +80,7 @@ class Mix:
         self.const, self.terms = const, terms  # terms: [(weight, Table)]
         self.key = intern("mix", const, tuple((w, t.key) for w, t in terms))
         self.row = joint_row(t.row for _, t in terms)
-        self.small = any(t.small for _, t in terms)
+        self.small, self.lot = any(t.small for _, t in terms), any(t.lot for _, t in terms)
 
     def values(self, env):
         if not self.terms:
@@ -91,10 +95,12 @@ class Mix:
 
 class Env:
     """Where tables get their numbers: `skims` (tables.Skims), `rows` the zones worked out, or for PAIR tables {'o': the
-    travellers' zones, 'p': ...}; `n` zones across. `at`: each traveller's own zones across (tables.Picks)."""
+    travellers' zones, 'p': ...}; `n` zones across. `at`: each traveller's own zones across (tables.Picks). `lots`:
+    their park-and-ride lots (lots.Drawn)."""
 
-    def __init__(self, skims, period, rows, n, at=None):
+    def __init__(self, skims, period, rows, n, at=None, lots=None):
         self.skims, self.period, self.n, self.done, self.rows, self.at = skims, period, n, {}, rows, at
+        self.lots = lots
         self.count = len(rows["o"] if isinstance(rows, dict) else rows)
         if not isinstance(rows, dict) and rows[-1] - rows[0] + 1 == len(rows):
             self.rows = slice(rows[0], rows[-1] + 1)  # (a slice reads the skim without copying it)
@@ -215,7 +221,7 @@ def gathered(terms):
             if not column.any():
                 continue
             who = ((intern("column", hashlib.blake2b(column.tobytes(), digest_size=16).digest()), column),)
-        key = tuple(k for k, _ in who), t.table and (t.table.row, t.table.small)
+        key = tuple(k for k, _ in who), t.table and (t.table.row, t.table.small, t.table.lot)
         groups.setdefault(key, []).append(Term(t.w, who, t.table))
     out = []
     for group in groups.values():
@@ -366,7 +372,8 @@ def lift(name, fn, *args):
         try:
             values, part = patterns(columns if among is None else [c[among] for c in columns])
         except CantSplit:
-            if among is not None or any(t.table is not None and t.table.row for a in splits for t in a.terms):
+            tables = [t.table for a in splits for t in a.terms if t.table is not None]
+            if among is not None or any(t.row or t.lot for t in tables):
                 raise
             return by_zone_kind(name, fn, args, keys)
         code = part
@@ -536,31 +543,33 @@ class Form:
         self.const, self.slots = np.zeros(n), []
 
 
-def form(n, terms, scale=1.0) -> Form:
+def form(n, terms, scale=1.0, rules=True) -> Form:
     """`terms`: [(coefficient, value)], added up and multiplied by `scale`. Tables that always go with the same
-    traveller number are added into one. Zones ruled out are written into the first table as an endless utility."""
-    out, groups, rules = Form(n), {}, []
+    traveller number are added into one. Zones ruled out are written into the first table as an endless utility (without
+    `rules`, a coefficient like that is a number as any other)."""
+    out, groups, ruling = Form(n), {}, []
     for coef, value in terms:
-        if coef <= UNAVAILABLE:
+        if rules and coef <= UNAVAILABLE:
             if isinstance(value, Split) and value.flag and value.who_only():  # a rule about the traveller alone
                 out.const[np.broadcast_to(value.number(), n)] = -np.inf
             else:
-                rules.append(value)
+                ruling.append(value)
             continue
         for t in _terms(value):
             w = coef * t.w * scale
             if t.table is None:
                 out.const += w * _product(t.who)
             elif w:
-                g = groups.setdefault((tuple(k for k, _ in t.who), t.table.row, t.table.small), (t.who, []))
+                kind = t.table.row, t.table.small, t.table.lot
+                g = groups.setdefault((tuple(k for k, _ in t.who), *kind), (t.who, []))
                 g[1].append((w, t.table))
     # land use columns join a zone pair table that goes with them (not a big zones' table, if they are by small zone)
     for key in [k for k in groups if k[1] is None]:
-        others = (k for k in groups if k[0] == key[0] and k[1] and k[2] >= key[2])
+        others = (k for k in groups if k[0] == key[0] and k[1] and k[2] >= key[2] and k[3] == key[3])
         other = min(others, key=lambda k: (k[1] == PAIR, k[2]), default=None)
         if other:
             groups[other][1].extend(groups.pop(key)[1])
-    masks = _ruled_out(out.const, rules)
+    masks = _ruled_out(out.const, ruling)
     alive = np.isfinite(out.const)
     left = {id(m): m for m, _ in masks}
     who_has = {id(m): has for m, has in masks}
@@ -583,6 +592,7 @@ def form(n, terms, scale=1.0) -> Form:
             elif (
                 m.row in (None, _row(recipe))
                 and m.small <= _small(recipe)
+                and m.lot == _lot(recipe)
                 and (np.all(x[mine] > 0) or np.all(x[mine] < 0))
             ):
                 out.slots.append((np.where(mine, x, 0.0), (recipe, m, -np.sign(x[mine][0]))))
@@ -624,8 +634,9 @@ def _ruled_out(const, rules):
                 const[alive[code == j]] = -np.inf
             elif tables:
                 parts = [tables]
-                if always == 0 and all(w > 0 for w, _ in tables):  # any of them rules a zone out: big and small apart
-                    parts = [[x for x in tables if x[1].small == small] for small in (False, True)]
+                if always == 0 and all(w > 0 for w, _ in tables):  # any of them rules a zone out: each kind apart
+                    kinds = [(small, lot) for small in (False, True) for lot in (False, True)]
+                    parts = [[x for x in tables if (x[1].small, x[1].lot) == kind] for kind in kinds]
                 for m in (Mix(always, part) for part in parts if part):
                     table = Table(intern("out", m.key), lambda env, x: x > 0.5, (m,))
                     out.setdefault(m.key, (table, np.zeros(len(const), bool)))[1][alive[code == j]] = True
@@ -638,6 +649,10 @@ def _row(recipe):
 
 def _small(recipe):
     return any(t.small for _, t in recipe)
+
+
+def _lot(recipe):
+    return any(t.lot for _, t in recipe)
 
 
 HUGE = 1e8
@@ -656,18 +671,24 @@ def recipe_small(recipe):
     return _small(recipe[0]) or bool(recipe[1] and recipe[1].small)
 
 
-def cook(recipe, env):
-    """The recipe's table for the zones in env.rows (or its single row), and which rows have a zone left."""
+def recipe_lot(recipe):
+    return _lot(recipe[0]) or bool(recipe[1] and recipe[1].lot)
+
+
+def cook(recipe, env, needed=slice(None)):
+    """The recipe's table for the zones in env.rows (or its single row), and which rows have a zone left. `needed`: the
+    rows somebody reads (the others may not be numbers)."""
     tables, mask, fill = recipe
-    shape = (env.count if recipe_row(recipe) else 1, env.n)
+    shape = (env.count if recipe_row(recipe) or recipe_lot(recipe) else 1, env.n)
     total = np.zeros(shape, np.float32)
     for w, t in tables:
         total += t.values(env) if w == 1 else w * t.values(env)
     gone = np.broadcast_to(mask.values(env), shape) if mask is not None else np.zeros((1, 1), dtype=bool)
     if mask is not None:
         total[gone] = fill * HUGE
-    if np.isnan(total).any():  # (the compiled loops would take such a zone as impossible, without a word)
-        raise CantSplit("a utility formula gives no number (NaN) for some zones")
+    if np.isnan(total[needed]).any():  # (the compiled loops would take such a zone as impossible, without a word)
+        missing = ": a skim to or from a park-and-ride lot where there is none?" if recipe_lot(recipe) else ""
+        raise CantSplit(f"a utility formula gives no number (NaN) for some zones{missing}")
     if mask is None:
         return total, np.ones(len(total), dtype=bool)
     return total, ~gone.all(axis=1)

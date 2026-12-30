@@ -9,8 +9,11 @@ import numpy as np
 import pandas as pd
 
 from ..components.runtime import TableLookup
+from ..components.tour_mode_choice import LOT
 from ..components.trip_destination import PERIOD, SAMPLE_SKIMS
+from ..spec.translate import INDEX
 from . import split
+from .lots import Lots, LotSkims, lot_number, lot_skim, looked_up
 from .split import CantSplit, Split, Table, form, intern, splitting
 from .tables import DRAWS, Kernel, Nests, Picks, Skims, SmallSkims
 
@@ -53,6 +56,8 @@ class LandUse:
     def __call__(self, table, column, ids):
         if ids.who_only():
             return Split.column(intern("t", table, column, ids.key()), self.tables(table, column, ids.number()))
+        if len(ids.terms) == 1 and not ids.terms[0].who and ids.terms[0].table.key == intern("lot"):
+            return looked_up(self.tables, table, column, ids.terms[0].table.small)
         if len(ids.terms) != 1 or ids.terms[0].who or ids.terms[0].table.key != intern("zone"):
             raise CantSplit(f"{table}.{column} looked up for something other than a zone")
         return Split.table(
@@ -104,9 +109,15 @@ class Step:
             None if two is None else np.asarray(two.taz_positions, dtype=np.int64),
             presample,
         )
-        self.seconds, self.choices = {"formulas": 0.0}, 0
+        self.seconds, self.choices, self._lot_skims = {"formulas": 0.0}, 0, None
         if presample:
             self.big_draws = two.taz.positions(pd.unique(ctx.taz_of(self.zones)) if big_zones is None else big_zones)
+
+    def lot_skims(self, ctx, choice):
+        """The park-and-ride lots and the skims to and from them (the same for every segment)."""
+        if self._lot_skims is None:
+            self._lot_skims = LotSkims(ctx, choice, self.kernel.skims[self.two_zone is not None])
+        return self._lot_skims
 
     def skim_table(self, name, by_period, row, to_row, period=None, how="get"):
         """A skim from the traveller's zone `row` to each zone, or (`to_row`) from each zone to `row`. `period`: a fixed
@@ -194,17 +205,25 @@ class Step:
 
         `one_way`: which end of the trip is the zone being chosen ('dest' or 'orig'). `periods`: {period column: its
         fixed label}, or None for the travellers' own."""
-        if bound.lots is not None or (bound.preprocessor is not None and bound.preprocessor.wrappers):
-            raise CantSplit("mode choice with park-and-ride lots, or skims between other zones than the trip's ends")
-        seg = model.segments[segment]
+        if bound.lots not in (None, "choose") or (bound.lots and not periods):
+            raise CantSplit("park-and-ride lots in the logsums of stops")
+        seg, small = model.segments[segment], self.two_zone is not None
         nests = Nests(model.alternatives, seg["nests"])
-        c = Columns(columns, varying, self.zones, self.two_zone is not None)
+        c = Columns(columns, varying, self.zones, small)
+        if bound.lots:
+            c[LOT] = lot_number(small)
+        wrappers, ends = dict(model.skim_wrappers), {bound.orig: "orig", bound.dest: "dest", LOT: "lot"}
+        for name, (a, b, period) in (bound.preprocessor.wrappers if bound.preprocessor is not None else {}).items():
+            if a not in ends or b not in ends:
+                raise CantSplit(f"skims from {a} to {b}, which are not the ends of the trip")
+            wrappers[name] = ends[a], ends[b], period
 
         def s(accessor, name, how="get"):
-            a, b, period = model.skim_wrappers[accessor]
-            return self.skim_table(
-                name, period is not None, row, a == one_way, periods[period] if periods and period else None, how
-            )
+            a, b, period = wrappers[accessor]
+            fixed = periods[period] if periods and period else None
+            if "lot" in (a, b):
+                return lot_skim(name, fixed, None if one_way in (a, b) else row, b == "lot", how, small)
+            return self.skim_table(name, period is not None, row, a == one_way, fixed, how)
 
         k = seg["values"]
         if bound.preprocessor is not None:
@@ -338,6 +357,7 @@ def tour_segment(
         "out_period": np.full(n, labels[0], dtype=object),
         "in_period": np.full(n, labels[1], dtype=object),
         "duration": np.full(n, in_p - out_p, dtype=np.int64),
+        INDEX: np.asarray(ids),
         "prob": np.ones(n),
         "pick_count": np.ones(n),
     }
@@ -346,6 +366,9 @@ def tour_segment(
     if step.presample and closed is not None:
         size = np.where(closed, 0.0, size)
     picks = step.picks(ctx, channel, ids, size[:, None], np.zeros(n, np.int64), offered)
+    fixed, lots = {"out_period": labels[0], "in_period": labels[1]}, None
+    if bound.lots:
+        lots = Lots(step, ctx, model, bound, given, alt_col, ids, channel, fixed, offered, picks)
     pre = bound.preprocessor
     draws = ctx.random.normal(channel, ids, pre.n_random) if pre is not None and pre.n_random else None
     nests, forms = step.mode_utilities(
@@ -360,7 +383,7 @@ def tour_segment(
         draws,
         alt_col,
         "dest",
-        {"out_period": labels[0], "in_period": labels[1]},
+        fixed,
     )
     rand = step.random(ctx, channel, ids) if draw else np.zeros(n)
 
@@ -386,8 +409,21 @@ def tour_segment(
     forms, base, minutes, rows = [some(f, i) for f in forms], some(base, i), some(minutes, i), {"o": rows["o"][i]}
     step.kernel.prepare(None, [(forms + [base, minutes], rows)])
     at, ls = step.kernel.choose(
-        None, nests, [forms], base, minutes, rows, weight[i], np.full(n, np.inf), drawn(rand, i), least, some(picks, i)
+        None,
+        nests,
+        [forms],
+        base,
+        minutes,
+        rows,
+        weight[i],
+        np.full(n, np.inf),
+        drawn(rand, i),
+        least,
+        some(picks, i),
+        some(lots, i),
     )
+    if lots is not None:
+        lots.report()
     chosen, logsum = np.empty(n), np.empty(n)
     chosen[i], logsum[i] = np.where(at < 0, np.nan, step.zones[at]), np.where(at < 0, np.nan, ls)
     step.choices += n
@@ -488,7 +524,7 @@ def trip_utilities(
     if step.presample:
         kind = sizes.columns(np.asarray(columns["purpose"], dtype=object))
         picks = step.picks(ctx, channel, ids, sizes.values.astype(np.float64), kind)
-    columns = {**columns, "prob": np.ones(n), "pick_count": np.ones(n)}
+    columns = {**columns, "prob": np.ones(n), "pick_count": np.ones(n), INDEX: np.asarray(ids)}
     rows = {
         "o": ctx.skim_positions(columns[orig_col].astype(np.int64)),
         "p": ctx.skim_positions(columns[primary_dest].astype(np.int64)),
@@ -539,7 +575,7 @@ def drawn(rand, i):
 def some(f, i):
     if f is None:
         return None
-    if isinstance(f, Picks):
+    if isinstance(f, (Picks, Lots)):
         return f.of(i)
     out = split.Form(len(i))
     out.const, out.slots = f.const[i], [(x[i], recipe) for x, recipe in f.slots]

@@ -4,6 +4,7 @@ travellers' numbers and zone tables against the same formulas in NumPy, and whol
 every-zone choice.
 """
 
+import copy
 import re
 import subprocess
 import sys
@@ -221,7 +222,32 @@ RUNS = {  # the examples whose configs it takes, settings, day_state.yaml, house
     "PSRC, every small zone": (["placeholder_psrc"], {"want_dest_choice_presampling": False}, AS_1X, 1000),
     # the later rounds close small zones that are full, in some big zones all of them
     "PSRC, shadow prices by simulation": (["placeholder_psrc"], {"use_shadow_pricing": True}, AS_1X, 2000),
+    # a park-and-ride lot for every traveller and zone in the logsums
+    "MTC, park-and-ride": (["prototype_mtc"], {}, AS_1X, 2000),
+    "MTC, park-and-ride, explicit error terms": (["prototype_mtc"], EET, AS_1X, 2000),
+    "PSRC, park-and-ride": (["placeholder_psrc"], {}, AS_1X, 1000),
 }
+
+
+def park_and_ride_model(folder, example):
+    """The example with park-and-ride lots (harness/make_pnr_example.py): its configs and data folders."""
+    sys.path.insert(0, str(HERE.parent / "harness"))
+    from make_pnr_example import main
+
+    main(["--example", example, "--out", str(folder)])
+    return folder / "configs", folder / "data"
+
+
+def looks_at_the_lots_zone(lots, example):
+    """Gives tour mode choice a number of the lot's zone too."""
+    name = "tour_mode_choice_annotate_choosers_preprocessor.csv"
+    rows = next(f / name for f in (lots, example) if (f / name).exists()).read_text(encoding="utf-8").rstrip("\n")
+    rows += '\n,jobs_at_the_lot,"reindex(land_use.TOTEMP, df.pnr_zone_id)"\n'
+    (lots / name).write_text(rows, encoding="utf-8")
+    spec = pd.read_csv(lots / "tour_mode_choice.csv", dtype=str)
+    expression = "@np.where(df.pnr_zone_id >= 0, np.log1p(df.jobs_at_the_lot), 0)"
+    spec.loc[len(spec)] = {"Label": "util_lot_jobs", "Expression": expression, "DRIVE_LOC": "0.2"}
+    spec.to_csv(lots / "tour_mode_choice.csv", index=False)
 
 
 @pytest.fixture(scope="module")
@@ -233,6 +259,11 @@ def runs(tmp_path_factory):
         w = folder / name.replace(", ", "_").replace(" ", "_")
         w.mkdir()
         configs = [EXAMPLES / e / "configs" for e in examples]
+        data = EXAMPLES / examples[-1] / "data"
+        if "park-and-ride" in name:
+            lots, data = park_and_ride_model(w / "lots", examples[0])
+            looks_at_the_lots_zone(lots, configs[0])
+            configs.insert(0, lots)
         models = yaml.safe_load((configs[0] / "settings.yaml").read_text(encoding="utf-8"))["models"]
         models = models[: models.index("trip_destination") + 1] + ["write_tables"]
         settings = {
@@ -261,7 +292,7 @@ def runs(tmp_path_factory):
                 },
             )
             (w / "shadow_pricing.yaml").write_text(yaml.safe_dump(prices, sort_keys=False), encoding="utf-8")
-        folders = [x for c in (w, *configs) for x in ("-c", str(c))] + ["-d", str(EXAMPLES / examples[-1] / "data")]
+        folders = [x for c in (w, *configs) for x in ("-c", str(c))] + ["-d", str(data)]
         done = subprocess.run(
             [sys.executable, "-m", "asim_core", "run", "-w", str(w), *folders, "-o", str(w / "out")],
             capture_output=True,
@@ -306,9 +337,119 @@ def test_high_zone_numbers_take_no_more_memory():
     np.testing.assert_array_equal(drawn, StepRandom("test").uniform("persons", ids, 30_000)[:, step.zones])
 
 
+@pytest.mark.parametrize("numbers", ["StepRandom", "CounterRandom"])
+def test_the_lots_random_numbers_are_the_streams_first(numbers):
+    """Each traveller and zone has a stream of its own, read from the start (NumPy's own streams, compiled)."""
+    pytest.importorskip("numba")
+    from asim_core import random
+    from asim_core.every_zone import kernel
+    from asim_core.every_zone.lots import Lots
+
+    drawn, ids = getattr(random, numbers)("test"), np.arange(1, 601) * 50
+    want = drawn.uniform("pnr_lot_choice", ids, 400)
+    seeds = random.row_seeds(drawn.base_seed, "pnr_lot_choice", drawn.step, ids).reshape(2, 300) % 2**32
+    lots = Lots.__new__(Lots)
+    lots.ctx = SimpleNamespace(random=drawn)
+    for k in (1, 7, 400):
+        got = lots.numbers(kernel, seeds.astype(np.uint32), k)
+        np.testing.assert_array_equal(got.transpose(0, 2, 1).reshape(600, k), want[:, :k])
+
+
 def test_it_needs_every_zone_to_be_on_offer():
     from asim_core.sampling import sample_plan
 
     with pytest.raises(ValueError, match="disable_destination_sampling"):
         sample_plan({"destination_kernel": True}, {"SAMPLE_SIZE": 30}, "trip_destination.yaml")
     assert sample_plan({**COMPILED, **EET}, {"SAMPLE_SIZE": 30}, "trip_destination.yaml").kernel
+
+
+LOT_MODEL = {
+    "SPEC": "awkward_lots.csv",
+    "LANDUSE_PNR_SPACES_COLUMN": "pnr_spaces",
+    "CHOOSER_FILTER_EXPR": "(auto_ownership > 0) & (busy_there | (age > 40))",
+    "compute_settings": {"drop_unused_columns": False},
+    "preprocessor": {"SPEC": "awkward_lots_choosers", "DF": "choosers", "TABLES": ["land_use"]},
+    "alts_preprocessor": {"SPEC": "park_and_ride_lot_choice_annotate_alts", "DF": "df"},
+}
+LOT_CHOOSERS = """Description,Target,Expression
+who uses it depends on the zone,busy_there,"reindex(land_use.TOTEMP, df[dest_col_name]) > 1000"
+"""
+LOT_FORMULAS = """Label,Description,Expression,coefficient
+a,a number of each traveller's own,@df.age * ol_skims['DIST'],-0.01
+b,all three together,"@np.where(df.age > 50, np.minimum(ol_skims['DIST'] + ld_skims['DIST'], 9), 0)",-0.2
+c,by period,@olt_skims['SOV_TIME'] + lot_skims['SOV_TIME'],-0.05
+d,the longer way,@ld_skims.max('DIST') + ld_skims.reverse('DIST'),-0.1
+e,the lot's own,log_spaces,0.4
+f,out of reach for some,@(df.age > 30) & (ol_skims['DIST'] > ol_skims_most),-999
+g,shorter than going all the way,@ol_skims['DIST'] > od_skims['DIST'],-1.5
+"""
+
+
+@pytest.mark.parametrize("zero_probs", [True, False])
+@pytest.mark.parametrize("error_terms", [False, True])
+@pytest.mark.parametrize("example", ["prototype_mtc", "placeholder_psrc", "placeholder_psrc, every small zone"])
+def test_each_travellers_lot_for_each_zone_is_asim_cores(example, error_terms, zero_probs, tmp_path, monkeypatch):
+    """With a lot choice model that has something of everything: numbers of each traveller's own, formulas that mix
+    traveller, zone and lot, and a filter that depends on the zone."""
+    pytest.importorskip("numba")
+    from asim_core.cli import main
+    from asim_core.every_zone import steps
+
+    example, _, every_small = example.partition(", ")
+    lots, data = park_and_ride_model(tmp_path / "lots", example)
+    reach = 3.0 if example == "placeholder_psrc" else 0.8
+    by_what = (
+        {"TRANSIT_SKIMS_FOR_ELIGIBILITY": ["WLK_LOC_WLK_TOTIVT__AM"]}
+        if zero_probs
+        else {"LANDUSE_COL_FOR_PNR_ELIGIBLE_DEST": "pnr_eligible_destination"}
+    )
+    model = {**LOT_MODEL, **by_what, "ALLOW_ZERO_PROBS": zero_probs, "CONSTANTS": {"ol_skims_most": reach}}
+    settings = {
+        "inherit_settings": True,
+        "households_sample_size": 300,
+        "models": ["initialize_landuse", "initialize_households", "compute_accessibility", "school_location",
+                   "workplace_location"],
+        **COMPILED,
+        "want_dest_choice_presampling": not every_small,
+        "use_explicit_error_terms": error_terms,
+        "fraction_of_failed_choices_allowed": 1.0,  # (some have no lot they could use)
+    }  # fmt: skip
+    for name, values in (("settings", settings), ("park_and_ride_lot_choice", model)):
+        (tmp_path / f"{name}.yaml").write_text(yaml.safe_dump(values, sort_keys=False), encoding="utf-8")
+    (tmp_path / "day_state.yaml").write_text(AS_1X.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "awkward_lots.csv").write_text(LOT_FORMULAS, encoding="utf-8")
+    (tmp_path / "awkward_lots_choosers.csv").write_text(LOT_CHOOSERS, encoding="utf-8")
+    seen = {"none": 0, "some": set()}
+
+    class Checked(steps.Lots):
+        def __init__(self, step, ctx, model, bound, columns, varying, ids, channel, periods, offered, picks):
+            before = copy.deepcopy(ctx.random)
+            super().__init__(step, ctx, model, bound, columns, varying, ids, channel, periods, offered, picks)
+            who = np.arange(len(ids))
+            picked = np.empty((0, step.kernel.n), np.int64)
+            if picks is not None:
+                picked = picks.draw(step.kernel.compiled, who)
+                at = [np.sort(p[p >= 0]) for p in picked]
+            else:
+                at = [np.flatnonzero(offered)] * len(ids)
+            of = np.repeat(who, [len(a) for a in at])
+            rows = {k: np.asarray(v)[of] for k, v in columns.items() if k in bound.columns}
+            rows[varying] = step.zones[np.concatenate(at)]
+            after, ctx.random = ctx.random, before  # (with one zone on offer they are the traveller's own next numbers)
+            want = model.choose_lots(ctx, bound, rows, np.asarray(ids)[of], channel)
+            ctx.random = after
+            got = self.draw(step.kernel.compiled, who, picked)
+            if picks is not None:  # from a column per big zone to the small zones' order
+                got = np.concatenate([g[np.argsort(np.where(p < 0, 10**9, p), kind="stable")][: len(a)]
+                                      for g, p, a in zip(got, picked, at, strict=True)])  # fmt: skip
+            else:
+                got = got[:, at[0]].ravel()
+            np.testing.assert_array_equal(np.where(got < 0, -1, self.table.zones[got]), want)
+            seen["none"] += int((want < 0).sum())
+            seen["some"] |= set(want[want >= 0])
+
+    monkeypatch.setattr(steps, "Lots", Checked)
+    configs = [tmp_path, lots, EXAMPLES / example / "configs"]
+    folders = [x for c in configs for x in ("-c", str(c))] + ["-d", str(data), "-o", str(tmp_path / "out")]
+    assert main(["run", "-w", str(tmp_path), *folders]) == 0
+    assert seen["none"] > 100 and len(seen["some"]) > 3

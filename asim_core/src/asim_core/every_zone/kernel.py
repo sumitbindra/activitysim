@@ -29,6 +29,7 @@ njit = functools.partial(numba.njit, error_model="numpy", cache=True)
 LN2_HI, LN2_LO, INV_LN2 = 6.93147180369123816490e-01, 1.90821492927058770002e-10, 1.44269504088896340736
 U = np.uint64
 SHIFT = 6755399441055744.0  # 1.5 * 2^52: adding it rounds to an integer held in the low bits
+LEAST = -690.7755278982137  # ln 1e-300: what has this utility or less can't be chosen (choices.UTIL_MIN)
 
 
 @njit(inline="always")
@@ -400,6 +401,120 @@ def pick(start, small, share, kind, which, picked):
             if found < 0 and so_far > 0.0:  # rounding left it just below the number drawn
                 found = start[d]
             picked[i, d] = small[found] if found >= 0 else -1
+
+
+W = np.uint32
+STATE, SECOND = 624, 397  # the Mersenne Twister's words, and where the second one of each twist is
+
+
+@njit("void(uint32[:,::1],float64[:,:,::1])")
+def first_draws(seeds, out):
+    """NumPy's RandomState(seed).rand(k), bit for bit, for a seed per traveller and zone: out[traveller, :, zone].
+    What takes the time is setting a stream up (397 steps, one after the other): done for many zones side by side."""
+    words, across = 2 * out.shape[1], 256
+    last = SECOND - 1 + words if words <= STATE - SECOND else STATE - 1
+    state, now = np.empty((STATE, across), W), np.empty(across, W)
+    high = np.empty(across, W)
+    for i in range(len(seeds)):
+        for start in range(0, seeds.shape[1], across):
+            n = min(across, seeds.shape[1] - start)
+            for d in range(n):
+                now[d] = seeds[i, start + d]
+            state[0] = now
+            for pos in range(1, last + 1):
+                step = W(pos)
+                for d in range(n):
+                    now[d] = W(W(now[d] ^ (now[d] >> W(30))) * W(1812433253)) + step
+                if pos <= words or pos >= SECOND or last == STATE - 1:
+                    state[pos] = now
+            for w in range(words):
+                at = w % STATE
+                here, after, second = state[at], state[(at + 1) % STATE], state[(at + SECOND) % STATE]
+                for d in range(n):
+                    y = (here[d] & W(0x80000000)) | (after[d] & W(0x7FFFFFFF))
+                    here[d] = second[d] ^ (y >> W(1)) ^ W((y & W(1)) * W(0x9908B0DF))
+                    y = here[d]
+                    y ^= y >> W(11)
+                    y ^= W(y << W(7)) & W(0x9D2C5680)
+                    y ^= W(y << W(15)) & W(0xEFC60000)
+                    now[d] = y ^ (y >> W(18))
+                if w % 2 == 0:
+                    high[:] = now
+                    continue
+                for d in range(n):
+                    both = np.float64(high[d] >> W(5)) * 67108864.0 + np.float64(now[d] >> W(6))
+                    out[i, w // 2, start + d] = both / 9007199254740992.0
+
+
+@njit(
+    "void(float64[:,:,::1],int64[::1],float64[:,::1],float64[::1],int64[::1],float64[:,::1],float64[::1],"
+    "float64[:,:,::1],boolean,boolean,boolean,int64[:,::1])"
+)
+def pick_lots(tables, slots, x, constant, keep_slots, keep_x, keep_constant, rand, shift, none_is_fine, by_lot, lot):
+    """Travellers from the same zone: the park-and-ride lot each would use for every zone, as park_and_ride.LotChoice
+    chooses it (-1: none; -2: none, and there should be one; -3: endless utilities). `tables[slot, lot, zone]`;
+    a traveller's
+    utility is constant + x * tables[slots], and they take part where keep_constant + keep_x * tables[keep_slots, 0] is
+    more than 0.5. `rand[traveller, :, zone]`: one number, or `by_lot` (explicit error terms) one for each lot. The next
+    traveller with the same numbers has the same probabilities."""
+    n_lots, n = tables.shape[1:]
+    u, total, most, left = np.empty((n_lots, n)), np.empty(n), np.empty(n), np.empty(n)
+    keep, best = np.empty(n), np.empty(n)
+    for i in range(len(x)):
+        if i == 0 or constant[i] != constant[i - 1] or (x[i] != x[i - 1]).any():
+            most[:] = -np.inf
+            for j in range(n_lots):
+                v = u[j]
+                v[:] = constant[i]
+                for s in range(len(slots)):
+                    if x[i, s] != 0.0:
+                        a, w = tables[slots[s], j], x[i, s]
+                        for d in range(n):
+                            v[d] += w * a[d]
+                for d in range(n):
+                    most[d] = max(most[d], v[d])
+            total[:] = 0.0
+            for j in range(n_lots):
+                v = u[j]
+                for d in range(n):
+                    if by_lot:  # (one out of reach stays out of reach, whatever its error term)
+                        v[d] = v[d] if v[d] > LEAST else -1e6
+                        total[d] += v[d] > LEAST
+                    else:
+                        y = v[d] - most[d] if shift else v[d]
+                        e = fast_exp(y if y < 700.0 else 700.0)
+                        v[d] = np.inf if y > 709.0 else e if e > 1e-300 else 0.0
+                        total[d] += v[d]
+        if i == 0 or keep_constant[i] != keep_constant[i - 1] or (keep_x[i] != keep_x[i - 1]).any():
+            keep[:] = keep_constant[i]
+            for s in range(len(keep_slots)):
+                if keep_x[i, s] != 0.0:
+                    keep += keep_x[i, s] * tables[keep_slots[s], 0]
+        mine = lot[i]
+        if by_lot:
+            best[:] = -np.inf
+            for j in range(n_lots):
+                v, r = u[j], rand[i, j]
+                for d in range(n):
+                    e = v[d] - fast_ln(-fast_ln(r[d] if r[d] > 1e-300 else 1e-300))
+                    mine[d] = j if e > best[d] else mine[d]
+                    best[d] = max(e, best[d])
+        else:
+            mine[:] = -1
+            left[:] = rand[i, 0]
+            for j in range(n_lots):
+                v = u[j]
+                for d in range(n):
+                    left[d] -= v[d] / total[d]
+                    mine[d] = j if left[d] <= 0.0 and mine[d] < 0 else mine[d]
+            for d in range(n):
+                if mine[d] < 0:  # rounding left the draw just above the total: the likeliest lot
+                    mine[d] = np.argmax(u[:, d])
+        for d in range(n):
+            if not keep[d] > 0.5:
+                mine[d] = -1
+            elif not 0.0 < total[d] < np.inf:
+                mine[d] = -3 if not most[d] <= LEAST else -1 if none_is_fine else -2
 
 
 @njit(parallel=True)  # compiled when first used: most runs have a thread per process

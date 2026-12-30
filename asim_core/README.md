@@ -178,10 +178,13 @@ destination_kernel: True
 ```
 
 The zones chosen are the ones `disable_destination_sampling` gives on its own.
-This covers schools, workplaces, tours, stops and disaggregate accessibility.
+This covers schools, workplaces, tours, stops and disaggregate accessibility,
+also with park-and-ride lots in the mode choice logsums
+(`include_pnr_for_logsums`): each traveller then gets a lot for every zone.
+With many lots and explicit error terms that is the slowest part, as every lot
+has a random number of its own in every zone.
 It needs Numba (`pip install "asim_core[every-zone]"`). A model with something
-it can't do stops with a message, such as park-and-ride lots in the mode choice
-logsum. To compare scenarios, turn explicit error terms on as well
+it can't do stops with a message. To compare scenarios, turn explicit error terms on as well
 (`use_explicit_error_terms: True`): each zone then has its own random number,
 and a better trip to one place moves people there and nowhere else. The
 ordinary draw goes through the zones in order with one number for all, so any

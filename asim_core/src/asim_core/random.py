@@ -159,6 +159,13 @@ class StepRandom:
             out[lo:hi] = drawn[rows[lo:hi] - start, numbers[lo:hi]]
         return out
 
+    mersenne_twister = True  # whether the numbers are NumPy's RandomState's
+
+    def first(self, seeds, n: int) -> np.ndarray:
+        """The first ``n`` draws of the streams with these seeds, without keeping where they are: for a channel used
+        once and dropped (park-and-ride lot choice's)."""
+        return self._draw(np.asarray(seeds, dtype=np.int64), np.zeros(len(seeds), dtype=np.int64), n)
+
     DRAWS_AT_ONCE = 1 << 22  # 32 MB
 
     def uniform_later(self, channel: str, ids, n: int):
@@ -326,6 +333,8 @@ class CounterRandom(StepRandom):
     Experimental: the hash's statistical quality is good for simulation use,
     but would need review before production use.
     """
+
+    mersenne_twister = False
 
     def _draw(self, seeds: np.ndarray, offsets: np.ndarray, n: int) -> np.ndarray:
         counters = (seeds.astype(np.uint64) << np.uint64(32))[:, None] + (

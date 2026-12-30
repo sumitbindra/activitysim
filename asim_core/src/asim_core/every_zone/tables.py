@@ -10,6 +10,7 @@ import numpy as np
 
 from ..skims import ZonePairs
 from . import split
+from .lots import Drawn
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +192,7 @@ class Kernel:
                     zones = block[mine]
                     if not len(zones):
                         continue
-                    values, left = split.cook(recipe, env)
+                    values, left = split.cook(recipe, env, mine)
                     size = len(zones) * n
                     self.arena[self.used : self.used + size].reshape(len(zones), n)[...] = values[mine]
                     at = np.where(left[mine], (self.used + np.arange(len(zones)) * n).astype(np.uint64), NOTHING)
@@ -201,9 +202,12 @@ class Kernel:
         self.seconds["tables"] += time.perf_counter() - t0
 
     def _own_row(self, recipe):
-        """Whether each traveller needs a row of their own: for both of their zones, or for the zones drawn for them."""
+        """Whether each traveller needs a row of their own: for both of their zones, or for the zones or the
+        park-and-ride lots drawn for them."""
         row = split.recipe_row(recipe)
-        return row == split.PAIR or (self.picking and row is not None and split.recipe_small(recipe))
+        if row == split.PAIR or split.recipe_lot(recipe):
+            return True
+        return self.picking and row is not None and split.recipe_small(recipe)
 
     def _by_size(self, rows):
         """The travellers' zones by row name and whether they are small ones: `rows` has their positions."""
@@ -224,11 +228,11 @@ class Kernel:
             groups.setdefault((row, "common" if common else wanted.tobytes()), []).append((key, recipe, wanted))
         return groups.values()
 
-    def choose(self, period, nests, legs, base, minutes, rows, weight, room, rand, least_logsum, picks=None):
+    def choose(self, period, nests, legs, base, minutes, rows, weight, room, rand, least_logsum, picks=None, lots=None):
         """`legs`: per leg, the modes' Forms in the nests' order; `rows`: {'o': positions, 'p': ...}. The travellers all
         have the same period, and `prepare` has seen them. `rand`: a random number each, or with explicit error terms a
-        function from travellers (their places) to a number for every (small) zone. Returns each one's (small) zone's
-        position (-1: none possible) and logsum."""
+        function from travellers (their places) to a number for every (small) zone. `lots`: the same to their
+        park-and-ride lots (Lots.draw). Returns each one's (small) zone's position (-1: none possible) and logsum."""
         t1 = time.perf_counter()
         forms = [f for leg in legs for f in leg] + [base, minutes]
         rows = self._by_size(rows)
@@ -257,7 +261,7 @@ class Kernel:
             if pairs
             else max(n, 1)
         )
-        if callable(rand) or picks is not None:
+        if callable(rand) or picks is not None or lots is not None:
             at_once = min(at_once, max(DRAWS // widest, 1))
         where = np.full((len(place), max(widest, at_once) if pairs else widest), NOTHING, np.uint64)
         for s, at in enumerate(place):
@@ -292,10 +296,11 @@ class Kernel:
             who = np.arange(lo, some.stop)
             draws = np.ascontiguousarray(rand(who) if callable(rand) else rand[some, None], np.float64)
             picked = np.empty((0, self.n), np.int64) if picks is None else picks.draw(self.compiled, who)
+            lot = None if lots is None or not pairs else lots.draw(self.compiled, who, picked)
             t3 = time.perf_counter()
             if pairs:
                 there = {k: rows[k][some] for k in names}
-                self._own_rows(period, pairs, there, mine[0][some], where, across, picked)
+                self._own_rows(period, pairs, there, mine[0][some], where, across, picked, lots and lots.table, lot)
             self.seconds["draws"] += t3 - t2
             self.seconds["pairs"] += time.perf_counter() - t3
             args = (self.arena, *shape, *zones, *(a[some] for a in mine), draws, picked, choice[some], logsum[some])
@@ -306,24 +311,26 @@ class Kernel:
         self.seconds["kernel"] += time.perf_counter() - t1
         return choice, logsum
 
-    def _own_rows(self, period, recipes, rows, x, where, widest, picked):
+    def _own_rows(self, period, recipes, rows, x, where, widest, picked, lot_skims, lot):
         """Works out the tables with a row for each traveller, in the free part of the arena (the next travellers' rows
-        take their place): those that depend on both of their zones, or on the small zones drawn for them."""
+        take their place): those that depend on both of their zones, or on the small zones or park-and-ride lots drawn
+        for them."""
         n, used = len(x), self.used
         start = {s: used + j * n * widest for j, s in enumerate(recipes)}
         for lo in range(0, n, BLOCK):
             block = np.arange(lo, min(lo + BLOCK, n))
-            envs = {}
+            envs, lots = {}, None if lot is None else Drawn(lot_skims, lot[block])
             for small, skims in self.skims.items():
                 mine, at, n_zones = {k: v[block] for (k, of), v in rows.items() if of == small}, None, skims.n
                 if small and self.picking:
                     at = np.maximum(picked[block], 0)
                     skims, n_zones = SkimsAtPicks(skims, at), self.n
-                envs[small] = split.Env(skims, period, mine, n_zones, at)
+                envs[small] = split.Env(skims, period, mine, n_zones, at, lots)
             for s, recipe in recipes.items():
-                if x[block, s].any():
+                needed = x[block, s] != 0
+                if needed.any():
                     env = envs[split.recipe_small(recipe)]
-                    values, left = split.cook(recipe, env)
+                    values, left = split.cook(recipe, env, needed)
                     at = start[s] + block * env.n
                     self.arena[at[0] : at[-1] + env.n].reshape(len(block), env.n)[...] = values
                     where[s, block] = np.where(left, at.astype(np.uint64), NOTHING)
