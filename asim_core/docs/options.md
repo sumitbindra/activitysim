@@ -5,7 +5,9 @@ asim_core's runs use one implementation of each of its swappable pieces
 ActivitySim 1.x. This pull request adds the other implementations that were
 built and measured along the way, the tools to try them, and asim_core's
 own model-file format. None is used unless asked for, so a run's results
-don't change.
+don't change. The one exception is `packed` skims, which every run uses and
+which give the same values (`packed_skims: False` in `settings.yaml` turns
+them off).
 
 Some of these may be worth making the default after more measurement on
 full-size models; others are kept as baselines (1.x's way of doing the same
@@ -51,6 +53,7 @@ python asim_core/harness/run_experiments.py --config asim_core/harness/experimen
 | `skim_access` | `whole` | exact | reads each skim whole when first needed and keeps the most recently used, up to 1 GB: for skim files several times bigger than memory |
 | `skim_access` | `flipped` | exact | reads a time period's skims for a batch's zone pairs at once, from "flipped" files where each zone pair's skims sit side by side (built next to the skim file when first needed) |
 | `skim_access` | `flipped_prefetch` | exact | `flipped`, and each batch's pages asked of the operating system all at once before they're read |
+| `skim_access` | `packed` | exact | a run's default: reads the skims that are mostly zeros (transit) from "packed" files that leave the zeros out, and the others as the reference, in much less memory |
 | `skim_lookup` | `index_2d` | exact | NumPy two-dimensional indexing, `matrix[orig, dest]` |
 | `skim_reuse` | `once` | exact | each skim a model's formulas name more than once is looked up once per batch and shared |
 | `utilities` | `accumulate` | approximate | adds each term into a running total, never holding every term's values at once |

@@ -150,6 +150,23 @@ def test_flipped_two_zone_lookups_are_the_same_values(two_zone, monkeypatch):
     assert skims._taz_access is None  # the shared store itself is unchanged
 
 
+def test_packed_two_zone_lookups_are_the_same_values(two_zone, monkeypatch):
+    """skim_access 'packed': the TAZ skims for each batch's TAZ pairs come from the packed files."""
+    from asim_core import skim_packed
+    from asim_core.seams import Engine
+
+    _, skims, _, _ = two_zone
+    monkeypatch.setattr(skim_packed, "FULL", 1.0)  # the test's skims have no zeros: packed all the same
+    names = ["DIST", "SOV_TIME__AM", "BIKE_TIME", "DISTWALK"]
+    skims.declared = frozenset(names)
+    held = Engine({"skim_access": "packed"}).skim_access(skims, names)
+    o_maz, d_maz = np.array(list(MAZ_TAZ) * 6), np.repeat(np.array(list(MAZ_TAZ)), 6)
+    pairs = ZonePairs(skims.positions(o_maz), skims.positions(d_maz), len(MAZ_TAZ))
+    for name in names:
+        np.testing.assert_array_equal(held.values_at(name, pairs), skims.values_at(name, pairs))
+    assert held._taz_access.blocks_read == 2  # DIST and BIKE_TIME at once, and AM
+
+
 def test_a_two_zone_store_without_maz_tables(two_zone):
     taz, _, _, _ = two_zone
     skims = TwoZoneSkims(taz, list(MAZ_TAZ), list(MAZ_TAZ.values()))
