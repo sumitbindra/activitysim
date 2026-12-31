@@ -98,9 +98,11 @@ class Step:
         if two is not None and (np.diff(self.zones) < 0).any():
             raise CantSplit("small zones (MAZ) that are not in the order of their numbers")
         big = two.taz if two is not None else ctx._skims
+        access = two._taz_access if two is not None else ctx._skims
         skims = Skims(
             lambda name, period: big[name if period is None else f"{name}__{period}"],
             len(self.zones) if two is None else big.shape[1],
+            access if hasattr(access, "values_for") else None,  # skim_access: packed
         )
         self.kernel = Kernel(
             skims if two is None else {False: skims, True: SmallSkims(two)},

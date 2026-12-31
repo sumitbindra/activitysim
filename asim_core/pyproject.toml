@@ -27,7 +27,8 @@ dependencies = [
 test = ["pytest", "hypothesis[numpy,pandas] >= 6.100"]
 # only for importing skims from OMX (HDF5) files, once per skim file
 omx = ["tables >= 3.9"]
-# only for destination choice over every zone with destination_kernel (src/asim_core/every_zone)
+# destination choice over every zone with destination_kernel (src/asim_core/every_zone): nothing more than asim_core
+# itself needs. Kept so that asim_core[every-zone] still installs
 every-zone = ["numba >= 0.60"]
 # only for sensitivity tests (sensitivity.yaml): which runs to make, and the meta-model
 sensitivity = ["scipy", "scikit-learn"]

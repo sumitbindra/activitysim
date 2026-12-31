@@ -18,7 +18,8 @@ output file is 1.x's, value for value. It is built for speed and memory:
 
 It needs only NumPy, pandas, Numba, PyArrow, Pydantic and PyYAML (and
 PyTables to read OMX skims). Numba compiles three small functions that read
-packed skims, once per machine and not per model. It doesn't use sharrow,
+packed skims, once per machine and not per model (and, for every zone instead
+of a sample, those that work out the destinations). It doesn't use sharrow,
 xarray or dask, and never imports numexpr (pandas uses numexpr inside
 `pandas.eval` when it is installed; asim_core calls `pandas.eval` for
 1.x-style arithmetic formulas, as 1.x does, so the arithmetic matches).
@@ -192,8 +193,8 @@ also with park-and-ride lots in the mode choice logsums
 (`include_pnr_for_logsums`): each traveller then gets a lot for every zone.
 With many lots and explicit error terms that is the slowest part, as every lot
 has a random number of its own in every zone.
-It needs Numba (`pip install "asim_core[every-zone]"`). A model with something
-it can't do stops with a message. To compare scenarios, turn explicit error terms on as well
+It uses Numba, which comes with asim_core. A model with something it can't do
+stops with a message. To compare scenarios, turn explicit error terms on as well
 (`use_explicit_error_terms: True`): each zone then has its own random number,
 and a better trip to one place moves people there and nowhere else. The
 ordinary draw goes through the zones in order with one number for all, so any
