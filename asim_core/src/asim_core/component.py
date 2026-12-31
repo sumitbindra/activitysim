@@ -411,4 +411,9 @@ class StepContext:
             return self.engine.skim_lookup(self._skims[name], pairs.orig, pairs.dest, pairs=pairs)
         if getattr(self._skims, "two_zone", False):
             return values_at(name, ZonePairs(orig_positions, dest_positions, self._skims.shape[1]))
+        values_for = getattr(self._skims, "values_for", None)  # (skim_access: packed)
+        if values_for is not None:
+            values = values_for(name, orig_positions, dest_positions)
+            if values is not None:
+                return values
         return self.engine.skim_lookup(self._skims[name], orig_positions, dest_positions)
