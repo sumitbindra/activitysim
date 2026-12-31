@@ -47,18 +47,41 @@ PAIR_ROOM = 2**26  # room (numbers) for the rows of single travellers: as many t
 
 
 class Skims:
-    """Rows of `matrix(name, period)`, a skim between `n` zones."""
+    """Rows of `matrix(name, period)`, a skim between `n` zones. `packed`: skims that can be read for zone pairs without
+    the whole matrix (skim_access.PackedSkims); those it leaves out are read from their matrix."""
 
-    def __init__(self, matrix, n):
-        self.matrix, self.n = matrix, n
+    def __init__(self, matrix, n, packed=None):
+        self.matrix, self.n, self.packed, self.last = matrix, n, packed, {}
 
     def rows(self, name, period, rows, to_row):
         """From these zones to every zone, or (`to_row`) the other way round."""
+        if self.packed is not None:
+            here = np.arange(rows.start, rows.stop) if isinstance(rows, slice) else rows
+
+            def pairs():  # in the order the packed file has them
+                if to_row:
+                    return np.repeat(np.arange(self.n), len(here)), np.tile(here, self.n)
+                return np.repeat(here, self.n), np.tile(np.arange(self.n), len(here))
+
+            values = self._unpacked(name, period, ("rows", to_row), here.tobytes(), pairs)
+            if values is not None:
+                return values.reshape(self.n, len(here)).T if to_row else values.reshape(len(here), self.n)
         m = self.matrix(name, period)
         return m[: self.n, rows].T if to_row else m[rows, : self.n]
 
     def pairs(self, name, period, a, b):
+        if self.packed is not None:
+            values = self._unpacked(name, period, "pairs", (a.tobytes(), b.tobytes()), lambda: (a, b))
+            if values is not None:
+                return values
         return self.matrix(name, period)[a, b]
+
+    def _unpacked(self, name, period, kind, key, pairs):
+        """A packed skim's values for these pairs, or None. The pairs last asked for are kept while the same ones are
+        asked for again (`key`): the skims of a zone pair are unpacked together."""
+        if kind not in self.last or self.last[kind][0] != key:
+            self.last[kind] = key, ZonePairs(*pairs(), self.packed.shape[1])
+        return self.packed.values_at(name if period is None else f"{name}__{period}", self.last[kind][1])
 
 
 class SmallSkims:

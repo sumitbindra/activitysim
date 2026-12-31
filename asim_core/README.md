@@ -10,15 +10,19 @@ output file is 1.x's, value for value. It is built for speed and memory:
   NumPy code;
 - skims are imported from the OMX files into one memory-mapped file that
   every process shares (one copy in memory, however many processes run);
+- skims that are mostly zeros, as transit skims are, are read from packed
+  files that leave the zeros out;
 - mode choice logsums shared by many choosers are computed once;
 - steps work through their rows in batches, so there is nothing to tune
   (1.x's chunk settings are accepted and ignored).
 
-It needs only NumPy, pandas, PyArrow, Pydantic and PyYAML (and PyTables to
-read OMX skims). It doesn't use sharrow, numba, xarray or dask, and never
-imports numexpr (pandas uses numexpr inside `pandas.eval` when it is
-installed; asim_core calls `pandas.eval` for 1.x-style arithmetic formulas,
-as 1.x does, so the arithmetic matches).
+It needs only NumPy, pandas, Numba, PyArrow, Pydantic and PyYAML (and
+PyTables to read OMX skims). Numba compiles three small functions that read
+packed skims, once per machine and not per model (and, for every zone instead
+of a sample, those that work out the destinations). It doesn't use sharrow,
+xarray or dask, and never imports numexpr (pandas uses numexpr inside
+`pandas.eval` when it is installed; asim_core calls `pandas.eval` for
+1.x-style arithmetic formulas, as 1.x does, so the arithmetic matches).
 
 **This branch, `household-day`, adds one thing:** each household's people and
 cars are kept on one timeline, so its results differ from 1.x's. It needs a
@@ -58,9 +62,9 @@ and wants to run it with asim_core.
 asim_core is installed with [uv](https://docs.astral.sh/uv/), as ActivitySim
 is (uv 0.13.4 or newer: ActivitySim's install guide says how to install and
 update it). It lives in the `asim_core` folder of this repository and is
-installed from there. Everything it needs (NumPy, pandas, PyArrow, Pydantic,
-PyYAML, and PyTables for OMX files) comes with ActivitySim, so installing it
-changes nothing else in your environment.
+installed from there. Everything it needs (NumPy, pandas, Numba, PyArrow,
+Pydantic, PyYAML, and PyTables for OMX files) comes with ActivitySim, so
+installing it changes nothing else in your environment.
 
 **In the uv project your model runs ActivitySim from** (the folder with its
 `pyproject.toml` and `uv.lock`, set up with `uv init` and `uv add
@@ -149,6 +153,12 @@ OMX files, as 1.x's `network_los.yaml` describes them. Where
 `write_skim_cache`), the file is kept and reused by the next run while the
 OMX files are unchanged; otherwise it is removed at the end of the run.
 
+Most of a region's skims are transit skims, and mostly zeros. asim_core reads
+those from packed files, which leave the zeros out and are built next to the
+skim file the first time a run needs them (they are kept or removed with it).
+Every value is the same. `packed_skims: False` in `settings.yaml` turns this
+off: every skim is then read from the skim file as it is.
+
 **Explicit error terms.** `use_explicit_error_terms: True` in
 `settings.yaml` (off by default, as in 1.x) gives every alternative of a
 choice its own random term and takes the one with the largest sum, instead
@@ -183,8 +193,8 @@ also with park-and-ride lots in the mode choice logsums
 (`include_pnr_for_logsums`): each traveller then gets a lot for every zone.
 With many lots and explicit error terms that is the slowest part, as every lot
 has a random number of its own in every zone.
-It needs Numba (`pip install "asim_core[every-zone]"`). A model with something
-it can't do stops with a message. To compare scenarios, turn explicit error terms on as well
+It uses Numba, which comes with asim_core. A model with something it can't do
+stops with a message. To compare scenarios, turn explicit error terms on as well
 (`use_explicit_error_terms: True`): each zone then has its own random number,
 and a better trip to one place moves people there and nowhere else. The
 ordinary draw goes through the zones in order with one number for all, so any
@@ -475,6 +485,7 @@ asked for.
 | `src/asim_core/store.py` | The tables: each an ID index plus NumPy columns, held once; saved as Parquet. |
 | `src/asim_core/spec/` | Reading 1.x's settings, specs and coefficients (`legacy.py`) into checked model definitions (`definition.py`), and translating their formulas to NumPy code (`translate.py`, with `fallback.py`). |
 | `src/asim_core/skims.py`, `two_zone.py`, `omx.py` | Skims: OMX files imported into one memory-mapped file shared by every process; two-zone (MAZ) lookups. |
+| `src/asim_core/skim_access.py`, `skim_packed.py`, `skim_packed_loops.py` | How steps read skims: packed files for the skims that are mostly zeros, the skim file for the others. |
 | `src/asim_core/logit.py`, `random.py`, `seams.py` | Utilities, probabilities and choices with 1.x's arithmetic; 1.x's random number streams; the registry of these pieces (`seams.py`). |
 | `src/asim_core/choices.py`, `sampling.py` | Choosing by probabilities or with explicit error terms; the three ways of sampling destinations. |
 | `src/asim_core/components/` | The model steps. |
