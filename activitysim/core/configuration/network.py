@@ -277,8 +277,14 @@ class NetworkSettings(PydanticReadable, extra="forbid"):
     skim_dict_factory: Literal[
         "NumpyArraySkimFactory",
         "MemMapSkimFactory",
+        "PackedSkimFactory",
     ] = "NumpyArraySkimFactory"
     """The skim dict factory to use.
+
+    The PackedSkimFactory holds the same values in several times less memory: it
+    leaves out the zeros of skims that are mostly zeros, as transit skims are. It
+    writes the packed skims to the cache directory, and uses them again while the
+    skim files are unchanged. It makes no difference to models that use sharrow.
 
     The MemMapSkimFactory is strictly experimental.
     """

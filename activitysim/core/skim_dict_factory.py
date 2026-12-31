@@ -359,6 +359,12 @@ class AbstractSkimFactory(ABC):
         """
         assert False, "Not supported"
 
+    def prepare_for_multiprocessing(self, skim_info):
+        """
+        Called in the main process before any other starts, if this factory has no
+        shared buffers: whatever is better done once than by every process
+        """
+
     def _skim_data_from_buffer(self, skim_info, skim_buffer):
         assert False, "Not supported"
 

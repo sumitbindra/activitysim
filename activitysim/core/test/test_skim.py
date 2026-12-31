@@ -94,6 +94,16 @@ def test_3dskims(data):
         skims3d["SOV"], pd.Series([12, 930, 47], index=[0, 1, 2]), check_dtype=False
     )
 
+    # the periods as categories (some of them unused), as an array, as a list, or one for all rows
+    orig, dest, period = df["taz_l"], df["taz_r"], df["period"]
+    categories = pd.Categorical(period, categories=["EA", "PM", "AM"])
+    for dim3 in [period, pd.Series(categories), period.to_numpy(), list(period)]:
+        assert list(skim_dict.lookup_3d(orig, dest, dim3, "SOV")) == [12, 930, 47]
+    assert list(skim_dict.lookup_3d(orig, dest, "AM", "SOV")) == [12, 93, 47]
+    for dim3 in [["AM", "PM", "EV"], ["AM", "PM", None]]:
+        with pytest.raises(KeyError):
+            skim_dict.lookup_3d(orig, dest, pd.Series(dim3), "SOV")
+
 
 # ---------------------------------------------------------------------------
 # Helpers for the reload-path tests
