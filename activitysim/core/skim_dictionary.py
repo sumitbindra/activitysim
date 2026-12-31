@@ -411,11 +411,16 @@ class SkimDict:
         # map dim3 to block_offsets
         skim_keys_to_indexes = self.skim_dim3[key]
 
-        # skim_indexes = dim3.map(skim_keys_to_indexes).astype('int')
+        # look up each distinct dim3 key once: there are a few of them, and many rows
+        one = np.ndim(dim3) == 0
+        rows, dim3_keys = pd.factorize(pd.Series([dim3] if one else dim3))
+        unknown = [k for k in dim3_keys if k not in skim_keys_to_indexes]
+        if unknown or (rows < 0).any():
+            raise KeyError(f"3d skim key {key} has no skim for dim3 {unknown or None}")
+        offsets = np.array([skim_keys_to_indexes[k] for k in dim3_keys], dtype=int)
+        block_offsets = offsets[0] if one else offsets[rows]
+
         try:
-            block_offsets = np.vectorize(skim_keys_to_indexes.get)(
-                dim3
-            )  # this should be faster than map
             result = self._lookup(orig, dest, block_offsets)
         except Exception as err:
             logger.error(
