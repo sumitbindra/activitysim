@@ -13,6 +13,17 @@ This section describes changes that are implemented in current development
 branch (i.e., the main branch on GitHub), but not yet released in a stable version
 of ActivitySim.
 
+### Packed Skims
+
+Models that do not use Sharrow can now keep their skims packed in memory, with
+`skim_dict_factory: PackedSkimFactory` in `network_los.yaml`. Skims that are mostly
+zeros, as transit skims are, are held without the zeros, and values take two bytes
+instead of four where that loses nothing, so every value is the same. The packed
+skims are written to the cache directory on the first run, and used again while the
+skim files are unchanged. The default is still to hold every value of every skim.
+
+Looking up skims by time period is also faster, whichever way they are held.
+
 ### Skip Failed Choices Fixes
 
 This release fixes several failures in model runs with `skip_failed_choices`
