@@ -515,6 +515,9 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
                              "ActivitySim isn't installed here (uv pip install activitysim, or the region's build)")
     for what in left_out(settings):
         logger.warning("run: settings.yaml's %s (asim_core doesn't have this setting)", what)
+    # asim_core's own setting. True, the default: mostly-zero skims are read from packed files (skim_packed.py), in
+    # less memory. False: every skim is read from the skim cache as it is. The values are the same
+    seams = {"skim_access": "packed"} if settings.get("packed_skims", True) else {}
     skims_t0 = time.perf_counter()
     skims = prepare_skims_from_settings(configs, data_dirs, output_dir)
     skims_s = time.perf_counter() - skims_t0
@@ -534,13 +537,13 @@ def _run(args, working, configs, data_dirs, ext, output_dir) -> int:
             for g in groups:  # 1.x's -m N: every group's processes
                 g.num_processes = args.multiprocess
         files = ModelFiles(tuple(str(c) for c in configs), tuple(str(d) for d in data_dirs), str(skims.path),
-                           (), base_seed, households, bridge=spec, ext=tuple(ext),
+                           tuple(seams.items()), base_seed, households, bridge=spec, ext=tuple(ext),
                            data_model=tuple(str(d) for d in _data_model(args)), **choice_settings)
     # 1.x's trace_od: [origin, destination] traces that pair in compute_accessibility; asim_core writes the
     # origin's every destination, with each formula's value (asim_core/trace/compute_accessibility.*)
     trace_od = settings.get("trace_od")
     checkpoints = Checkpoints(output_dir / "asim_core" / "checkpoints", settings.get("checkpoints", True))
-    model = ModelRun(models, components, output_dir / "asim_core", output_dir, skims=skims, engine=Engine(),
+    model = ModelRun(models, components, output_dir / "asim_core", output_dir, skims=skims, engine=Engine(seams),
                      base_seed=base_seed, trace_ids={"accessibility": [int(trace_od[0])]} if trace_od else None,
                      groups=groups, model_files=files, threads_per_process=args.threads_per_process,
                      checkpoints=checkpoints, **choice_settings)
