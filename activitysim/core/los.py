@@ -18,10 +18,12 @@ from activitysim.core.cleaning import recode_based_on_table
 from activitysim.core.configuration.network import NetworkSettings, TAZ_Settings
 from activitysim.core.skim_dict_factory import MemMapSkimFactory, NumpyArraySkimFactory
 from activitysim.core.skim_dictionary import NOT_IN_SKIM_ZONE_ID
+from activitysim.core.skim_packed import PackedSkimFactory
 
 skim_factories = {
     "NumpyArraySkimFactory": NumpyArraySkimFactory,
     "MemMapSkimFactory": MemMapSkimFactory,
+    "PackedSkimFactory": PackedSkimFactory,
 }
 
 logger = logging.getLogger(__name__)
@@ -512,6 +514,9 @@ class Network_LOS(object):
                 skim_buffers[skim_tag] = self.skim_dict_factory.allocate_skim_buffer(
                     self.skims_info[skim_tag], shared=True
                 )
+        else:
+            for skim_info in self.skims_info.values():
+                self.skim_dict_factory.prepare_for_multiprocessing(skim_info)
 
         return skim_buffers
 
