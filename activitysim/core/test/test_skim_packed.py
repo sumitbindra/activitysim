@@ -3,6 +3,7 @@
 """Packed skims (skim_packed.py): every value is the one in the skim files, bit for bit."""
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 
 import numpy as np
@@ -111,6 +112,11 @@ def test_lookups_are_those_of_the_array(packed):
             data[at]
 
 
+def _change_the_skims(path):
+    with omx.open_file(path, "a") as f:
+        f["DIST"][0, 1] = 77.5
+
+
 def test_packed_once_until_the_skim_files_change(packed, monkeypatch):
     whole, _, pack, path, cache = packed
     built = []
@@ -120,7 +126,32 @@ def test_packed_once_until_the_skim_files_change(packed, monkeypatch):
     )
     pack()
     assert not built
-    with omx.open_file(path, "a") as f:
-        f["DIST"][0, 1] = 77.5
+    (in_use,) = cache.iterdir()
+    files = sorted(in_use.iterdir())
+    old = cache / "packed_taz_old"
+    old.mkdir()
+    (old / "bits").write_bytes(b"1")
+
+    _change_the_skims(path)
     assert pack()[len(whole) - 1, np.array([0]), np.array([1])] == 77.5
-    assert built and len(list(cache.iterdir())) == 1  # the old ones are gone
+    assert built and not old.exists()
+    # (the first skims are still in use here: Windows doesn't let them be removed)
+    assert not in_use.exists() or sorted(in_use.iterdir()) == files
+
+
+def test_old_skims_that_are_in_use_stay_whole(packed, monkeypatch):
+    _, _, pack, path, cache = packed
+    (in_use,) = cache.iterdir()
+    files = sorted(in_use.iterdir())
+    replace = os.replace
+
+    def replace_as_on_windows(old, new):
+        if old == in_use:
+            raise PermissionError("in use")
+        replace(old, new)
+
+    monkeypatch.setattr(skim_packed.os, "replace", replace_as_on_windows)
+    _change_the_skims(path)
+    pack()
+    assert sorted(in_use.iterdir()) == files
+    assert len(list(cache.iterdir())) == 2

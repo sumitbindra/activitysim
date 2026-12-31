@@ -346,11 +346,15 @@ class PackedSkimFactory(AbstractSkimFactory):
                     raise  # (otherwise another process packed them meanwhile)
         finally:
             shutil.rmtree(building, ignore_errors=True)
-        for old in cache_dir.glob(
-            f"packed_{tag}_*"
-        ):  # from skim files that have changed since
+        # those of skim files that have changed since. Windows doesn't let go of files in use:
+        # moving the folder first removes all of it or, until the next time, nothing
+        for old in cache_dir.glob(f"packed_{tag}_*"):
             if old != folder:
-                shutil.rmtree(old, ignore_errors=True)
+                try:
+                    os.replace(old, building)
+                except OSError:
+                    continue
+                shutil.rmtree(building, ignore_errors=True)
         logger.info(
             f"packed skims {tag}: {np.prod(shape) * 4 / 2**20:,.0f} MB in {size / 2**20:,.0f} MB, "
             f"{time.perf_counter() - t0:.1f} s, {folder}"
