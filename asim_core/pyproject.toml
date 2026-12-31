@@ -18,6 +18,8 @@ dependencies = [
     "pyarrow >= 14",
     "pydantic >= 2.6",
     "pyyaml >= 6.0",
+    # packed skims (skim_packed_loops.py); ActivitySim 1.x needs it too. 0.60: the first for NumPy 2
+    "numba >= 0.60",
 ]
 
 [project.optional-dependencies]
